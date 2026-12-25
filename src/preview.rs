@@ -14,8 +14,12 @@ pub const PIXELS_MAX: u64 = 100_000_000;
 /// The width and height of a PNG, or None when it is not one.
 pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let head = bytes.get(..24)?;
+    if !head.starts_with(b"\x89PNG\r\n\x1a\n") || &head[12..16] != b"IHDR" {
+        return None;
+    }
     let number = |at: usize| u32::from_be_bytes(head[at..at + 4].try_into().unwrap());
-    (head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR").then(|| (number(16), number(20)))
+    let (width, height) = (number(16), number(20));
+    (width > 0 && height > 0 && width as u64 * height as u64 <= PIXELS_MAX).then_some((width, height))
 }
 
 /// Unpacks a PNG to gray and alpha or to red, green, blue and alpha, 8 bits each.
@@ -24,12 +28,15 @@ pub fn decoder(png: &[u8]) -> Option<png::Reader<std::io::Cursor<&[u8]>>> {
     decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
     let reader = decoder.read_info().ok()?;
     let info = reader.info();
-    (info.width as u64 * info.height as u64 <= PIXELS_MAX).then_some(reader)
+    (info.width > 0 && info.height > 0 && info.width as u64 * info.height as u64 <= PIXELS_MAX).then_some(reader)
 }
 
 /// The picture made to fit, and never larger than it was. None for one that cannot be read, and for
 /// an interlaced one, whose rows do not come in order.
 pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
+    if fit.0 == 0 || fit.1 == 0 {
+        return None;
+    }
     let mut reader = decoder(png)?;
     let (width, height) = (reader.info().width as u64, reader.info().height as u64);
     if reader.info().interlaced {
@@ -38,8 +45,10 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
     // Width and height over the same number, rounded, and at least a pixel.
     let (over, under) =
         if width * fit.1 as u64 > height * fit.0 as u64 { (fit.0 as u64, width) } else { (fit.1 as u64, height) };
-    let small = |length: u64| if over >= under { length } else { ((length * over + under / 2) / under).max(1) };
-    let (small_width, small_height) = (small(width), small(height));
+    let small = |length: u64, limit: u32| {
+        if over >= under { length } else { ((length * over + under / 2) / under).clamp(1, limit as u64) }
+    };
+    let (small_width, small_height) = (small(width, fit.0), small(height, fit.1));
 
     let gray = reader.output_color_type().0 == png::ColorType::GrayscaleAlpha;
     let mut rgba = Vec::with_capacity((small_width * small_height * 4) as usize);
@@ -65,7 +74,7 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
             for sum in &mut sums {
                 let [colours @ .., alpha, count] = std::mem::take(sum);
                 rgba.extend(colours.map(|colour| (colour / alpha.max(1)) as u8));
-                rgba.push((alpha / count) as u8);
+                rgba.push((alpha / count.max(1)) as u8);
             }
         }
     }
@@ -107,5 +116,19 @@ mod tests {
             assert_eq!(small.rgba.len(), (fits.0 * fits.1 * 4) as usize);
         }
         assert_eq!(preview(b"not a picture", (160, 56)), None);
+        let one = png((2, 2), png::ColorType::Rgba, &[255; 16]);
+        assert_eq!(preview(&one, (0, 0)), None);
+        assert_eq!(preview(&one, (0, 56)), None);
+        assert_eq!(preview(&one, (56, 0)), None);
+
+        let mut zero_dim = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        zero_dim.extend_from_slice(&0u32.to_be_bytes());
+        zero_dim.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(png_size(&zero_dim), None);
+
+        let mut huge_dim = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        huge_dim.extend_from_slice(&u32::MAX.to_be_bytes());
+        huge_dim.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(png_size(&huge_dim), None);
     }
 }

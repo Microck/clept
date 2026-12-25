@@ -166,7 +166,11 @@ impl ToWindow {
             Some("no-preview") => ToWindow::Preview { hash: words.hash()?, preview: None },
             Some("preview") => {
                 let (hash, size) = (words.hash()?, (words.number::<u32>()?, words.number::<u32>()?));
-                let rgba = read(input, size.0 as usize * size.1 as usize * 4)?;
+                let length = usize::try_from(size.0)
+                    .ok()
+                    .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
+                    .ok_or(ErrorKind::InvalidData)?;
+                let rgba = read(input, length)?;
                 ToWindow::Preview { hash, preview: Some(Preview { size, rgba }) }
             }
             Some("settings") => {
@@ -340,7 +344,13 @@ mod tests {
         for line in ["", "\n", "pick xyz\n", "remove xyz\n", "settings 3\nabc", "settings 99\nabc", "preview 1 2\n"] {
             assert!(ToTray::receive(&mut line.as_bytes()).is_err(), "{line}");
         }
-        for line in ["list 4\nabc", "list 9999999999999\n", "preview 1 99999999 99999999\n"] {
+        for line in [
+            "list 4\nabc",
+            "list 9999999999999\n",
+            "preview 1 99999999 99999999\n",
+            "preview 0 4294967295 4294967295\n",
+            "preview 0 1073741824 4\n",
+        ] {
             assert!(ToWindow::receive(&mut line.as_bytes()).is_err(), "{line}");
         }
     }

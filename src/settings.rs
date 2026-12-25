@@ -5,6 +5,7 @@ use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::io::{Error, ErrorKind};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::store::Limits;
 
@@ -50,16 +51,56 @@ pub struct Program {
     pub name: String,
 }
 
+fn escape_program(text: &str, escape_colon: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            ':' if escape_colon => out.push_str("%3A"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_program(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            match &bytes[i + 1..i + 3] {
+                b"25" => { out.push('%'); i += 3; continue; }
+                b"0A" | b"0a" => { out.push('\n'); i += 3; continue; }
+                b"0D" | b"0d" => { out.push('\r'); i += 3; continue; }
+                b"3A" | b"3a" => { out.push(':'); i += 3; continue; }
+                _ => {}
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 impl Program {
     pub fn parse(text: &str) -> Program {
         let (file, name) = text.split_once(": ").unwrap_or((text, text));
-        Program { file: file.to_owned(), name: name.to_owned() }
+        Program { file: unescape_program(file), name: unescape_program(name) }
     }
 }
 
 impl Display for Program {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        if self.name == self.file { f.write_str(&self.file) } else { write!(f, "{}: {}", self.file, self.name) }
+        let file = escape_program(&self.file, true);
+        if self.name == self.file {
+            f.write_str(&file)
+        } else {
+            write!(f, "{file}: {}", escape_program(&self.name, false))
+        }
     }
 }
 
@@ -94,10 +135,15 @@ impl Settings {
     }
 
     pub fn save(&self, file: &Path) -> Result<(), Error> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         // Moved into place once it is whole, so a crash cannot leave half of it.
-        let half = file.with_extension("half-written");
-        fs::write(&half, self.to_string())?;
-        fs::rename(half, file)
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let half = file.with_file_name(format!("settings.half-written.{}.{n}", std::process::id()));
+        if let Err(why) = fs::write(&half, self.to_string()).and_then(|()| fs::rename(&half, file)) {
+            let _ = fs::remove_file(&half);
+            return Err(why);
+        }
+        Ok(())
     }
 
     /// The error names the setting that is missing, or holds the line that makes no sense. Nothing is
@@ -216,17 +262,32 @@ impl Hotkey {
     }
 
     pub fn parse(text: &str) -> Option<Hotkey> {
-        let (held, key) = text.rsplit_once('+').unwrap_or(("", text));
+        let (held, key) = match text.rsplit_once('+') {
+            Some((held, key)) if !held.is_empty() => (Some(held), key),
+            Some(_) => return None,
+            None => (None, text),
+        };
         let mut chars = key.chars();
         let key = match (chars.next()?, chars.as_str()) {
             (char, "") => HotkeyKey::Char(char),
-            ('F', number) => HotkeyKey::F(number.parse().ok()?),
+            ('F', number) if !number.is_empty() && !number.starts_with('0') && number.bytes().all(|b| b.is_ascii_digit()) => {
+                HotkeyKey::F(number.parse().ok()?)
+            }
             _ => return None,
         };
         let mut hotkey = Hotkey { ctrl: false, alt: false, shift: false, win: false, key };
-        for name in held.split('+').filter(|name| !name.is_empty()) {
-            let held = [&mut hotkey.ctrl, &mut hotkey.alt, &mut hotkey.shift, &mut hotkey.win];
-            *held.into_iter().zip(HELD).find(|(_, held)| *held == name)?.0 = true;
+        if let Some(held) = held {
+            for name in held.split('+') {
+                if name.is_empty() {
+                    return None;
+                }
+                let slots = [&mut hotkey.ctrl, &mut hotkey.alt, &mut hotkey.shift, &mut hotkey.win];
+                let slot = slots.into_iter().zip(HELD).find(|(_, held)| *held == name)?.0;
+                if *slot {
+                    return None;
+                }
+                *slot = true;
+            }
         }
         hotkey.allowed().then_some(hotkey)
     }
@@ -328,8 +389,41 @@ mod tests {
         for good in ["Win+V", "Alt+V", "Ctrl+Alt+Shift+Win+9", "F13", "Shift+F1", "Ctrl+Shift+Alt+V"] {
             assert!(Hotkey::parse(&here(good)).is_some(), "{good}");
         }
-        for bad in ["", "V", "Shift+V", "Ctrl+V", "Ctrl+Shift+V", "Alt+", "Alt+v", "Alt+é", "F25", "Hyper+V"] {
+        for bad in [
+            "", "V", "Shift+V", "Ctrl+V", "Ctrl+Shift+V", "Alt+", "Alt+v", "Alt+é", "F25", "Hyper+V",
+            "Ctrl+Ctrl+V", "Alt+Alt+V", "Ctrl++V", "+Alt+V", "Ctrl+F01", "Alt+F0", "F01",
+        ] {
             assert!(Hotkey::parse(&here(bad)).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn program_delimiters_and_concurrent_saves_survive() {
+        let settings = Settings {
+            ignored: vec![
+                Program { file: "my: app".into(), name: "".into() },
+                Program { file: "a%0A: b".into(), name: "bad\nline\r%25".into() },
+                Program { file: "same: name".into(), name: "same: name".into() },
+            ],
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&settings.to_string()), Ok(settings.clone()));
+
+        let dir = std::env::temp_dir().join(format!("clept-settings-race-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.txt");
+        std::thread::scope(|scope| {
+            for t in 0..4u64 {
+                let file = &file;
+                scope.spawn(move || {
+                    for i in 0..25u64 {
+                        let s = Settings { items: 100 + t * 100 + i, ..Settings::default() };
+                        s.save(file).unwrap();
+                    }
+                });
+            }
+        });
+        assert!(Settings::load(&file).unwrap().is_some());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
