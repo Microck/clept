@@ -53,7 +53,7 @@ impl Files {
     /// dropped. The system does the same if this process dies. Nobody else sees files in memory.
     pub fn hold(&self) -> Result<Option<File>, Error> {
         let Files::Folder(folder) = self else { return Ok(None) };
-        let lock = File::create(folder.dir.join("lock"))?;
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(folder.dir.join("lock"))?;
         lock.lock()?;
         Ok(Some(lock))
     }

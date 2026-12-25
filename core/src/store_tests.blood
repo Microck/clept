@@ -177,3 +177,56 @@ test "the preview is one line without control characters" {
     assert preview_of("  a\n\n\tb  c \n") == "a b c"
     assert preview_of("").is_empty()
 }
+
+test "byte limit evicts oldest clips strictly without keeping older small ones" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        let small = text_clip("old small", "")
+        let big_text = "newer large 0123456789abcdef0123456789abcdef0123456789abcdef"
+        let big = text_clip(big_text, "")
+        let mid_text = "newest medium 0123456789abcdef"
+        let mid = text_clip(mid_text, "")
+        let roomy = Limits { items: 10, bytes: big.len() + small.len() + 100, age_ms: 1_000_000 }
+        save(small, 1000, roomy)?
+        save(big, 2000, roomy)?
+        let tight = Limits { items: 10, bytes: mid.len() + small.len() + 10, age_ms: 1_000_000 }
+        save(mid, 3000, tight)?
+        assert shown(list()?) == mid_text
+    }
+}
+
+test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        let clip = text_clip("dup", "")
+        save(clip, 1000, ROOMY)?
+        change(hash_of("dup"), .Pin)?
+        // A newer unpinned duplicate left by a crash must not drop the pin.
+        Files.write("clips/0000000007d0.clip", clip)?
+        Files.remove("index")?
+        open()?
+        assert shown(list()?) == "*dup"
+        assert Files.list("pins")?.len() == 1
+        assert Files.list("clips")?.len() == 0
+    }
+}
+
+test "high timestamps round trip and u64 max does not trap" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        let high: u64 = 0x0001_0000_0000_002a
+        let clip = text_clip("future", "")
+        save(clip, high, ROOMY)?
+        Files.remove("index")?
+        open()?
+        let rows = rows_of(list()?)
+        assert rows.len() == 1
+        assert rows[0].time == high
+        save(clip, high, ROOMY)?
+        assert read_clip(hash_of("future"))? == clip
+
+        save(text_clip("max", ""), 0xffff_ffff_ffff_ffff, ROOMY)?
+        let after: Option<()> = try save(text_clip("after max", ""), 1000, ROOMY)
+        assert after.is_none()
+    }
+}

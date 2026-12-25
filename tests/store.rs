@@ -175,6 +175,44 @@ fn neighbours_are_joined_for_pasting() {
     assert_eq!(first(&joined[0]).lines().collect::<Vec<_>>(), ["a", "b"]);
     assert_eq!(joined[0].formats.len(), 1);
     assert_eq!(first(&joined[3]), "x\ny");
+    assert_eq!(joined[3].size.0, 0);
+
+    let f1 = Clip { kind: Kind::Files, size: (2, 0), text: "a, b".into(), formats: vec![("files".into(), b"/a\n/b".to_vec())] };
+    let f2 = Clip { kind: Kind::Files, size: (1, 0), text: "c".into(), formats: vec![("files".into(), b"/c".to_vec())] };
+    let joined_files = Clip::joined(vec![f1, f2]);
+    assert_eq!(joined_files.len(), 1);
+    assert_eq!(joined_files[0].size.0, 3);
+    assert_eq!(joined_files[0].text, "a, b\nc");
+
+    let empty = Clip { kind: Kind::Text, size: (0, 0), text: String::new(), formats: vec![] };
+    assert_eq!(Clip::joined(vec![empty.clone(), empty]).len(), 2);
+}
+
+#[test]
+fn malformed_index_and_high_timestamps_are_handled_safely() {
+    for bad in [
+        vec![],
+        vec![0; 4],
+        vec![0; 7],
+        b"CLX1\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
+        b"XXXX\xff\xff\xff\x7f\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
+    ] {
+        assert!(Index::from_bytes(bad).search("anything").is_empty());
+    }
+
+    let dir = folder("high-time");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    let high = (1u64 << 48) + 42;
+    let clip = text("future clip");
+    store.save(&clip, high, LIMITS).unwrap();
+    let reopened = Store::open(&dir, &SECRET).unwrap();
+    let index = Index::from_bytes(reopened.list().unwrap());
+    let rows = index.search("");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(index.row(rows[0]).time, high);
+    reopened.save(&clip, high, LIMITS).unwrap();
+    assert_eq!(reopened.read(index.row(rows[0]).hash).unwrap(), clip);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `cargo test --release -- --ignored --nocapture` prints how long 10,000 clips take.

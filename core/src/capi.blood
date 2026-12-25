@@ -38,14 +38,16 @@ fn room_for(size: i64) -> Vec<u8> fails { Failed } {
 layer Files.Rust(files: u64): Files needs { Host } {
     fn read(name: str) -> std.bytes.Bytes fails { Failed } {
         let out = room_for(Host.size(files, std.bytes.of_str(name)))?
-        done(Host.read(files, std.bytes.of_str(name), mut out))?
+        let got = Host.read(files, std.bytes.of_str(name), mut out)
+        if got < 0 || got.to_u64() != out.len() { fail Failed {} }
         std.bytes.Bytes.from_vec(move out)
     }
     fn write(name: str, bytes: [u8]) fails { Failed } { done(Host.write(files, std.bytes.of_str(name), bytes))? }
     fn list(folder: str) -> Vec<str> fails { Failed } {
         let none: [u8; 0] = []
         let out = room_for(Host.list(files, std.bytes.of_str(folder), mut none))?
-        done(Host.list(files, std.bytes.of_str(folder), mut out))?
+        let got = Host.list(files, std.bytes.of_str(folder), mut out)
+        if got < 0 || got.to_u64() != out.len() { fail Failed {} }
         [line.clone() for line in std.text.from_utf8_lossy(out).split("\n") if !line.is_empty()]
     }
     fn remove(name: str) fails { Failed } { done(Host.remove(files, std.bytes.of_str(name)))? }
