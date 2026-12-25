@@ -142,11 +142,20 @@ fn type_keys(keys: &[VIRTUAL_KEY]) {
 
 // -------------------------------------------------------------------------------------------- frames
 
+#[derive(Clone)]
+struct Shot {
+    /// When Windows presented this frame (`LastPresentTime`).
+    presented: i64,
+    /// When `AcquireNextFrame` returned it (monotonic QPC).
+    acquired: i64,
+    gray: Vec<u8>,
+}
+
 struct Seen {
     /// When false, only the newest frame is kept.
     recording: bool,
-    /// Present time and shades. Never empty once the reader runs.
-    frames: Vec<(i64, Vec<u8>)>,
+    /// Never empty once the reader runs.
+    frames: Vec<Shot>,
 }
 
 struct Screen {
@@ -179,11 +188,13 @@ impl Screen {
     }
 
     fn latest(&self) -> Vec<u8> {
-        self.seen.lock().unwrap().frames.last().unwrap().1.clone()
+        self.seen.lock().unwrap().frames.last().unwrap().gray.clone()
     }
 
-    fn latest_time(&self) -> i64 {
-        self.seen.lock().unwrap().frames.last().unwrap().0
+    fn latest_times(&self) -> (i64, i64) {
+        let seen = self.seen.lock().unwrap();
+        let last = seen.frames.last().unwrap();
+        (last.presented, last.acquired)
     }
 
     /// Does something and records the screen until it stands still again. Returns the screen before,
@@ -192,10 +203,15 @@ impl Screen {
         self.seen.lock().unwrap().recording = true;
         let started = now();
         act();
+        // On virtual displays, a frame presented right after `started` can carry a `LastPresentTime`
+        // quantized just before `started`. `acquired` is monotonic QPC after `AcquireNextFrame`
+        // returns, so it identifies post-action frames and serves as a conservative fallback time.
+        let frame_time = |presented: i64, acquired: i64| if presented > started { presented } else { acquired };
         loop {
             sleep(10);
-            let (elapsed, newest) = (ms_between(started, now()), self.latest_time());
-            let calm = newest > started && ms_between(newest, now()) >= CALM_MS;
+            let (elapsed, (presented, acquired)) = (ms_between(started, now()), self.latest_times());
+            let newest = frame_time(presented, acquired);
+            let calm = acquired > started && ms_between(newest, now()) >= CALM_MS;
             // A tool that never stands still, or never reacts, gets five seconds.
             if elapsed >= 5000.0 || (calm && elapsed >= 1500.0) {
                 break;
@@ -207,15 +223,18 @@ impl Screen {
             let newest = seen.frames.last().unwrap().clone();
             std::mem::replace(&mut seen.frames, vec![newest])
         };
-        let since = frames.split_off(frames.partition_point(|(time, _)| *time <= started).max(1));
-        let since = since.into_iter().map(|(time, gray)| Frame { ms: ms_between(started, time), gray }).collect();
-        (frames.pop().unwrap().1, since)
+        let since = frames.split_off(frames.partition_point(|shot| shot.acquired <= started).max(1));
+        let since = since
+            .into_iter()
+            .map(|shot| Frame { ms: ms_between(started, frame_time(shot.presented, shot.acquired)), gray: shot.gray })
+            .collect();
+        (frames.pop().unwrap().gray, since)
     }
 
     /// Waits until the screen stands still, at most five seconds.
     fn settle(&self) {
         let started = now();
-        while ms_between(self.latest_time().max(started), now()) < CALM_MS && ms_between(started, now()) < 5000.0 {
+        while ms_between(self.latest_times().1.max(started), now()) < CALM_MS && ms_between(started, now()) < 5000.0 {
             sleep(10);
         }
     }
@@ -295,6 +314,7 @@ fn read_frames(
             Err(why) if why.code() == DXGI_ERROR_WAIT_TIMEOUT => continue,
             other => other?,
         }
+        let acquired = now();
         // Without a present time only the mouse pointer moved.
         if info.LastPresentTime != 0 {
             let frame: ID3D11Texture2D = resource.unwrap().cast()?;
@@ -312,12 +332,12 @@ fn read_frames(
             }
             let mut seen = seen.lock().unwrap();
             // Against the last frame that was kept, so that a slow fade still adds up.
-            let small = seen.frames.last().is_some_and(|(_, last)| difference(last, &gray) < SMALL);
+            let small = seen.frames.last().is_some_and(|last| difference(&last.gray, &gray) < SMALL);
             if !small {
                 if !seen.recording {
                     seen.frames.clear();
                 }
-                seen.frames.push((info.LastPresentTime, gray));
+                seen.frames.push(Shot { presented: info.LastPresentTime, acquired, gray });
             }
         }
         unsafe { duplication.ReleaseFrame()? };
@@ -610,6 +630,7 @@ fn search(keys: &[VIRTUAL_KEY], focus: &[VIRTUAL_KEY], runs: usize, count: usize
         let query = query(searched(run, runs, count));
         let (last, start) = query.split_last().unwrap();
         type_keys(start);
+        screen.settle();
         // The last key takes the list from nine rows to one, so nothing but its results looks right.
         let (before, frames) = screen.watch(|| press(&[*last], TYPE_MS));
         let drawn = judge(&before, &frames, screen.width);

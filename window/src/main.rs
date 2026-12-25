@@ -223,6 +223,12 @@ struct History {
     programs: Vec<Program>,
     /// The user has to press once more to delete what is on disk.
     confirming: bool,
+    /// Whether the list window is currently open. Keeps hidden frames and startup text preparation
+    /// from asking the tray for image previews.
+    open: bool,
+    /// Whether the initial hidden list has warmed Rune's text layout and fallback fonts.
+    #[cfg(windows)]
+    prepared: bool,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
 }
@@ -252,6 +258,9 @@ impl History {
             recording: false,
             programs: Vec::new(),
             confirming: false,
+            open: false,
+            #[cfg(windows)]
+            prepared: false,
             close,
         }
     }
@@ -261,6 +270,17 @@ impl History {
             ToWindow::List(index) => {
                 self.index = Index::from_bytes(index);
                 self.search();
+                // Windows creates the window hidden so startup skips Frame 1. Warming the initial
+                // list's text ahead of time moves cold system-font mapping and async fallback
+                // registration (CJK/emoji) off the first hotkey press, and prefetching mapped font
+                // files into the standby cache avoids cold page faults on glyph rasterization.
+                #[cfg(windows)]
+                if !self.open && !self.prepared && !self.found.is_empty() {
+                    self.prepared = true;
+                    let (width, height) = self.panel.settings.size;
+                    tx.prepare_text(view, Some((f32::from(width), f32::from(height))));
+                    clept::prefetch_mapped_fonts();
+                }
             }
             ToWindow::Preview { hash, preview } => {
                 // The window may have closed since, or shown so many others that this one is gone.
@@ -272,6 +292,7 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => {}
             ToWindow::Show(Page::List(_)) => {
+                self.open = true;
                 self.query.clear();
                 self.query.focused = true;
                 self.marked.clear();
@@ -286,6 +307,7 @@ impl History {
     }
 
     fn hide(&mut self) {
+        self.open = false;
         (self.close)();
         // So no picture stays in memory while the window is hidden.
         self.previews.get_mut().clear();
@@ -863,6 +885,7 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         .on_press_with(Mods::SHIFT, move |s: &mut History| s.pick(vec![hash], true))
         .on_press_with(Mods::CMD, move |s: &mut History| s.mark(hash));
     if clip.kind == Kind::Image
+        && s.open
         && let Some((pixels, size)) = s.preview(hash, scale)
     {
         line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
@@ -1251,6 +1274,18 @@ mod tests {
             let made = (height - super::FIELD_HEIGHT) * 2.5 / super::PICTURE_ROW_HEIGHT + 2.0;
             assert!(super::previews_max(height) as f32 > made, "{height}");
         }
+    }
+
+    #[test]
+    fn hidden_list_asks_for_no_previews() {
+        let mut list = list((560.0, 420.0));
+        let store = Store::memory();
+        let clip = Clip { kind: Kind::Image, size: (64, 64), text: String::new(), formats: vec![("png".into(), vec![1, 2, 3])] };
+        store.save(&clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+        list.state.index = Index::from_bytes(store.list().unwrap());
+        list.state.search();
+        list.frame(0.0);
+        assert!(list.state.previews.borrow().is_empty());
     }
 
     #[test]
