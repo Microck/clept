@@ -237,6 +237,9 @@ impl Thread {
                 return Ok(None);
             }
             let part = self.x.get_property(true, self.window, atoms.CLEPT, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+            if part.type_ == AtomEnum::NONE.into() {
+                continue;
+            }
             if part.value.is_empty() {
                 return Ok((bytes.len() <= ITEM_MAX).then_some(bytes));
             }

@@ -173,6 +173,28 @@ fn sway_uses(socket: &Path, hotkey: Hotkey) -> bool {
     config_uses(&answer.replace("\\n", "\n").replace("\\t", " "), hotkey)
 }
 
+fn expand_sway_vars(text: &str, variables: &[(&str, String)]) -> String {
+    let mut ordered: Vec<&(&str, String)> = variables.iter().collect();
+    ordered.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some((_, value, len)) = ordered.iter().find_map(|(name, value)| {
+            let tail = rest.strip_prefix(*name)?;
+            let boundary = tail.chars().next().is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+            boundary.then_some((*name, value.as_str(), name.len()))
+        }) {
+            out.push_str(value);
+            rest = &rest[len..];
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    out
+}
+
 fn config_uses(config: &str, hotkey: Hotkey) -> bool {
     let sorted = |keys: &str| {
         let mut keys: Vec<String> = keys.split('+').map(|key| key.to_lowercase()).collect();
@@ -189,19 +211,40 @@ fn config_uses(config: &str, hotkey: Hotkey) -> bool {
     };
     let wanted = sorted(&sway_keys(hotkey));
     let mut variables: Vec<(&str, String)> = Vec::new();
-    let expand = |text: &str, variables: &[(&str, String)]| variables.iter().fold(text.to_owned(), |text, (name, value)| text.replace(name, value));
+    let mut mode_depth = 0usize;
     for line in config.lines() {
-        let mut words = line.split_whitespace();
-        match words.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut words = trimmed.split_whitespace();
+        let first = words.next();
+        if mode_depth > 0 {
+            if trimmed.contains('{') {
+                mode_depth += trimmed.matches('{').count();
+            }
+            if trimmed.contains('}') {
+                mode_depth = mode_depth.saturating_sub(trimmed.matches('}').count());
+            }
+            continue;
+        }
+        match first {
+            Some("mode") if trimmed.contains('{') => {
+                mode_depth = trimmed.matches('{').count().saturating_sub(trimmed.matches('}').count());
+            }
             Some("set") => {
                 if let (Some(name), Some(value)) = (words.next(), words.next()) {
-                    let value = expand(value, &variables);
-                    variables.push((name, value));
+                    let value = expand_sway_vars(value, &variables);
+                    if let Some(existing) = variables.iter_mut().find(|(other, _)| *other == name) {
+                        existing.1 = value;
+                    } else {
+                        variables.push((name, value));
+                    }
                 }
             }
             Some("bindsym") => {
                 let keys = words.find(|word| !word.starts_with("--")).unwrap_or_default();
-                if sorted(&expand(keys, &variables)) == wanted {
+                if sorted(&expand_sway_vars(keys, &variables)) == wanted {
                     return true;
                 }
             }
@@ -227,6 +270,7 @@ fn listen_to_sway(socket: PathBuf, on_press: OnPress, current: Current) -> Resul
             } else if kind == WORKSPACE
                 && says("change", "reload")
                 && let Some(hotkey) = *lock(&current)
+                && !sway_uses(&path, hotkey)
             {
                 sway_bind(&path, hotkey);
             }
@@ -257,17 +301,23 @@ fn hyprland_bind(folder: &Path, hotkey: Hotkey) -> bool {
 
 /// Hyprland would do both, and letting go of the keys later would take the user's away too.
 fn hyprland_uses(folder: &Path, hotkey: Hotkey) -> bool {
+    let binds = hyprland(folder, "j/binds").unwrap_or_default();
+    hyprland_binds_use(&binds, hotkey)
+}
+
+fn hyprland_binds_use(binds: &str, hotkey: Hotkey) -> bool {
     let numbers = [(hotkey.shift, 1), (hotkey.ctrl, 4), (hotkey.alt, 8), (hotkey.win, 64)];
     let held: u32 = numbers.iter().filter(|(on, _)| *on).map(|(_, number)| number).sum();
     let key = key_name(hotkey.key);
-    // A list of flat objects, one after the other.
-    let binds = hyprland(folder, "j/binds").unwrap_or_default();
     let value = |bind: &str, name: &str| {
         let rest = bind.split_once(&format!("\"{name}\":"))?.1;
-        Some(rest.split([',', '\n']).next()?.trim().trim_matches('"').to_owned())
+        Some(rest.split([',', '\n', '}']).next()?.trim().trim_matches('"').to_owned())
     };
     binds.split('{').any(|bind| {
-        let same = value(bind, "modmask") == Some(held.to_string()) && value(bind, "key").is_some_and(|bound| bound.eq_ignore_ascii_case(&key));
+        let global = value(bind, "submap").is_none_or(|submap| submap.is_empty());
+        let same = global
+            && value(bind, "modmask") == Some(held.to_string())
+            && value(bind, "key").is_some_and(|bound| bound.eq_ignore_ascii_case(&key));
         // Clept's own from before, if it crashed.
         same && value(bind, "arg").as_deref() != Some("clept")
     })
@@ -281,7 +331,9 @@ fn listen_to_hyprland(folder: PathBuf, on_press: OnPress, current: Current) -> R
             match line?.as_str() {
                 "custom>>clept" => on_press(),
                 "configreloaded>>" => {
-                    if let Some(hotkey) = *lock(&current) {
+                    if let Some(hotkey) = *lock(&current)
+                        && !hyprland_uses(&path, hotkey)
+                    {
                         hyprland_bind(&path, hotkey);
                     }
                 }
@@ -444,7 +496,10 @@ impl Kde {
             self.borrow([other.2, other.0, other.3, other.1], &key)?;
         }
         // 2 says that the program runs, and 4 that these keys count and not saved ones.
-        accel::<Vec<Keys>>(&self.bus, "setShortcutKeys", &(ACTION.to_vec(), vec![key], 6u32))?;
+        if let Err(why) = accel::<Vec<Keys>>(&self.bus, "setShortcutKeys", &(ACTION.to_vec(), vec![key], 6u32)) {
+            self.give_back();
+            return Err(why);
+        }
         Ok(true)
     }
 
@@ -458,7 +513,11 @@ impl Kde {
         let guard = Command::new(std::env::current_exe()?).arg("--give-back").arg(&self.note).stdin(Stdio::piped()).spawn()?;
         self.guard = Some(guard);
         let left: Vec<Keys> = had.into_iter().filter(|keys| keys.0.first() != key.0.first()).collect();
-        accel(&self.bus, "setForeignShortcutKeys", &(action.to_vec(), left))
+        if let Err(why) = accel::<()>(&self.bus, "setForeignShortcutKeys", &(action.to_vec(), left)) {
+            self.give_back();
+            return Err(why);
+        }
+        Ok(())
     }
 
     fn give_back(&mut self) {
@@ -481,9 +540,9 @@ fn put_back(bus: &Bus, note: &Path) {
     // KDE keeps the keys of a program that crashed, and gives nobody a key that another one has.
     accel::<bool>(bus, "unregister", &(ACTION[0], ACTION[1])).ok();
     let had: Vec<Keys> = lines.map(|line| One(line.split(' ').filter_map(|key| key.parse().ok()).collect())).collect();
-    let now: Result<Vec<Keys>, _> = accel(bus, "shortcutKeys", &(action.clone(),));
+    let Ok(now) = accel::<Vec<Keys>>(bus, "shortcutKeys", &(action.clone(),)) else { return };
     // An action without a key has one of only zeros.
-    let untouched = now.is_ok_and(|now| now.iter().all(|keys| keys.0.iter().all(|key| *key == 0) || had.contains(keys)));
+    let untouched = now.iter().all(|keys| keys.0.iter().all(|key| *key == 0) || had.contains(keys));
     let done = !untouched || accel::<()>(bus, "setForeignShortcutKeys", &(action, had)).is_ok();
     if done {
         std::fs::remove_file(note).ok();
@@ -514,6 +573,24 @@ mod tests {
         assert!(uses("set $mod Mod4\nbindsym $mod+v splitv"));
         assert!(uses("  bindsym --release Super+V exec x"));
         assert!(!uses("set $mod Mod1\nbindsym $mod+v splitv\nbindsym Mod4+Shift+v x\n# bindsym Mod4+v x"));
+        // Prefix variable names must not corrupt longer variables.
+        assert!(!uses("set $mod Mod4\nset $mod_alt Mod1\nbindsym $mod_alt+v splitv"));
+        // Redefined variables use the latest value.
+        assert!(uses("set $mod Mod1\nset $mod Mod4\nbindsym $mod+v splitv"));
+        assert!(!uses("set $mod Mod4\nset $mod Mod1\nbindsym $mod+v splitv"));
+        // Mode blocks do not conflict with global bindings.
+        assert!(!uses("mode \"resize\" {\n  bindsym Mod4+v resize grow\n}"));
+        assert!(uses("mode \"resize\" {\n  bindsym Mod4+h resize shrink\n}\nbindsym Mod4+v splitv"));
+    }
+
+    #[test]
+    fn hyprland_submap_bindings_do_not_conflict_with_global() {
+        let submap_only = r#"[{"submap": "resize", "modmask": 64, "key": "v", "arg": "something"}]"#;
+        assert!(!hyprland_binds_use(submap_only, Hotkey::WIN_V));
+        let global = r#"[{"submap": "", "modmask": 64, "key": "v", "arg": "something"}]"#;
+        assert!(hyprland_binds_use(global, Hotkey::WIN_V));
+        let own = r#"[{"submap": "", "modmask": 64, "key": "v", "arg": "clept"}]"#;
+        assert!(!hyprland_binds_use(own, Hotkey::WIN_V));
     }
 
     #[test]
