@@ -268,7 +268,14 @@ impl History {
                     asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
                 }
             }
-            ToWindow::Settings(panel) => self.panel = panel,
+            ToWindow::Settings(panel) => {
+                for program in &panel.programs {
+                    if !self.programs.iter().any(|existing| existing.file.eq_ignore_ascii_case(&program.file)) {
+                        self.programs.push(program.clone());
+                    }
+                }
+                self.panel = panel;
+            }
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => {}
             ToWindow::Show(Page::List(_)) => {
@@ -326,11 +333,14 @@ impl History {
     fn page_from(&self, rows: impl Iterator<Item = usize>) -> usize {
         // What is left for the rows under the field and a line.
         let mut left = self.size.get().1 - FIELD_HEIGHT - 1.0 - self.height(self.picked);
+        let mut rows = rows.peekable();
+        let first = rows.peek().copied();
         rows.take_while(|&at| {
             left -= self.height(at);
             left >= 0.0
         })
         .last()
+        .or(first)
         .unwrap_or(self.picked)
     }
 
@@ -540,8 +550,14 @@ fn previews_max(height: f32) -> usize {
 /// The size to keep after a drag. A side that the user left alone may be shorter only because the screen
 /// is, so it stays as it was.
 fn size_after(kept: (u16, u16), before: (f32, f32), now: (f32, f32)) -> (u16, u16) {
-    let side = |kept, before: f32, now: f32| if now == before { kept } else { now.round() as u16 };
-    (side(kept.0, before.0, now.0), side(kept.1, before.1, now.1))
+    let side = |kept: u16, before: f32, now: f32, min: u16| {
+        if now == before || !now.is_finite() {
+            kept.max(min)
+        } else {
+            (now.round().clamp(f32::from(min), f32::from(u16::MAX)) as u16).max(min)
+        }
+    };
+    (side(kept.0, before.0, now.0, SIZE_MIN.0), side(kept.1, before.1, now.1, SIZE_MIN.1))
 }
 
 fn row_key(hash: u64) -> String {
@@ -950,19 +966,27 @@ fn area(display: &Display, pixels: Area) -> Area {
 /// room, and always inside `work`, which is what the taskbar leaves of the screen. Without a `spot` it
 /// is near the top.
 fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 4] {
-    let scaled = |length: f64| (length * scale).round() as i32;
+    let scaled = |length: f64| (length * scale).round().clamp(0.0, f64::from(i32::MAX)) as i32;
     let ((left, top), (work_width, work_height)) = work;
-    let (right, bottom) = (left + work_width as i32, top + work_height as i32);
-    let (width, height) = (scaled(size.0.into()).min(right - left), scaled(size.1.into()).min(bottom - top));
+    let work_w = i32::try_from(work_width).unwrap_or(i32::MAX);
+    let work_h = i32::try_from(work_height).unwrap_or(i32::MAX);
+    let (right, bottom) = (left.saturating_add(work_w), top.saturating_add(work_h));
+    let (width, height) = (
+        scaled(size.0.into()).min(right.saturating_sub(left)),
+        scaled(size.1.into()).min(bottom.saturating_sub(top)),
+    );
     let (x, y) = if let Some(spot) = spot {
-        let (below, above) = (spot.bottom + scaled(GAP), spot.top - scaled(GAP) - height);
+        let gap = scaled(GAP);
+        let below = spot.bottom.saturating_add(gap);
+        let above = spot.top.saturating_sub(gap).saturating_sub(height);
         // How far each would stick out. When both do, the text is covered as little as possible.
-        let (out_below, out_above) = (below + height - bottom, top - above);
+        let out_below = below.saturating_add(height).saturating_sub(bottom);
+        let out_above = top.saturating_sub(above);
         (spot.x, if out_below <= 0 || out_below <= out_above { below } else { above })
     } else {
-        ((left + right - width) / 2, top + scaled(MARGIN))
+        (left.saturating_add(right.saturating_sub(left).saturating_sub(width) / 2), top.saturating_add(scaled(MARGIN)))
     };
-    [x.min(right - width).max(left), y.min(bottom - height).max(top), width, height]
+    [x.min(right.saturating_sub(width)).max(left), y.min(bottom.saturating_sub(height)).max(top), width, height]
 }
 
 /// Follows the tray until its pipe closes.
@@ -1259,6 +1283,15 @@ mod tests {
         assert_eq!(super::size_after((900, 1000), (900.0, 800.0), (700.4, 800.0)), (700, 1000));
         assert_eq!(super::size_after((900, 1000), (900.0, 800.0), (900.0, 600.0)), (900, 600));
         assert_eq!(super::size_after((900, 1000), (900.0, 800.0), (900.0, 800.0)), (900, 1000));
+        assert_eq!(super::size_after((560, 420), (560.0, 420.0), (100.0, 50.0)), clept::settings::SIZE_MIN);
+        assert_eq!(super::size_after((560, 420), (560.0, 420.0), (f32::NAN, f32::INFINITY)), (560, 420));
+    }
+
+    #[test]
+    fn place_handles_extreme_coordinates_without_overflow() {
+        let extreme = Some(Spot { x: i32::MAX, top: i32::MIN, bottom: i32::MAX });
+        let [x, y, width, height] = super::place(extreme, SIZE, MAIN, 1.0);
+        assert!(x >= 0 && y >= 0 && x + width <= 1920 && y + height <= 1040);
     }
 
     #[test]

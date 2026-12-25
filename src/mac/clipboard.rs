@@ -125,11 +125,17 @@ impl Clipboard {
                 break read_now.ok().flatten();
             }
         };
-        if !wants_from(sources) || SKIP_NEXT.swap(false, Relaxed) {
+        if !wants_from(sources) {
             return false;
         }
-        clip.as_ref().map(save);
-        clip.is_some()
+        let Some(clip) = clip else {
+            return false;
+        };
+        if SKIP_NEXT.swap(false, Relaxed) {
+            return false;
+        }
+        save(&clip);
+        true
     }
 
     /// None when there is nothing to keep. An error when there is nothing at all yet.

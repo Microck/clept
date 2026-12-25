@@ -106,10 +106,10 @@ fn beside(value: u64, choices: &[u64]) -> (Option<u64>, Option<u64>) {
 
 impl History {
     pub fn open_settings(&mut self, tx: &mut Tx) {
+        self.order_programs();
         if self.settings_window.as_ref().is_some_and(|window| !window.is_closed()) {
             return tx.focus_window(WINDOW);
         }
-        self.order_programs();
         let window = SharedWindowSpec::new(WINDOW, "Clept settings", (WIDTH, 480.0), view)
             // macOS puts a program without a Dock icon in front only when it likes to, and the window would open
             // behind others. A panel gets the keys without that. Level 0 is that of ordinary windows.
