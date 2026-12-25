@@ -1,0 +1,227 @@
+# Builds and tests Clept on Windows, macOS and Linux for every push to main and every pull request.
+# bench.yml calls it with package_only: true for the Windows portable zip; release.yml calls it on
+# v* tags with signing and notarisation secrets inherited for macOS.
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+    inputs:
+      package_only:
+        description: Skip tests and non-Windows builds, for bench.yml
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # The version and the components are in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+        run: |
+          cd "$(cygpath -u "$RUNNER_TEMP")"
+          curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
+          echo "$SHA256  blood.zip" | sha256sum -c
+          unzip -q blood.zip -d blood
+          cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
+          # clang and lld-link, which Blood calls.
+          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - run: scripts/build-core.sh
+      - run: cargo build --release --locked -p clept-window
+      - run: cargo build --release --locked
+      - name: Installer and portable zip
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'clept' }).version
+          $prefix = "clept-$version-windows-x64"
+          $exe = (Resolve-Path target/release/clept.exe).Path
+          $win = (Resolve-Path target/release/clept-window.exe).Path
+          $license = (Resolve-Path LICENSE).Path
+          $notices = (Resolve-Path THIRD-PARTY-NOTICES.md).Path
+          $icon = (Resolve-Path assets/icon.ico).Path
+          New-Item -ItemType Directory -Force dist, portable | Out-Null
+          Copy-Item $exe, $win, $license, $notices portable/
+          $zip = "$PWD\dist\$prefix-portable.zip"
+          $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+          if (-not $sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) { $sevenZip = 'C:\Program Files\7-Zip\7z.exe' }
+          if ($sevenZip) {
+            Push-Location portable
+            & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zip clept.exe clept-window.exe LICENSE THIRD-PARTY-NOTICES.md | Out-Host
+            Pop-Location
+            if ($LASTEXITCODE) { throw "7z exited with $LASTEXITCODE" }
+          } else {
+            Compress-Archive portable/* $zip
+          }
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
+          makensis -V3 "-DVERSION=$version" "-DEXE=$exe" "-DWINDOW=$win" `
+            "-DLICENSE=$license" "-DNOTICES=$notices" "-DICON=$icon" `
+            "-DOUTPUT=$PWD\dist\$prefix-Setup.exe" packaging/windows/installer.nsi
+          if ($LASTEXITCODE) { throw "makensis exited with $LASTEXITCODE" }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: clept-windows-x64
+          path: dist/clept-*-windows-x64-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !inputs.package_only }}
+        with:
+          name: release-windows-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+      - if: ${{ !inputs.package_only }}
+        run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - if: ${{ !inputs.package_only }}
+        run: cargo test --release --locked --workspace
+      - if: ${{ !inputs.package_only }}
+        working-directory: core
+        run: blood test
+      # These need a desktop with real windows, keys and a clipboard. Nobody has seen yet whether the
+      # one of GitHub's machine is enough, so a failure only shows. Delete continue-on-error after the
+      # first run that passes.
+      - name: Tests on the desktop
+        if: ${{ !inputs.package_only }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: cargo test --release --locked --test windows -- --ignored
+
+  macos:
+    if: ${{ !inputs.package_only }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - run: scripts/build-core.sh
+      - name: Bundle, sign and notarise
+        # Only release tags sign and notarise; other builds stay ad-hoc signed and fast.
+        env:
+          MACOS_CERTIFICATE: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_KEY_ID: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.APPLE_API_ISSUER || '' }}
+        run: scripts/bundle-macos.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-macos-arm64
+          path: target/clept-*-macos-arm64.dmg
+          if-no-files-found: error
+          retention-days: 7
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --release --locked --workspace
+      - working-directory: core
+        run: blood test
+
+  linux:
+    if: ${{ !inputs.package_only }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            blood_arch: x86_64
+            blood_sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            blood_arch: arm64
+            blood_sha256: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+    # Ubuntu 24.04 (glibc 2.39) matches Enquadre and OpenVector's Linux packages.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Packaging validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          ARCH: ${{ matrix.blood_arch }}
+          SHA256: ${{ matrix.blood_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-linux-$ARCH.tar.gz"
+          echo "$SHA256  blood.tar.gz" | sha256sum -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: scripts/build-core.sh
+      - run: scripts/package-linux.sh
+      - name: Validate desktop file
+        run: |
+          tmp=$(mktemp -d)
+          tar xzf target/clept-*-linux-${{ matrix.arch }}.tar.gz -C "$tmp"
+          desktop-file-validate "$tmp"/clept-*/share/applications/io.github.microck.clept.desktop
+          rm -rf "$tmp"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: target/clept-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --release --locked --workspace
+      - working-directory: core
+        run: blood test
+
+  checks:
+    if: ${{ !inputs.package_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: The notices name every dependency
+        run: |
+          python3 scripts/third-party-notices.py
+          git diff --exit-code THIRD-PARTY-NOTICES.md
+      - name: The gate of the benchmark
+        run: python3 -m unittest discover -s bench -v
+      - name: The judgement of the timer
+        run: cargo test --locked --manifest-path bench/timer/Cargo.toml

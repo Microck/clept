@@ -1,0 +1,5 @@
+# The version that Rune is written for. An older one stops with "no matching package named `rune` found".
+[toolchain]
+channel = "1.99.1"
+# llvm-tools has llvm-ar, for scripts/build-core.sh.
+components = ["clippy", "llvm-tools"]

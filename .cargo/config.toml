@@ -1,0 +1,8 @@
+# Windows does not come with VCRUNTIME140.dll, so vcruntime and libcmt go into the program.
+# Windows 10 and 11 ship ucrtbase.dll as part of the OS, so UCRT links dynamically.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=/NODEFAULTLIB:libucrt.lib",
+    "-C", "link-arg=/DEFAULTLIB:ucrt.lib",
+]

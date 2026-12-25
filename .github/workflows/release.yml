@@ -1,0 +1,89 @@
+# A tag v<version> builds, tests and publishes every platform:
+#
+#   windows   clept-<v>-windows-x64-Setup.exe (unsigned per-user installer),
+#             clept-<v>-windows-x64-portable.zip
+#   macos     clept-<v>-macos-arm64.dmg (signed and notarised when secrets exist)
+#   linux     clept-<v>-linux-{x86_64,aarch64}.tar.gz
+#   all       clept-<v>-source.tar.gz, SHA256SUMS.txt, Scoop (clept.json) and Homebrew (clept.rb) manifests
+#
+# macOS signing and notarisation run when these repository secrets exist:
+# MACOS_CERTIFICATE (base64 Developer ID .p12), MACOS_CERTIFICATE_PASSWORD,
+# APPLE_API_KEY (App Store Connect .p8 contents), APPLE_API_KEY_ID, APPLE_API_ISSUER.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - id: version
+        name: The tag is the version in Cargo.toml
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Source archive, checksums and package manifests
+        run: |
+          git archive --format=tar.gz --prefix="clept-$VERSION/" --output="dist/clept-$VERSION-source.tar.gz" HEAD
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+          sum() {
+            local s
+            s=$(awk -v f="$1" '$2 == f { print $1 }' dist/SHA256SUMS.txt)
+            [ -n "$s" ] || { echo "::error::Missing $1 in SHA256SUMS.txt" >&2; exit 1; }
+            printf '%s' "$s"
+          }
+          sed -e "s/@VERSION@/$VERSION/g" \
+            -e "s/@SHA256_WINDOWS_X64@/$(sum "clept-$VERSION-windows-x64-portable.zip")/" \
+            packaging/scoop/clept.json.template > dist/clept.json
+          sed -e "s/@VERSION@/$VERSION/g" \
+            -e "s/@SHA256_MACOS_ARM64@/$(sum "clept-$VERSION-macos-arm64.dmg")/" \
+            packaging/homebrew/clept.rb.template > dist/clept.rb
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes --latest --title "Clept $VERSION"
+          fi

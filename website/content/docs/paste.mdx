@@ -1,0 +1,46 @@
+---
+title: Paste
+description: Paste one item, paste plain text without formatting, paste several items at once, or copy without pasting.
+---
+
+Clept saves text with HTML and RTF formatting, PNG pictures with transparency, and file paths. Copying an item that is already in the history moves it to the top instead of storing it twice.
+
+Clept stores file paths, not file contents. A file that is moved or deleted after you copy it cannot be pasted.
+
+## Paste one item
+
+1. Place your text cursor in the target window and press your shortcut (`Win+V` on Windows, `Ctrl+Option+V` on macOS, `Super+V` on Linux).
+2. Move the highlight with the arrow keys, `Page Up`, or `Page Down`, or type to filter.
+3. Press `Enter` (`Return` on macOS) or click a row to paste it.
+
+If another window comes to the front while the list is open, Clept copies the item to the clipboard instead of pasting.
+
+System notes:
+
+- **Windows:** Windows does not let Clept paste into a program running as administrator.
+- **macOS:** Single-line text pastes without extra permissions. Multi-line text, pictures, and files paste automatically once Clept is allowed in Accessibility; without it, Clept copies the item to the clipboard and prompts you once to press `Cmd+V`.
+- **Linux:** Terminals receive `Ctrl+Shift+V` automatically when their desktop entry marks them as a `TerminalEmulator`; other windows receive `Ctrl+V`. On GNOME, pasting requires the bundled extension.
+
+## Paste without formatting
+
+To paste text without its HTML or RTF formatting, highlight the row and press `Shift+Enter` (`Shift+Return` on macOS).
+
+With the mouse, move the pointer over a row and click the paste without formatting icon button.
+
+## Paste several items at once
+
+1. Open the list with your shortcut.
+2. Highlight a row and press `Tab`, or hold `Ctrl` (`Cmd` on macOS) and click the row.
+3. Repeat to mark each row in the order you want to paste it.
+4. Press `Enter` (`Return` on macOS) to paste all marked rows in numbered order.
+
+After `Tab` marks a row, the highlight moves to the next row. Press `Tab` on a marked row to remove its mark.
+
+Clept joins marked text rows with line breaks and drops their formatting. Clept pastes marked pictures one by one, half a second apart.
+
+## Copy without pasting
+
+To copy an item to the clipboard without pasting it into a window, use either option:
+
+- Click the tray icon (or choose **Open** on Windows/Linux) so no target window is recorded before the list opens. On macOS, clicking **Open Clept** in the menu bar leaves the frontmost window active, so toggle **Paste on Return** to copy only.
+- Open [Settings](./settings.mdx) (`Ctrl+,` or `Cmd+,`) and turn off **Paste on Enter** (**Paste on Return** on macOS). Selecting a row then only copies, and the list wording changes from **Paste** to **Copy**.

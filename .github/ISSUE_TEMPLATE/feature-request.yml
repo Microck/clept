@@ -1,0 +1,15 @@
+name: Idea
+description: Something Clept should do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The situation, not only the feature. Clept stays small on purpose, so most new features are declined.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How Clept could help

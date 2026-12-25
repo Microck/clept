@@ -1,0 +1,96 @@
+/// A clip as bytes: what the tray hands over, and what each .clip file holds.
+///
+/// | Bytes | Field |
+/// |---|---|
+/// | 4 | "CLP1" |
+/// | 1 | kind: 1 text, 2 image, 3 files |
+/// | 1 | zero |
+/// | 2 | number of formats |
+/// | 4, 4 | image width and height, else zero |
+/// | 4 | length of the text |
+/// | .. | the text people see and search, UTF-8, already cut to a sensible length |
+/// | .. | the formats: name length (2), data length (8), name, data |
+///
+/// Numbers are little endian. The first format is the clip's identity: two clips with the same
+/// first format are the same clip, whatever else their apps put beside it.
+namespace clept
+
+/// How much of a clip's text the index keeps for searching and for the list.
+pub const SEARCH_MAX: u64 = 2048
+pub const PREVIEW_MAX: u64 = 256
+
+const CLIP_HEAD: u64 = 20
+const FORMAT_HEAD: u64 = 10
+
+/// Something the bytes should not say.
+pub struct BadClip { why: str }
+
+pub struct Clip {
+    kind: u8
+    width: u32
+    height: u32
+    text: str
+    hash: u64
+}
+
+pub fn read_uint(bytes: [u8], at: u64, len: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..len {
+        value = value | (bytes[at + i].to_u64() << (i * 8))
+    }
+    value
+}
+
+/// Checks every length, so that nothing later has to.
+pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
+    if bytes.len() < CLIP_HEAD || !std.slice.eq(bytes[0..4], b"CLP1") { fail BadClip { why: "not a clip" } }
+    let kind = bytes[4]
+    if kind < 1 || kind > 3 { fail BadClip { why: "unknown kind" } }
+    let formats = read_uint(bytes, 6, 2)
+    if formats == 0 { fail BadClip { why: "no formats" } }
+    let text_len = read_uint(bytes, 16, 4)
+    if text_len > bytes.len() - CLIP_HEAD { fail BadClip { why: "text runs past the end" } }
+    let text = std.text.from_utf8_lossy(bytes[CLIP_HEAD..CLIP_HEAD + text_len])
+
+    let at = CLIP_HEAD + text_len
+    let hash: u64 = 0
+    for i in 0..formats {
+        if bytes.len() - at < FORMAT_HEAD { fail BadClip { why: "format runs past the end" } }
+        let name_len = read_uint(bytes, at, 2)
+        let data_len = read_uint(bytes, at + 2, 8)
+        at += FORMAT_HEAD
+        if name_len > bytes.len() - at { fail BadClip { why: "format name runs past the end" } }
+        at += name_len
+        if data_len > bytes.len() - at { fail BadClip { why: "format data runs past the end" } }
+        if i == 0 { hash = std.hash.xxh64(bytes[at..at + data_len], kind.to_u64()) }
+        at += data_len
+    }
+    if at != bytes.len() { fail BadClip { why: "bytes left over" } }
+    Clip {
+        kind
+        width: read_uint(bytes, 8, 4).to_u32()
+        height: read_uint(bytes, 12, 4).to_u32()
+        text
+        hash
+    }
+}
+
+/// The first characters on one line, for the list.
+pub fn preview_of(text: str) -> str {
+    let out: str = ""
+    let gap = false
+    for c in text.chars() {
+        if c <= ' ' {
+            gap = !out.is_empty()
+            continue
+        }
+        if gap { out.push(" ") }
+        gap = false
+        std.text.push_char(mut out, c)
+        if out.len() >= PREVIEW_MAX { break }
+    }
+    out
+}
+
+/// Text as the search compares it.
+pub fn folded(text: str) -> str { std.text.lower(text) }

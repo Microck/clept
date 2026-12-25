@@ -1,0 +1,212 @@
+//! The Blood core through its C interface, on real files.
+
+use clept::files::{self, Secret};
+use clept::store::{Change, Clip, Error, Index, Kind, Limits, Store};
+
+const LIMITS: Limits = Limits { items: 500, bytes: 200_000_000, age_ms: 1 << 40 };
+const SECRET: Secret = Secret([7; 32]);
+
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("clept-test-{}-ñ {name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn text(text: &str) -> Clip {
+    Clip {
+        kind: Kind::Text,
+        size: (0, 0),
+        text: text.into(),
+        formats: vec![("text".into(), text.into())],
+    }
+}
+
+fn previews(store: &Store, query: &str) -> Vec<String> {
+    let index = Index::from_bytes(store.list().unwrap());
+    index.search(query).into_iter().map(|at| index.row(at).preview.to_owned()).collect()
+}
+
+#[test]
+fn a_clip_comes_back_as_it_went_in() {
+    let dir = folder("round trip");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    let picture = Clip {
+        kind: Kind::Image,
+        size: (640, 480),
+        text: String::new(),
+        formats: vec![("png".into(), (0..300_000u32).map(|n| n as u8).collect()), ("html".into(), vec![])],
+    };
+    store.save(&picture, 1000, LIMITS).unwrap();
+    store.save(&text("Añadir más\n café"), 2000, LIMITS).unwrap();
+
+    let index = Index::from_bytes(store.list().unwrap());
+    let rows: Vec<_> = index.search("").into_iter().map(|at| index.row(at)).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].preview, "Añadir más café");
+    assert_eq!((rows[1].kind, rows[1].size), (Kind::Image, (640, 480)));
+    assert_eq!(store.read(rows[1].hash).unwrap(), picture);
+
+    store.change(rows[0].hash, Change::Pin).unwrap();
+    store.clear().unwrap();
+    assert_eq!(previews(&store, ""), ["Añadir más café"]);
+    assert_eq!(store.read(rows[1].hash), Err(Error::Missing));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn many_writers_lose_nothing() {
+    let dir = folder("writers");
+    Store::open(&dir, &SECRET).unwrap();
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let dir = &dir;
+            scope.spawn(move || {
+                let store = Store::open(dir, &SECRET).unwrap();
+                for n in 0..25 {
+                    store.save(&text(&format!("writer {writer} clip {n}")), 1000 + n, LIMITS).unwrap();
+                }
+            });
+        }
+    });
+    let store = Store::open(&dir, &SECRET).unwrap();
+    assert_eq!(previews(&store, "").len(), 100);
+    // Words match anywhere, so 7 finds 17 too.
+    assert_eq!(previews(&store, "clip 7 WRITER 2"), ["writer 2 clip 17", "writer 2 clip 7"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clearing_goes_on_past_a_file_that_will_not_go() {
+    let dir = folder("stuck");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    for n in 1..=3 {
+        store.save(&text(&format!("clip {n}")), n * 1000, LIMITS).unwrap();
+    }
+    // A folder that is not empty stands in for a file another program holds open.
+    let clips = dir.join("clips");
+    let stuck = clips.join(format!("{:012x}.clip", 2000));
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir_all(stuck.join("busy")).unwrap();
+
+    assert_eq!(store.clear(), Err(Error::Io));
+    assert_eq!(previews(&store, ""), ["clip 2"]);
+    assert_eq!(std::fs::read_dir(&clips).unwrap().count(), 1);
+
+    std::fs::remove_dir_all(&stuck).unwrap();
+    store.clear().unwrap();
+    assert!(previews(&store, "").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn files_on_disk_give_nothing_away() {
+    let dir = folder("sealed");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    store.save(&text("correct horse"), 1000, LIMITS).unwrap();
+    store.save(&text("battery staple"), 2000, LIMITS).unwrap();
+    store.change(Index::from_bytes(store.list().unwrap()).row(16).hash, Change::Pin).unwrap();
+    let all = |dir: &std::path::Path| std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let written: Vec<_> = [dir.clone(), dir.join("clips"), dir.join("pins")]
+        .iter()
+        .flat_map(|dir| all(dir))
+        .filter(|path| path.is_file())
+        .collect();
+    // Two clips, the index and the lock.
+    assert_eq!(written.len(), 4);
+    for path in written {
+        let bytes = std::fs::read(&path).unwrap();
+        for secret in ["horse", "staple", "text", "CLP1", "CLX1"] {
+            assert!(!bytes.windows(secret.len()).any(|part| part == secret.as_bytes()), "{secret} is in {}", path.display());
+        }
+    }
+
+    // A changed byte is noticed, and so is another key. The files stay for whoever has the right one.
+    let clip = dir.join("clips").join(format!("{:012x}.clip", 1000));
+    let good = std::fs::read(&clip).unwrap();
+    let mut bad = good.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    std::fs::write(&clip, bad).unwrap();
+    assert_eq!(store.read(Index::from_bytes(store.list().unwrap()).row(first_unpinned(&store)).hash), Err(Error::Io));
+    std::fs::write(&clip, good).unwrap();
+    assert!(previews(&Store::open(&dir, &Secret([8; 32])).unwrap(), "").is_empty());
+    assert_eq!(previews(&Store::open(&dir, &SECRET).unwrap(), ""), ["battery staple", "correct horse"]);
+
+    assert_eq!(files::count_in(&dir), 2);
+    files::delete_all_in(&dir).unwrap();
+    assert_eq!(files::count_in(&dir), 0);
+    assert!(!dir.exists());
+}
+
+fn first_unpinned(store: &Store) -> u32 {
+    let index = Index::from_bytes(store.list().unwrap());
+    index.search("").into_iter().find(|&at| !index.row(at).pinned).unwrap()
+}
+
+#[test]
+fn a_history_in_memory_works_the_same() {
+    let store = Store::memory();
+    for n in 1..=4 {
+        store.save(&text(&format!("clip {n}")), n * 1000, Limits { items: 3, ..LIMITS }).unwrap();
+    }
+    assert_eq!(previews(&store, ""), ["clip 4", "clip 3", "clip 2"]);
+    let index = Index::from_bytes(store.list().unwrap());
+    let third = index.row(index.search("clip 3")[0]).hash;
+    store.change(third, Change::Pin).unwrap();
+    assert_eq!(store.read(third).unwrap(), text("clip 3"));
+    store.change(third, Change::Unpin).unwrap();
+    store.change(third, Change::Remove).unwrap();
+    assert_eq!(store.read(third), Err(Error::Missing));
+    store.clear().unwrap();
+    assert!(previews(&store, "").is_empty());
+    assert!(previews(&Store::memory(), "").is_empty());
+}
+
+#[test]
+fn neighbours_are_joined_for_pasting() {
+    let picture = Clip { kind: Kind::Image, size: (1, 1), text: String::new(), formats: vec![("png".into(), vec![1])] };
+    let files = |path: &str| Clip { kind: Kind::Files, formats: vec![("files".into(), path.into())], ..text(path) };
+    let mut rich = text("a");
+    rich.formats.push(("html".into(), b"<b>a</b>".to_vec()));
+
+    assert_eq!(Clip::joined(vec![rich.clone()]), [rich.clone()]);
+    let joined = Clip::joined(vec![rich, text("b"), picture.clone(), picture.clone(), files("x"), files("y"), text("c")]);
+    let first = |clip: &Clip| String::from_utf8(clip.formats[0].1.clone()).unwrap();
+    assert_eq!(joined.iter().map(|clip| clip.kind).collect::<Vec<_>>(), [Kind::Text, Kind::Image, Kind::Image, Kind::Files, Kind::Text]);
+    assert_eq!(first(&joined[0]).lines().collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(joined[0].formats.len(), 1);
+    assert_eq!(first(&joined[3]), "x\ny");
+}
+
+/// `cargo test --release -- --ignored --nocapture` prints how long 10,000 clips take.
+#[test]
+#[ignore = "a measurement"]
+fn ten_thousand_clips() {
+    let dir = folder("many");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    // Each save rewrites the index, so these are saved where it stays short, then moved over.
+    let staging = folder("staging");
+    let short = Store::open(&staging, &SECRET).unwrap();
+    for n in 0..9_999u64 {
+        let body = format!("clip number {n} https://example.com/{n} {}", "lorem ipsum dolor ".repeat(n as usize % 20));
+        short.save(&text(&body), 1000 + n, Limits { items: 1, ..LIMITS }).unwrap();
+        for file in std::fs::read_dir(staging.join("clips")).unwrap().map(Result::unwrap) {
+            std::fs::rename(file.path(), dir.join("clips").join(file.file_name())).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(staging).unwrap();
+    let time = |what: &str, run: &mut dyn FnMut()| {
+        let start = std::time::Instant::now();
+        run();
+        println!("{what}: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0);
+    };
+    let roomy = Limits { items: 10_000, ..LIMITS };
+    time("open and rebuild the index", &mut || drop(Store::open(&dir, &SECRET).unwrap()));
+    time("open", &mut || drop(Store::open(&dir, &SECRET).unwrap()));
+    time("save", &mut || store.save(&text("one more"), 90_000, roomy).unwrap());
+    time("list", &mut || drop(Index::from_bytes(store.list().unwrap())));
+    let index = Index::from_bytes(store.list().unwrap());
+    time("search, no query", &mut || assert_eq!(index.search("").len(), 10_000));
+    time("search, one word", &mut || assert_eq!(index.search("9998").len(), 1));
+    time("search, no match", &mut || assert_eq!(index.search("ipsum zzz").len(), 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}

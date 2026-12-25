@@ -1,0 +1,57 @@
+[package]
+name = "clept-window"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/Microck/clept"
+publish = false
+
+[dependencies]
+clept = { path = ".." }
+
+[dependencies.rune]
+git = "https://github.com/anomalyco/rune.git"
+rev = "ef7675f5d7"
+default-features = false
+features = ["accessibility", "cpu-boot", "icons", "text-edit", "text-full", "virtual-list"]
+
+# For its scroll bar.
+[dependencies.rune-kit-core]
+git = "https://github.com/anomalyco/rune.git"
+rev = "ef7675f5d7"
+default-features = false
+
+[build-dependencies]
+embed-resource = "3"
+
+# macOS (sbix) and Linux (CBDT) system emoji fonts hold PNG strikes; Windows Segoe UI Emoji uses COLR vectors.
+[target.'cfg(not(windows))'.dependencies.rune]
+git = "https://github.com/anomalyco/rune.git"
+rev = "ef7675f5d7"
+default-features = false
+features = ["png"]
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.rune]
+git = "https://github.com/anomalyco/rune.git"
+rev = "ef7675f5d7"
+default-features = false
+features = ["x11"]
+
+# Apple's fonts join emoji such as a family with tables of their own.
+[target.'cfg(target_os = "macos")'.dependencies.rune]
+git = "https://github.com/anomalyco/rune.git"
+rev = "ef7675f5d7"
+default-features = false
+features = ["aat"]
+
+# To draw the list into surfaces that Rune's windows are not (window/src/linux.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7" }
+rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
+rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.14", default-features = false }

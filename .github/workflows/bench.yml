@@ -1,0 +1,165 @@
+# Measures Clept against the stored rivals, on GitHub's own Windows machines. bench/README.md says how
+# and why.
+#
+# Every push and pull request measures Clept. By hand and with `rivals`, it measures the rivals instead,
+# for a new baseline. GitHub does not say which processor a machine will have, so that takes several.
+name: bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      rivals:
+        description: Measure the rivals for a new baseline, instead of Clept
+        type: boolean
+        default: false
+      machines:
+        description: With rivals, one machine for each number of this list. Each measures all rivals
+        default: '[1, 2, 3, 4]'
+      counts:
+        description: Lengths of history. 9,000 clips take about an hour for each tool
+        default: '[500]'
+  push:
+    branches: [main]
+    paths: &paths
+      - 'src/**'
+      - 'window/**'
+      - 'core/**'
+      - 'assets/**'
+      - 'assets.rc'
+      - 'build.rs'
+      - '.cargo/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/build-core.sh'
+      - 'bench/**'
+      - '!bench/**.md'
+      - '.github/workflows/bench.yml'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+# A newer commit of the same branch makes the older numbers of Clept useless, but never those of the rivals.
+concurrency:
+  group: bench-${{ inputs.rivals && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      package_only: true
+
+  # Everything that a measuring machine needs, the laptop of bench/windows/laptop.md too.
+  package:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: clept-windows-x64
+          path: bench-package
+      - run: rustup toolchain install
+      - run: cargo build --release --locked --manifest-path bench/timer/Cargo.toml
+      - name: Pack
+        run: |
+          Copy-Item bench/timer/target/release/clept-bench.exe, bench/windows/*.ps1, bench/windows/tools.json, bench/windows/laptop.md bench-package
+          Move-Item bench-package/clept-*-windows-x64*.zip bench-package/clept.zip
+          [ordered]@{
+            sources_sha256 = python bench/gate.py timer bench/timer
+            rustc = rustc --version
+            exe_sha256 = (Get-FileHash bench-package/clept-bench.exe).Hash.ToLower()
+          } | ConvertTo-Json | Set-Content bench-package/timer.json
+          $env:GITHUB_SHA | Set-Content bench-package/commit.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bench-package
+          path: bench-package
+          if-no-files-found: error
+          retention-days: 7
+
+  clept:
+    if: ${{ !inputs.rivals }}
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        count: ${{ fromJSON(inputs.counts || '[500]') }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bench-package
+          path: bench-package
+      - name: Measure Clept
+        run: |
+          bench-package/measure.ps1 -Tool clept -Count ${{ matrix.count }} -Timer bench-package -Output run `
+            -Package bench-package/clept.zip -Commit $env:GITHUB_SHA
+      - name: Compare with the rivals
+        run: python bench/gate.py check run --commit $env:GITHUB_SHA --report run/gate-report.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: clept-${{ matrix.count }}
+          path: run
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30
+
+  # All rivals on one machine, one after another. So a set always comes from one processor.
+  rivals:
+    if: ${{ inputs.rivals }}
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(inputs.machines || '[1]') }}
+        count: ${{ fromJSON(inputs.counts || '[500]') }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bench-package
+          path: bench-package
+      - name: Measure the rivals
+        run: |
+          $roster = Get-Content bench-package/tools.json -Raw | ConvertFrom-Json
+          $failed = foreach ($tool in $roster.tools.PSObject.Properties.Name | Where-Object { $_ -ne $roster.own }) {
+            # One that fails must not cost the numbers of the others.
+            try {
+              bench-package/measure.ps1 -Tool $tool -Count ${{ matrix.count }} -Timer bench-package -Output "runs/$tool" | Out-Host
+            } catch {
+              Write-Host "::error title=$tool::$_"
+              $tool
+            }
+          }
+          $done = @(Get-ChildItem runs/*/run.json | ForEach-Object { $_.Directory.FullName })
+          if ($done) { python bench/gate.py show @done }
+          if ($failed -or $LASTEXITCODE) { throw "Not every rival was measured: $failed" }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: rivals-${{ matrix.count }}-${{ matrix.machine }}
+          path: runs
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30

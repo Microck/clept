@@ -1,0 +1,63 @@
+---
+title: Your data
+description: Where Clept stores files, how encryption and system permissions work, and how to remove all Clept data.
+---
+
+Clept makes no network connections. There are no accounts, no sync, and no telemetry. See [Privacy](/privacy/) for a summary.
+
+## Where Clept stores data
+
+By default, Clept stores all files in one folder per operating system:
+
+- **Windows:** `%LOCALAPPDATA%\Clept`
+- **macOS:** `~/Library/Application Support/Clept`
+- **Linux:** `~/.local/share/Clept` (or `$XDG_DATA_HOME/Clept`)
+
+Inside are `settings.txt` and `history/` (`index`, `clips/`, and `pins/`). File names reveal only the time each item was copied. Set the `CLEPT_DIR` environment variable before starting Clept to use another folder.
+
+## Encryption and its limits
+
+Clept encrypts history files on disk with XChaCha20-Poly1305. The key lives as `Clept history key` in your system credential store:
+
+- **Windows:** Windows Credential Manager
+- **macOS:** Login Keychain
+- **Linux:** Secret Service (GNOME Keyring, KWallet, or KeePassXC)
+
+Encryption protects your saved history against someone who copies the files and against another ordinary user account on the same computer. It does not protect against a program running as your own user, which can already read the clipboard and the key.
+
+On Linux without a Secret Service keyring, Clept never writes the key to disk beside the history. Instead, it asks whether to run in memory-only mode until a keyring is available.
+
+## When the key is lost
+
+If `Clept history key` is removed from your credential store (or you reset your user account), nobody can read the existing history files.
+
+On the next start, Clept reports that the key is missing and asks before deleting the unreadable files and starting a new history.
+
+## System permissions
+
+- **Windows (`Win+V` hook):** Windows reserves `Win+V` for its own clipboard history. To open Clept on `Win+V`, Clept installs a low-level keyboard hook that reacts only to `V` while only the Windows key is held, passes every other key through unchanged, and records none. Read the full file in [`src/win/hotkey.rs`](https://github.com/Microck/clept/blob/main/src/win/hotkey.rs). Choosing any other shortcut uses no hook at all.
+- **macOS (input method and Accessibility):** Clept bundles `Clept Text Cursor.app`, a palette input method copied into `~/Library/Input Methods` so macOS reports where the text cursor is. It reads no keys. Accessibility permission is optional and lets Clept send `Cmd+V` for multi-line text, pictures, and files.
+- **Linux (KWin and GNOME):** `install.sh` writes the full binary path into `io.github.microck.clept.desktop` with `X-KDE-Wayland-Interfaces` so KWin allows window tracking and paste keys. On GNOME, the bundled Shell extension handles the shortcut, cursor spot, and paste keys locally.
+
+## Remove everything
+
+### Windows
+
+1. Right-click the tray icon, turn off **Start with Windows**, and choose **Quit**.
+2. Run **Uninstall** from Installed Apps (or delete the portable folder containing `clept.exe` and `clept-window.exe`).
+3. Delete `%LOCALAPPDATA%\Clept` (or the folder set in `CLEPT_DIR`).
+4. Open Windows Credential Manager and remove `Clept history key`.
+
+### macOS
+
+1. Open the menu bar menu, turn off **Open at Login**, and choose **Quit Clept**.
+2. Delete `/Applications/Clept.app`.
+3. Delete `~/Library/Application Support/Clept` and `~/Library/Input Methods/Clept Text Cursor.app`.
+4. Open Keychain Access and remove `Clept history key`.
+
+### Linux
+
+1. Open the tray menu (or run `clept quit`), turn off **Start at sign-in**, and quit Clept.
+2. Remove the installed files (by default under `~/.local`): `bin/clept`, `bin/clept-window`, `share/applications/io.github.microck.clept.desktop`, `share/icons/hicolor/scalable/apps/io.github.microck.clept.svg`, `share/gnome-shell/extensions/clept@microck.github.io`, and `share/doc/clept`.
+3. Delete `~/.local/share/Clept` (or `CLEPT_DIR`) and `~/.config/autostart/io.github.microck.clept.desktop` if present.
+4. Remove `Clept history key` in Seahorse, KWalletManager, or KeePassXC.

@@ -1,0 +1,73 @@
+---
+title: Settings
+description: Every option in the Clept settings window and the plain-text settings.txt file.
+---
+
+To open the settings window, press `Ctrl+,` (`Cmd+,` on macOS) in the list, choose **Settings...** in the tray or menu bar menu, or run `clept settings` on Linux. Every change saves at once.
+
+## Settings reference
+
+| Label | Name in `settings.txt` | Choices | Default |
+| --- | --- | --- | --- |
+| **Open Clept** | `hotkey` | [Any allowed shortcut](#shortcut) | `Win+V` (Windows), `Ctrl+Option+V` (macOS), `Super+V` (Linux) |
+| **Open where you type** | `at-cursor` | `on`, `off` | `on` |
+| **Paste on Enter** (`Paste on Return` on macOS) | `paste` | `on`, `off` | `on` |
+| **Striped rows** | `stripes` | `on`, `off` | `off` |
+| **Ask before deleting** | `ask-delete` | `on`, `off` | `on` |
+| **Window size** | `size` | Any size from `360x240`. Drag an edge or corner of the list to resize, and click **Reset** to return to the default. | `560x420` |
+| **Items** | `items` | `100`, `500`, `1000`, `5000`, `10000` | `500` |
+| **Size** | `megabytes` | `50`, `200`, `1000`, `5000`. The window shows the last two as 1 GB and 5 GB. | `200` |
+| **Age** | `days` | `1`, `7`, `30`, `90`, `365` days | `30` |
+| **Save nothing to disk** | `memory-only` | `on`, `off` | `off` |
+| **Skip private copies** | `skip-private` | `on`, `off` | `on` |
+| **Ignore some programs** | `ignore-programs` | `on`, `off` | `off` |
+| Ignored program lines | `ignore` | One line per program (`ignore <id>` or `ignore <id>: <display name>`) | none |
+
+### Shortcut
+
+The shortcut uses system modifier names (`Ctrl`, `Alt`, `Shift`, `Win` on Windows; `Ctrl`, `Option`, `Shift`, `Cmd` on macOS; `Ctrl`, `Alt`, `Shift`, `Super` on Linux) together with `A` to `Z`, `0` to `9`, or `F1` to `F24` (`F1` to `F20` on macOS). Function keys also work alone, while letters and digits require a modifier other than `Shift` alone. `Ctrl+V` (`Cmd+V` on macOS) cannot be chosen because Clept uses it to paste.
+
+On Linux Wayland compositors where programs cannot register global shortcuts (such as niri and COSMIC), this row reads **In the desktop's settings**; bind your shortcut there to run `clept`.
+
+### History limits
+
+When more than one limit applies, the first limit reached wins and Clept removes the oldest unpinned item first. Pinned items never expire and count against no limit.
+
+Clept never keeps a single copy larger than 50 MB, a picture over 100 million pixels, or the picture Excel adds of copied cells (Excel values, formulas, and formatting are kept).
+
+### Ignore some programs
+
+Turning on **Ignore some programs** displays a checklist of running programs. Turning the setting off keeps your previous selections remembered.
+
+## The settings file
+
+Settings live in `settings.txt` inside Clept's data folder:
+
+- **Windows:** `%LOCALAPPDATA%\Clept\settings.txt`
+- **macOS:** `~/Library/Application Support/Clept/settings.txt`
+- **Linux:** `~/.local/share/Clept/settings.txt` (`$XDG_DATA_HOME/Clept/settings.txt`)
+
+Or inside the folder set by `CLEPT_DIR`. Click **Open settings file** at the bottom of the settings window to open it.
+
+All 12 base lines are required, in this exact order, with `on`, `off`, or a number. The size is the width and height of the list at 100% scaling:
+
+```text title="settings.txt"
+hotkey Win+V
+paste on
+at-cursor on
+stripes off
+ask-delete on
+size 560x420
+skip-private on
+memory-only off
+items 500
+megabytes 200
+days 30
+ignore-programs off
+```
+
+Each ignored program adds a line such as `ignore ms-teams: Microsoft Teams` (executable stem without `.exe` on Windows), `ignore com.apple.TextEdit: TextEdit` (bundle ID on macOS), or `ignore org.xfce.mousepad: Mousepad` (desktop app ID or X11 window class on Linux), optionally followed by `: ` and a display name.
+
+Clept reads `settings.txt` only when it starts. If a line is wrong or missing, Clept names it and does not start. A guess could save something to disk that you wanted kept off it.
+
+Correct the line, or delete `settings.txt` to restore the defaults.

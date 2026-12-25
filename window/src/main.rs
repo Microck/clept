@@ -1,0 +1,1295 @@
+//! The history window: a search field over the list of clips. settings.rs is the other window.
+//!
+//! The tray program starts it, and they talk through its pipes (src/picker.rs). The window only shows
+//! what the tray sends. The tray has the history, and it alone touches the clipboard: on Linux a copy
+//! lives only as long as the program that made it.
+//!
+//! The process stays loaded and hidden between uses, because starting it takes longer than the
+//! 50 ms a key press may take (docs/build-record.md). It ends when the tray's pipe closes.
+
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(target_os = "linux")]
+mod linux;
+mod settings;
+
+use std::cell::{Cell, RefCell};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use clept::picker::{Page, Panel, Spot, ToTray, ToWindow};
+use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
+use clept::preview::Preview;
+use clept::store::{Change, Index, Kind, Row};
+use rune::tok::TextStyle;
+use rune::{
+    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, DisplayTarget, Drag, El, GrowthSpec, HelpLook, Key, KeyEvent, Mods, OverlayPlacement,
+    OwnedIcon, Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
+    text_input,
+};
+use rune_kit_core::{ScrollBar, ScrollBarStyle};
+
+/// Between the text the user types and the list.
+const GAP: f64 = 4.0;
+/// Above the list when it does not open where the user types.
+const MARGIN: f64 = 160.0;
+/// How far from its edges the list can be dragged to another size. The scroll bar starts there.
+const GRIP: f32 = 4.0;
+/// The same along both edges at a corner.
+const CORNER: f32 = 12.0;
+const FIELD_HEIGHT: f32 = 51.0;
+const ROW_HEIGHT: f32 = 34.0;
+const PICTURE_ROW_HEIGHT: f32 = 64.0;
+/// A preview is no larger than this, or than some of them side by side when the list is wide.
+const PREVIEW: (f32, f32) = (160.0, 56.0);
+/// The width of the list that goes with each of them.
+const PREVIEW_ROOM: f32 = 560.0;
+const FIELD: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
+const TEXT: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
+const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
+/// Every digit as wide as the others, so ages line up.
+const NUMBERS: TextStyle = SMALL.features("'tnum' 1");
+/// "365 days" sticks out of it, into the gap before it.
+const AGE_WIDTH: f32 = 44.0;
+const PANEL: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0);
+/// The keys in the tooltips and in the list of shortcuts.
+const KEYS: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
+
+/// What the user finds on the keyboard, as each system writes it.
+struct Keys {
+    pick: &'static str,
+    pick_plain: &'static str,
+    mark: &'static str,
+    pin: &'static str,
+    delete: &'static str,
+    settings: &'static str,
+}
+
+const KEY: Keys = if cfg!(target_os = "macos") {
+    // Few Macs have a Delete key.
+    Keys { pick: "↩", pick_plain: "⇧↩", mark: "⇥", pin: "⌘P", delete: "⇧⌫", settings: "⌘," }
+} else {
+    Keys { pick: "Enter", pick_plain: "Shift+Enter", mark: "Tab", pin: "Ctrl+P", delete: "Del", settings: "Ctrl+," }
+};
+
+/// From assets/icons.
+struct Icons {
+    delete: OwnedIcon,
+    keyboard: OwnedIcon,
+    pin: OwnedIcon,
+    plain_text: OwnedIcon,
+    settings: OwnedIcon,
+    /// In a checkbox. Not from there, as it is only this.
+    tick: OwnedIcon,
+}
+
+/// Made once, as Rune draws an icon it has not seen before from its file.
+static ICONS: LazyLock<Icons> = LazyLock::new(|| {
+    // The files are black, and Rune gives an icon a colour only where the file leaves it open.
+    let icon = |name: &str, svg: &str| OwnedIcon::svg(name, svg.replace("#000", "currentColor"));
+    Icons {
+        delete: icon("delete", include_str!("../../assets/icons/delete.svg")),
+        keyboard: icon("keyboard", include_str!("../../assets/icons/keyboard.svg")),
+        pin: icon("pin", include_str!("../../assets/icons/pin.svg")),
+        plain_text: icon("plain-text", include_str!("../../assets/icons/plain-text.svg")),
+        settings: icon("settings", include_str!("../../assets/icons/settings.svg")),
+        tick: icon(
+            "tick",
+            r##"<svg viewBox="0 0 16 16" fill="none"><path d="M4.5 6.7L6.6 8.8L11.5 3.9" stroke="#000" stroke-width="2"/></svg>"##,
+        ),
+    }
+});
+
+/// The colours of both windows, from docs/design/palette.md and windows.html.
+struct Colours {
+    ground: Color,
+    /// Every second row.
+    stripe: Color,
+    /// Key caps.
+    raised: Color,
+    /// Around the list, its panels and the key caps.
+    edge: Color,
+    line: Color,
+    text: Color,
+    subtle: Color,
+    quiet: Color,
+    problem: Color,
+    /// The text cursor, the ground of selected text when it is faint, the focus ring, and a switch that is on.
+    accent: Color,
+    off: Color,
+    knob_on: Color,
+    knob_off: Color,
+    hover: Color,
+    /// The highlighted row, and what is written on it.
+    picked: Color,
+    on_picked: Color,
+    on_picked_quiet: Color,
+}
+
+fn colours(dark: bool) -> Colours {
+    let of = |on_dark: u32, on_light: u32| Color::srgb(if dark { on_dark } else { on_light });
+    Colours {
+        ground: of(0x171719, 0xffffff),
+        stripe: of(0x1e1e21, 0xf6f5f7),
+        raised: of(0x2a2a2e, 0xf1eff2),
+        edge: Color::srgb(0x80808a).alpha(0.2),
+        line: of(0x2a2a2e, 0xe4e1e5),
+        text: of(0xfafafa, 0x18181b),
+        subtle: of(0xababb4, 0x45454d),
+        quiet: of(0x9696a0, 0x5c5c66),
+        problem: of(0xff8a8a, 0xc42b1c),
+        accent: of(0x5dcbd1, 0x02787d),
+        off: of(0x3b3b40, 0xc9c6cc),
+        knob_on: of(0x202023, 0xffffff),
+        knob_off: of(0xababb4, 0xffffff),
+        hover: Color::srgb(0x80808a).alpha(0.15),
+        picked: Color::srgb(0x02787d),
+        on_picked: Color::WHITE,
+        // Any fainter and small text has a contrast under 4.5 to 1.
+        on_picked_quiet: Color::WHITE.alpha(0.9),
+    }
+}
+
+/// A preview the tray was asked for. It has no picture until the tray answers, or when it has none.
+struct Asked {
+    hash: u64,
+    /// The most pixels it may have.
+    fit: (u32, u32),
+    picture: Option<(Pixels, (u32, u32))>,
+}
+
+/// What lies over the list, which is dimmed meanwhile.
+enum Over {
+    Shortcuts,
+    Delete {
+        hashes: Vec<u64>,
+        /// The text of the clip, when it is only one.
+        preview: Option<String>,
+        /// The user does not want to be asked again for a while.
+        pause: bool,
+    },
+}
+
+/// While it runs, deletes need no question. Only this process knows of it.
+#[derive(Default)]
+struct Pause(Option<Instant>);
+
+impl Pause {
+    const LENGTH: Duration = Duration::from_secs(10 * 60);
+
+    fn start(&mut self, now: Instant) {
+        self.0 = Some(now + Pause::LENGTH);
+    }
+
+    fn runs(&self, now: Instant) -> bool {
+        self.0.is_some_and(|end| now < end)
+    }
+}
+
+/// What both windows show.
+struct History {
+    index: Index,
+    query: TextEdit,
+    /// Where the rows that match the query start in the index.
+    found: Vec<u32>,
+    /// Goes up whenever `found` changes.
+    found_version: u64,
+    /// The highlighted one of them.
+    picked: usize,
+    /// Clips marked to be pasted together, in this order. They stay marked when the query hides them.
+    marked: Vec<u64>,
+    /// Rows ask for theirs while they are drawn, oldest first.
+    previews: RefCell<Vec<Asked>>,
+    /// The row under the pointer. It shows its buttons while `pointing`.
+    under: Option<u64>,
+    /// The user moves the pointer. Not so when the window opens under it or a key moves the rows.
+    pointing: bool,
+    /// Where the pointer was, as Windows also reports it when it did not move.
+    pointer: Option<(f32, f32)>,
+    over: Option<Over>,
+    /// The width and height of the list when it was last drawn.
+    size: Cell<(f32, f32)>,
+    /// The size before the user first dragged an edge since the list opened. macOS moves an edge without
+    /// telling the grips, so there it is the size that the list opened with.
+    dragged_from: Option<(f32, f32)>,
+    /// When the user last took hold of an edge.
+    edge_taken: Option<Instant>,
+    pause: Pause,
+    panel: Panel,
+    settings_window: Option<WindowHandle>,
+    /// The next key press is the new hotkey.
+    recording: bool,
+    /// Panel::programs in the order in which the settings show them.
+    programs: Vec<Program>,
+    /// The user has to press once more to delete what is on disk.
+    confirming: bool,
+    /// Takes the list off the screen.
+    close: Box<dyn Fn()>,
+}
+
+impl History {
+    fn new(close: Box<dyn Fn()>) -> History {
+        let mut query = TextEdit::new("");
+        query.focused = true;
+        History {
+            index: Index::default(),
+            query,
+            found: Vec::new(),
+            found_version: 0,
+            picked: 0,
+            marked: Vec::new(),
+            previews: RefCell::default(),
+            under: None,
+            pointing: false,
+            pointer: None,
+            over: None,
+            size: Cell::default(),
+            dragged_from: None,
+            edge_taken: None,
+            pause: Pause::default(),
+            panel: Panel::default(),
+            settings_window: None,
+            recording: false,
+            programs: Vec::new(),
+            confirming: false,
+            close,
+        }
+    }
+
+    fn receive(&mut self, message: ToWindow, tx: &mut Tx) {
+        match message {
+            ToWindow::List(index) => {
+                self.index = Index::from_bytes(index);
+                self.search();
+            }
+            ToWindow::Preview { hash, preview } => {
+                // The window may have closed since, or shown so many others that this one is gone.
+                if let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.hash == hash) {
+                    asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+                }
+            }
+            ToWindow::Settings(panel) => self.panel = panel,
+            ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
+            ToWindow::WinV => {}
+            ToWindow::Show(Page::List(_)) => {
+                self.query.clear();
+                self.query.focused = true;
+                self.marked.clear();
+                self.pointing = false;
+                self.pointer = None;
+                self.over = None;
+                self.search();
+                self.move_to(0, tx);
+            }
+            ToWindow::Show(Page::Settings) => self.open_settings(tx),
+        }
+    }
+
+    fn hide(&mut self) {
+        (self.close)();
+        // So no picture stays in memory while the window is hidden.
+        self.previews.get_mut().clear();
+        // Only now, as a drag passes through hundreds of sizes.
+        if let Some(before) = self.dragged_from.take() {
+            let size = size_after(self.panel.settings.size, before, self.size.get());
+            if size != self.panel.settings.size {
+                self.panel.settings.size = size;
+                tell(ToTray::Settings(self.panel.settings.clone()));
+            }
+        }
+    }
+
+    fn search(&mut self) {
+        self.found = self.index.search(&self.query.text);
+        self.found_version += 1;
+        self.picked = self.picked.min(self.found.len().saturating_sub(1));
+    }
+
+    fn row(&self, at: usize) -> Row<'_> {
+        self.index.row(self.found[at])
+    }
+
+    fn height(&self, at: usize) -> f32 {
+        if self.row(at).kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
+    }
+
+    fn move_to(&mut self, at: usize, tx: &mut Tx) {
+        if self.found.is_empty() {
+            return;
+        }
+        self.picked = at.min(self.found.len() - 1);
+        tx.instant();
+        tx.scroll_into_view(row_key(self.row(self.picked).hash));
+    }
+
+    /// The row that a window's height of rows away is, going through `rows`.
+    fn page_from(&self, rows: impl Iterator<Item = usize>) -> usize {
+        // What is left for the rows under the field and a line.
+        let mut left = self.size.get().1 - FIELD_HEIGHT - 1.0 - self.height(self.picked);
+        rows.take_while(|&at| {
+            left -= self.height(at);
+            left >= 0.0
+        })
+        .last()
+        .unwrap_or(self.picked)
+    }
+
+    fn pick(&mut self, hashes: Vec<u64>, plain: bool) {
+        // First, so that the window the user came from is in front again when the tray pastes.
+        self.hide();
+        tell(ToTray::Pick { hashes, plain });
+    }
+
+    /// The marked clips, or the highlighted one when none is marked.
+    fn pick_chosen(&mut self, plain: bool) {
+        if !self.marked.is_empty() {
+            self.pick(self.marked.clone(), plain);
+        } else if !self.found.is_empty() {
+            self.pick(vec![self.row(self.picked).hash], plain);
+        }
+    }
+
+    fn mark(&mut self, hash: u64) {
+        match self.marked.iter().position(|&marked| marked == hash) {
+            Some(at) => _ = self.marked.remove(at),
+            None => self.marked.push(hash),
+        }
+    }
+
+    fn mark_picked(&mut self, tx: &mut Tx) {
+        if !self.found.is_empty() {
+            self.mark(self.row(self.picked).hash);
+            self.move_to(self.picked + 1, tx);
+        }
+    }
+
+    /// Deletes clips, or asks first.
+    fn delete(&mut self, hashes: Vec<u64>, tx: &mut Tx) {
+        if hashes.is_empty() {
+            return;
+        }
+        if !self.panel.settings.ask_delete || self.pause.runs(Instant::now()) {
+            return self.remove(&hashes, tx);
+        }
+        let only = (0..self.found.len()).map(|at| self.row(at)).find(|row| hashes == [row.hash]);
+        let preview = only.map(|row| {
+            let (label, detail) = describe(&row);
+            if row.kind == Kind::Image { format!("{label}, {detail}") } else { label.to_owned() }
+        });
+        self.over = Some(Over::Delete { hashes, preview, pause: false });
+    }
+
+    /// The marked clips, or the highlighted one when none is marked.
+    fn delete_chosen(&mut self, tx: &mut Tx) {
+        let picked = (self.picked..self.found.len()).take(1).map(|at| self.row(at).hash);
+        let hashes = if self.marked.is_empty() { picked.collect() } else { self.marked.clone() };
+        self.delete(hashes, tx);
+    }
+
+    fn remove(&mut self, hashes: &[u64], tx: &mut Tx) {
+        tell(ToTray::Change { hashes: hashes.to_vec(), change: Change::Remove });
+        // Gone at once, so that a second press deletes the next one. The tray's list follows.
+        let gone = |at: &usize| hashes.contains(&self.row(*at).hash);
+        // What is highlighted stays so. When it is gone itself, the row that takes its place is.
+        let at = self.picked - (0..self.picked).filter(gone).count();
+        // The marked ones are deleted even when the query hides every row.
+        let moves = self.picked < self.found.len() && gone(&self.picked);
+        self.found.retain(|&start| !hashes.contains(&self.index.row(start).hash));
+        self.found_version += 1;
+        self.marked.retain(|marked| !hashes.contains(marked));
+        self.picked = at.min(self.found.len().saturating_sub(1));
+        if moves {
+            self.move_to(self.picked, tx);
+        }
+    }
+
+    /// Closes what lies over the list. The keyboard goes back to the search field.
+    fn close_over(&mut self) {
+        self.over = None;
+        self.query.focused = true;
+    }
+
+    fn confirm_delete(&mut self, tx: &mut Tx) {
+        if let Some(Over::Delete { hashes, pause, .. }) = self.over.take() {
+            if pause {
+                self.pause.start(Instant::now());
+            }
+            self.remove(&hashes, tx);
+        }
+        self.close_over();
+    }
+
+    fn turn_pause(&mut self) {
+        if let Some(Over::Delete { pause, .. }) = &mut self.over {
+            *pause = !*pause;
+        }
+    }
+
+    fn pin_picked(&mut self) {
+        if !self.found.is_empty() {
+            let Row { hash, pinned, .. } = self.row(self.picked);
+            pin(hash, pinned);
+        }
+    }
+
+    /// The pointer is at a place on the row of a clip.
+    fn point(&mut self, hash: u64, event: PointerEvent, tx: &mut Tx) {
+        let at = (event.window_x, event.window_y);
+        let moved = self.pointer.replace(at).is_some_and(|before| before != at);
+        if self.under == Some(hash) && (self.pointing || !moved) {
+            return tx.live_only();
+        }
+        self.under = Some(hash);
+        self.pointing |= moved;
+    }
+
+    /// A row came under the pointer or left it, which also happens when the wheel moves the list.
+    fn enter(&mut self, hash: u64, inside: bool, tx: &mut Tx) {
+        if inside {
+            self.under = Some(hash);
+        } else if self.under == Some(hash) {
+            self.under = None;
+        }
+        if !self.pointing {
+            tx.live_only();
+        }
+    }
+
+    /// From here on the system moves the edge with the pointer, until the button is let go.
+    fn resize(&mut self, edge: ResizeEdge, drag: &Drag, tx: &mut Tx) {
+        if drag.phase == Phase::Down {
+            self.dragged_from.get_or_insert(self.size.get());
+            self.edge_taken = Some(Instant::now());
+            tx.drag_resize_window(edge);
+        }
+    }
+
+    /// The list closes when the keyboard goes to another window. GNOME only takes it for as long as it moves
+    /// an edge, and gives it back.
+    fn lost_keyboard(&mut self) {
+        let moves_edge = self.edge_taken.is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+        if !(cfg!(target_os = "linux") && moves_edge) {
+            self.hide();
+        }
+    }
+
+    fn key(&mut self, press: &KeyEvent, tx: &mut Tx) -> bool {
+        self.pointing = false;
+        match press.key {
+            Key::Down => self.move_to(self.picked + 1, tx),
+            Key::Up => self.move_to(self.picked.saturating_sub(1), tx),
+            Key::PageDown if !self.found.is_empty() => self.move_to(self.page_from(self.picked + 1..self.found.len()), tx),
+            Key::PageUp if !self.found.is_empty() => self.move_to(self.page_from((0..self.picked).rev()), tx),
+            Key::Escape => self.hide(),
+            // It may still be held from the question before a delete, and would paste the next row.
+            Key::Enter if tx.key_repeat() => {}
+            Key::Enter if press.mods.shift => self.pick_chosen(true),
+            Key::Tab => self.mark_picked(tx),
+            Key::Command('p') => self.pin_picked(),
+            Key::Command(',') => tell(ToTray::OpenSettings),
+            // They delete the selected search text first, which is up to the field.
+            Key::Delete | Key::Backspace if !self.query.selected().is_empty() => return false,
+            // Many laptops have no Delete key, so Shift+Backspace does the same.
+            Key::Delete => self.delete_chosen(tx),
+            Key::Backspace if press.mods.shift => self.delete_chosen(tx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The preview of a clip if it is here. If not, this asks the tray for it, once for each scaling and
+    /// each width a preview can have. Until the answer comes, the one there was stays.
+    fn preview(&self, hash: u64, scale: f32) -> Option<(Pixels, (u32, u32))> {
+        let (width, height) = self.size.get();
+        // In steps, as a drag would ask for each preview hundreds of times.
+        let side_by_side = (width / PREVIEW_ROOM).floor().max(1.0);
+        let fit = ((PREVIEW.0 * side_by_side * scale) as u32, (PREVIEW.1 * scale) as u32);
+        let mut previews = self.previews.borrow_mut();
+        let before = previews.iter().position(|asked| asked.hash == hash);
+        if let Some(asked) = before.map(|at| &previews[at])
+            && asked.fit == fit
+        {
+            return asked.picture.clone();
+        }
+        let picture = before.and_then(|at| previews.remove(at).picture);
+        if previews.len() >= previews_max(height) {
+            previews.remove(0);
+        }
+        previews.push(Asked { hash, fit, picture: picture.clone() });
+        tell(ToTray::Preview { hash, fit });
+        picture
+    }
+}
+
+/// When this fails the tray is gone, and the closed pipe ends this process too.
+fn tell(message: ToTray) {
+    message.send(&mut std::io::stdout().lock()).ok();
+}
+
+/// Pins a clip, or takes the pin off.
+fn pin(hash: u64, pinned: bool) {
+    tell(ToTray::Change { hashes: vec![hash], change: if pinned { Change::Unpin } else { Change::Pin } });
+}
+
+/// Previews kept while the list is open. Rune makes the rows of two and a half lists, and with fewer
+/// previews than that they would ask for theirs again and again.
+fn previews_max(height: f32) -> usize {
+    (height / PICTURE_ROW_HEIGHT).ceil() as usize * 3 + 3
+}
+
+/// The size to keep after a drag. A side that the user left alone may be shorter only because the screen
+/// is, so it stays as it was.
+fn size_after(kept: (u16, u16), before: (f32, f32), now: (f32, f32)) -> (u16, u16) {
+    let side = |kept, before: f32, now: f32| if now == before { kept } else { now.round() as u16 };
+    (side(kept.0, before.0, now.0), side(kept.1, before.1, now.1))
+}
+
+fn row_key(hash: u64) -> String {
+    format!("{hash:016x}")
+}
+
+/// How long ago, short enough for its column.
+fn age(time: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(time) / 60_000;
+    let days = minutes / (24 * 60);
+    match (minutes, days) {
+        (0, _) => "now".into(),
+        (..60, _) => format!("{minutes} min"),
+        (_, 0) => format!("{} h", minutes / 60),
+        (_, 1) => "1 day".into(),
+        _ => format!("{days} days"),
+    }
+}
+
+fn view(s: &History, cx: &mut Cx<History>) -> El {
+    let (width, height) = cx.window_size();
+    s.size.set((width, height));
+    let dark = cx.system_dark();
+    let colours = colours(dark);
+    // Light on dark and dark on light.
+    cx.help_look(
+        HelpLook::system(dark)
+            .fill(colours.text)
+            .ink(colours.ground)
+            .ring(0.0, colours.edge)
+            .radius(8.0)
+            .padding(8.0, 4.0)
+            .font(TextStyle::new(12.0, 500.0).lh(16.0))
+            .keycaps(colours.ground, colours.text, KEYS, false)
+            .keycap_shape(16.0, 4.0, 4.0, 2.0, 6.0)
+            .shadows([Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: Color::BLACK.alpha(0.27), inset: false }]),
+    );
+    let top = row()
+        .h(FIELD_HEIGHT)
+        .w_full()
+        .pl(16.0)
+        .pr(8.0)
+        .gap(2.0)
+        .center_y()
+        .child(field(s, &colours))
+        .child(button(&ICONS.keyboard, 32.0, "Keyboard shortcuts", "", colours.text, &colours).on_press(|s: &mut History| s.over = Some(Over::Shortcuts)))
+        .child(button(&ICONS.settings, 32.0, "Settings", KEY.settings, colours.text, &colours).on_press(|_: &mut History| tell(ToTray::OpenSettings)));
+    let window = col()
+        .size(width, height)
+        .fill(colours.ground)
+        .motion(Spring::NONE)
+        // The keyboard stays in the search field after a press beside it. Without it, no key would
+        // work any more, not even Escape. Rune only asks an element that takes presses, so empty space
+        // needs a handler, which has nothing to do.
+        .preserve_focus_on_press(true)
+        .on_background_press(|_: &mut History| {})
+        .child(top)
+        .child(el().h(1.0).w_full().fill(colours.line))
+        .child(list(s, cx));
+    let panel = s.over.as_ref().map(|over| match over {
+        Over::Shortcuts => shortcuts(s, &colours),
+        Over::Delete { hashes, preview, pause } => question(hashes.len(), preview.as_deref(), *pause, &colours),
+    });
+    let whole = || el().absolute(0.0, 0.0).size(width, height);
+    let dimmed = panel.map(|panel| whole().center().fill(Color::BLACK.alpha(0.55)).child(panel));
+    // Without its edge the list would melt into a page of the same colour. It lies over the outermost
+    // pixel, so that the window keeps its size, and comes last, as the rows reach the sides.
+    window.children(dimmed).child(whole().border(1.0, colours.edge).inert()).children(grips(width, height))
+}
+
+/// Along the edges, over all else. Nobody sees them, but the pointer changes there. While a panel is
+/// open, a press on them closes it, as anywhere beside it.
+fn grips(width: f32, height: f32) -> [El; 8] {
+    let (right, bottom) = (width - GRIP, height - GRIP);
+    let grip = |edge, name, x, y, width, height, cursor| {
+        el().key(name)
+            .absolute(x, y)
+            .size(width, height)
+            .cursor(cursor)
+            .a11y_hidden()
+            .on_drag(move |s: &mut History, drag, tx| s.resize(edge, drag, tx))
+    };
+    use {Cursor::*, ResizeEdge::*};
+    let corner = |edge, name, x: f32, y: f32, cursor| {
+        grip(edge, name, x.min(width - CORNER), y.min(height - CORNER), CORNER, CORNER, cursor)
+    };
+    [
+        grip(North, "north", 0.0, 0.0, width, GRIP, ResizeNs),
+        grip(South, "south", 0.0, bottom, width, GRIP, ResizeNs),
+        grip(West, "west", 0.0, 0.0, GRIP, height, ResizeEw),
+        grip(East, "east", right, 0.0, GRIP, height, ResizeEw),
+        corner(NorthWest, "north-west", 0.0, 0.0, ResizeNwse),
+        corner(NorthEast, "north-east", right, 0.0, ResizeNesw),
+        corner(SouthWest, "south-west", 0.0, bottom, ResizeNesw),
+        corner(SouthEast, "south-east", right, bottom, ResizeNwse),
+    ]
+}
+
+/// An icon that can be pressed. Its tooltip says what it does, and which key does the same.
+fn button(shows: &OwnedIcon, size: f32, name: &str, key: &str, ink: Color, colours: &Colours) -> El {
+    row()
+        .key(name)
+        .role("button")
+        .label(name)
+        .help(name)
+        .help_keys([key])
+        .size(size, size)
+        .center()
+        .radius(8.0)
+        .hover_fill(colours.hover)
+        .child(icon(shows, 16.0).color(ink))
+}
+
+/// What Enter does, and what it does with Shift.
+fn picks(s: &History) -> (&'static str, &'static str) {
+    if s.panel.settings.paste { ("Paste", "Paste without formatting") } else { ("Copy", "Copy without formatting") }
+}
+
+/// A panel over the dimmed list. Escape or a click beside it closes it.
+fn panel(title: &str, space: f32, colours: &Colours) -> El {
+    col()
+        .key("panel")
+        .role("dialog")
+        .label(title)
+        .modal(true, History::close_over)
+        .w(320.0)
+        .px(20.0)
+        .py(16.0)
+        .radius(12.0)
+        .fill(colours.ground)
+        .border(1.0, colours.edge)
+        .shadow(12.0, 36.0, Color::BLACK.alpha(0.4))
+        .child(row().pb(space).child(text(title).font(TextStyle::new(14.0, 600.0).lh(20.0)).color(colours.text)))
+}
+
+/// All keys. A click on it closes it too.
+fn shortcuts(s: &History, colours: &Colours) -> El {
+    let (pick, plain) = picks(s);
+    let mut panel = panel("Keyboard shortcuts", 10.0, colours).on_press(History::close_over);
+    for (what, key) in
+        [(pick, KEY.pick), (plain, KEY.pick_plain), ("Select several", KEY.mark), ("Pin", KEY.pin), ("Delete", KEY.delete), ("Settings", KEY.settings)]
+    {
+        // A screen reader hears both together, so it must not hear them again one by one.
+        let line = row().role("group").label(format!("{what}, {key}")).h(26.0).w_full().center_y();
+        let what = text(what).font(PANEL.lh(26.0)).color(colours.text).grow(1.0).a11y_hidden();
+        panel = panel.child(line.child(what).child(text(key).font(KEYS).color(colours.subtle).a11y_hidden()));
+    }
+    panel
+}
+
+/// Only what it looks like. What it is in can be pressed.
+fn checkbox(on: bool, colours: &Colours) -> El {
+    let checkbox = row().size(16.0, 16.0).radius(4.0);
+    if on {
+        checkbox.fill(colours.accent).child(icon(&ICONS.tick, 16.0).color(colours.knob_on))
+    } else {
+        checkbox.border(1.0, colours.quiet)
+    }
+}
+
+/// Always there while there is something to scroll to. It draws 6 pixels, 4 from the edges.
+fn scroll_bar(colours: &Colours) -> ScrollBarStyle {
+    ScrollBarStyle::native(colours.off, colours.quiet).inside().always_visible().webkit_parts(14.0, 4.0, 0.0)
+}
+
+/// Asks whether to delete. Enter does it, wherever the keyboard is, except on Cancel. Rune presses
+/// what has the keyboard with Space alone.
+fn question(count: usize, preview: Option<&str>, pause: bool, colours: &Colours) -> El {
+    let title = if count == 1 { "Delete this item?".to_owned() } else { format!("Delete {count} items?") };
+    let mut panel = panel(&title, if preview.is_some() { 4.0 } else { 10.0 }, colours).on_key_preview(
+        |s: &mut History, press: &KeyEvent, tx: &mut Tx| {
+            let enter = press.key == Key::Enter;
+            if enter && !tx.key_repeat() {
+                if tx.focused() == Some("cancel") { s.close_over() } else { s.confirm_delete(tx) }
+            }
+            enter
+        },
+    );
+    if let Some(preview) = preview {
+        panel = panel.child(row().w_full().pb(14.0).child(text(preview).font(PANEL).color(colours.subtle).truncate().grow(1.0)));
+    }
+    let again = "Don’t ask again for 10 minutes";
+    let tick = row()
+        .key("pause")
+        .role("checkbox")
+        .label(again)
+        .checked(pause)
+        .gap(8.0)
+        .center_y()
+        .radius(4.0)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, colours.accent)
+        .on_press(History::turn_pause)
+        .child(checkbox(pause, colours))
+        .child(text(again).font(PANEL).color(colours.text));
+    let button = |key: &str, label: &str, ground: Color, ink: Color| {
+        row()
+            .key(key)
+            .role("button")
+            .label(label)
+            .h(32.0)
+            .px(14.0)
+            .center_y()
+            .radius(8.0)
+            .fill(ground)
+            .hover(colours.hover)
+            .focusable(true)
+            .focus_ring(2.0, 2.0, colours.accent)
+            .child(text(label).font(TextStyle::new(13.0, 500.0).lh(20.0)).color(ink))
+    };
+    let cancel = button("cancel", "Cancel", colours.raised, colours.text).on_press(History::close_over);
+    let delete = button("delete", "Delete", colours.picked, colours.on_picked).autofocus().on_press(History::confirm_delete);
+    // The row keeps the ring of the checkbox as wide as what is in it.
+    panel.child(row().child(tick)).child(row().w_full().pt(16.0).gap(8.0).justify_end().child(cancel).child(delete))
+}
+
+fn field(s: &History, colours: &Colours) -> El {
+    let field = text_input(&s.query, FIELD)
+        .key("query")
+        .label("Search")
+        .single_line()
+        .grow(1.0)
+        .color(colours.text)
+        .placeholder("Search", colours.quiet)
+        .caret(colours.accent, colours.accent.alpha(0.3))
+        .on_edit(|s: &mut History| &mut s.query)
+        .on_input_key(|s: &mut History, press: &KeyEvent, tx: &mut Tx| s.key(press, tx))
+        .on_input_change(|s: &mut History, tx: &mut Tx| {
+            s.search();
+            s.move_to(0, tx);
+        })
+        .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
+    // The keyboard stays in the field while the arrows move in the list. This tells a screen reader
+    // which row that is.
+    if s.found.is_empty() { field } else { field.active_descendant(row_key(s.row(s.picked).hash)) }
+}
+
+fn list(s: &History, cx: &mut Cx<History>) -> El {
+    let (dark, scale) = (cx.system_dark(), cx.env().scale);
+    if s.found.is_empty() {
+        let quiet = |line: &str| text(line).font(TEXT).color(colours(dark).quiet);
+        let empty = col().grow(1.0).w_full().center().gap(4.0);
+        return if s.query.text.is_empty() {
+            let opens = (!s.panel.hotkey_by_desktop).then(|| format!("{} opens this list", s.panel.settings.hotkey.shown()));
+            empty.child(quiet("Nothing copied yet")).children(opens.map(|opens| quiet(&opens)))
+        } else {
+            empty.child(quiet("No matches"))
+        };
+    }
+    let count = s.found.len();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
+    let rows = col()
+        .key("rows")
+        .role("listbox")
+        .label("History")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.row(at).hash).into(), move |s: &History, at| {
+            clip_row(s, at, &colours(dark), scale, now)
+        })
+        .virtual_row_heights(|s: &History, at| s.height(at))
+        .virtual_row_heights_version(s.found_version)
+        // Only the rows in view exist, and this says which of how many they are.
+        .virtual_row_set_pos(move |at| Some((at + 1, Some(count))));
+    col().key("list").grow(1.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(rows).scroll_bar_styled(scroll_bar(&colours(dark)))
+}
+
+/// What a clip is called, and what more there is to say when that is not its whole text.
+fn describe<'a>(clip: &Row<'a>) -> (&'a str, String) {
+    match clip.kind {
+        Kind::Text => (clip.preview, String::new()),
+        Kind::Image => ("Image", format!("{} × {}", clip.size.0, clip.size.1)),
+        // The names, which end where the paths start (src/win/formats.rs).
+        Kind::Files => (clip.preview.split('/').next().unwrap_or_default().trim_end(), match clip.size.0 {
+            1 => "1 file".into(),
+            count => format!("{count} files"),
+        }),
+    }
+}
+
+fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> El {
+    let clip = s.row(at);
+    let hash = clip.hash;
+    let picked = at == s.picked;
+    let pointed = s.pointing && s.under == Some(hash);
+    let (fill, ink, quiet) = if picked {
+        (colours.picked, colours.on_picked, colours.on_picked_quiet)
+    } else {
+        let striped = s.panel.settings.stripes && at.is_multiple_of(2);
+        let fill = if pointed { colours.hover } else if striped { colours.stripe } else { Color::TRANSPARENT };
+        (fill, colours.text, colours.quiet)
+    };
+    let (label, detail) = describe(&clip);
+    let marked = s.marked.iter().position(|&marked| marked == hash).map(|place| place + 1);
+
+    let mut spoken = label.to_owned();
+    if !detail.is_empty() {
+        spoken += &format!(", {detail}");
+    }
+    if clip.pinned {
+        spoken += ", pinned";
+    }
+    if let Some(place) = marked {
+        spoken += &format!(", marked {place}");
+    }
+    let mut line = row()
+        .role("option")
+        .label(spoken)
+        .a11y_selected(picked)
+        .h(s.height(at))
+        .w_full()
+        .px(16.0)
+        .gap(12.0)
+        .center_y()
+        .fill(fill)
+        .on_pointer_move_local(move |s: &mut History, event, tx| s.point(hash, event, tx))
+        .on_hover_change(move |s: &mut History, inside, tx| s.enter(hash, inside, tx))
+        .on_press(move |s: &mut History| s.pick(vec![hash], false))
+        .on_press_with(Mods::SHIFT, move |s: &mut History| s.pick(vec![hash], true))
+        .on_press_with(Mods::CMD, move |s: &mut History| s.mark(hash));
+    if clip.kind == Kind::Image
+        && let Some((pixels, size)) = s.preview(hash, scale)
+    {
+        line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
+    }
+    line = line.child(text(label).font(TEXT).color(ink).truncate().grow(1.0));
+    let marked = marked.map(|place| text(place.to_string()).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(ink));
+    if pointed {
+        // So the last icon ends where the ages do.
+        return line.pr(10.0).children(marked).child(row_buttons(s, &clip, ink, colours));
+    }
+    if clip.pinned {
+        line = line.child(icon(&ICONS.pin, 14.0).color(quiet));
+    }
+    if !detail.is_empty() {
+        line = line.child(text(detail).font(NUMBERS).color(quiet));
+    }
+    line.children(marked)
+        .child(row().w(AGE_WIDTH).justify_end().child(text(age(clip.time, now)).font(NUMBERS).color(quiet)))
+}
+
+/// What the keys do to the highlighted row, for the row under the pointer.
+fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
+    let Row { hash, pinned, .. } = *clip;
+    let button = |icon: &OwnedIcon, name: &str, key: &str| button(icon, 28.0, name, key, ink, colours);
+    let plain = (clip.kind == Kind::Text).then(|| {
+        button(&ICONS.plain_text, picks(s).1, KEY.pick_plain).on_press(move |s: &mut History| s.pick(vec![hash], true))
+    });
+    let pins = button(&ICONS.pin, if pinned { "Unpin" } else { "Pin" }, KEY.pin);
+    let delete = button(&ICONS.delete, "Delete", KEY.delete);
+    row()
+        .gap(2.0)
+        .children(plain)
+        .child(pins.on_press(move |_: &mut History| pin(hash, pinned)))
+        .child(delete.on_press(move |s: &mut History, tx: &mut Tx| s.delete(vec![hash], tx)))
+}
+
+/// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
+/// no other can ask for the screens. Answers with that size.
+fn put(list: &AppHandle<History>, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
+    let displays = rune::displays();
+    let whole = |display: &Display| area(display, (display.position, display.size));
+    let has = |display: &&Display, spot: Spot| {
+        let ((left, top), (width, height)) = whole(display);
+        let (x, y) = (spot.x - left, (spot.top + spot.bottom) / 2 - top);
+        (0..width as i32).contains(&x) && (0..height as i32).contains(&y)
+    };
+    let under = displays.iter().find(|display| spot.is_some_and(|spot| has(display, spot)));
+    let display = under.or(displays.iter().find(|display| display.primary))?;
+    let scale = if cfg!(target_os = "macos") { 1.0 } else { display.scale };
+    let [x, y, width, height] = place(spot.filter(|_| settings.at_cursor), settings.size, area(display, display.work_area()), scale);
+    let points = |length: i32| (f64::from(length) / scale) as f32;
+    let (left, top) = whole(display).0;
+    list.place(
+        display.id.clone().map_or(DisplayTarget::Primary, DisplayTarget::Id),
+        OverlayPlacement::Rect {
+            x: points(x - left),
+            y: points(y - top),
+            width: points(width),
+            height: points(height),
+        },
+    );
+    Some((points(width), points(height)))
+}
+
+/// The left and top, and the width and height.
+type Area = ((i32, i32), (u32, u32));
+
+/// A part of a screen, given in pixels, in the units of a Spot. On macOS every screen counts pixels in its
+/// own way, so that two can seem to overlap, and only their points lie beside each other.
+fn area(display: &Display, pixels: Area) -> Area {
+    if !cfg!(target_os = "macos") {
+        return pixels;
+    }
+    let ((left, top), (width, height)) = pixels;
+    let [screen_left, screen_top, ..] = display.native_bounds();
+    let points = |length: f64| (length / display.scale).round();
+    let from = |at: i32, screen_at: i32, start: f64| (start + points(f64::from(at - screen_at))) as i32;
+    (
+        (from(left, display.position.0, screen_left), from(top, display.position.1, screen_top)),
+        (points(width.into()) as u32, points(height.into()) as u32),
+    )
+}
+
+/// The left, top, width and height of the list, in the units of the spot: below the text, or above it when there is no
+/// room, and always inside `work`, which is what the taskbar leaves of the screen. Without a `spot` it
+/// is near the top.
+fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 4] {
+    let scaled = |length: f64| (length * scale).round() as i32;
+    let ((left, top), (work_width, work_height)) = work;
+    let (right, bottom) = (left + work_width as i32, top + work_height as i32);
+    let (width, height) = (scaled(size.0.into()).min(right - left), scaled(size.1.into()).min(bottom - top));
+    let (x, y) = if let Some(spot) = spot {
+        let (below, above) = (spot.bottom + scaled(GAP), spot.top - scaled(GAP) - height);
+        // How far each would stick out. When both do, the text is covered as little as possible.
+        let (out_below, out_above) = (below + height - bottom, top - above);
+        (spot.x, if out_below <= 0 || out_below <= out_above { below } else { above })
+    } else {
+        ((left + right - width) / 2, top + scaled(MARGIN))
+    };
+    [x.min(right - width).max(left), y.min(bottom - height).max(top), width, height]
+}
+
+/// Follows the tray until its pipe closes.
+fn listen(window: AppHandle<History>) {
+    // On most Wayland desktops the list is not Rune's own window. That one then never opens.
+    #[cfg(target_os = "linux")]
+    let hosted = linux::List::start();
+    let mut input = std::io::stdin().lock();
+    while let Ok(message) = ToWindow::receive(&mut input) {
+        #[cfg(target_os = "linux")]
+        let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
+        let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
+        let list = window.clone();
+        window.update(move |s, tx| {
+            s.receive(message, tx);
+            if let Some(spot) = shows {
+                // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+                // Rune's `open` would also give it back the size it had before a drag.
+                if list.is_visible() {
+                    list.focus();
+                } else {
+                    let opened = put(&list, spot, &s.panel.settings);
+                    s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                    list.open();
+                }
+            }
+        });
+    }
+    window.quit();
+}
+
+/// Inter Regular (all Unicode glyphs, without unused stylistic sets or TrueType hints) plus
+/// UI-subsetted Medium and SemiBold (including macOS/Linux keycap symbols). Replaces Rune's
+/// pre-DEFLATEd `embedded-sans` faces so archives compress them better.
+pub(crate) const FONTS: &[&[u8]] = &[
+    include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+];
+
+fn main() {
+    // Number 1 in assets.rc. The title bar and the taskbar show it for the settings.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(target_os = "linux")]
+    {
+        rune::set_app_id(clept::ID);
+        if linux::message() {
+            return;
+        }
+    }
+    // An accessory has no Dock icon and does not take over the menu bar. Only macOS has them.
+    // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
+    // megabytes for as long as the window is loaded (docs/build-record.md).
+    rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| {
+        let points = |(width, height): (u16, u16)| (f32::from(width), f32::from(height));
+        // Until the settings come, and then it need not change for most.
+        let mut spec = AppSpec::new("Clept", points(Settings::default().size), || unreachable!("App::init makes the state"), view);
+        spec.fonts = FONTS;
+        let app = App::new(spec);
+        let me = app.handle();
+        let app = app
+            .init({
+                let me = me.clone();
+                move || History::new(Box::new(move || me.hide()))
+            })
+            .cpu_first(CpuFirst::Only)
+            .keep_running()
+            // Everything in the settings can be used with keys. macOS by default has that only for text fields.
+            .tab_visits_controls(true)
+            // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
+            // would follow a pointer that no longer holds it.
+            .pointer_dispatch(PointerDispatch::Immediate)
+            .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
+        // Rune ef7675f5d7 reads PingFangUI.ttc (~59 MB) from FontServices.framework into heap instead of
+        // mmapping it (anomalyco/rune#10117). Hiragino Sans GB lives in /System/Library/Fonts and mmaps at
+        // zero heap cost. Remove once Rune mmaps FontServices.framework.
+        #[cfg(target_os = "macos")]
+        let app = app.script_fallback(*b"Hani", "Hiragino Sans GB");
+        std::thread::spawn(move || listen(me));
+        let options = if cfg!(target_os = "macos") {
+            // Its edges can be dragged, which macOS does by itself.
+            WindowOptions::launcher_panel().resizable(true).min_size(points(SIZE_MIN))
+        } else {
+            WindowOptions::default()
+                .visible(false)
+                .borderless(true)
+                .resizable(true)
+                .min_size(points(SIZE_MIN))
+                .always_on_top(true)
+                .windows(|w| w.skip_taskbar(true))
+        };
+        // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
+        #[cfg(target_os = "linux")]
+        let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
+        [WindowSpec::from_app("clept", app).options(options)]
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use clept::picker::Spot;
+    use clept::store::{Clip, Index, Kind, Limits, Store};
+    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PointerKind, ResizeEdge, Runtime};
+
+    use super::{History, view};
+
+    use super::Area;
+
+    const SIZE: (u16, u16) = (560, 420);
+    const MAIN: Area = ((0, 0), (1920, 1040));
+
+    fn line(x: i32, top: i32) -> Option<Spot> {
+        Some(Spot { x, top, bottom: top + 20 })
+    }
+
+    fn corner(x: i32, top: i32, work: Area) -> (i32, i32) {
+        let [x, y, ..] = super::place(line(x, top), SIZE, work, 1.0);
+        (x, y)
+    }
+
+    #[test]
+    fn it_opens_below_the_text_or_above_it() {
+        assert_eq!(super::place(line(300, 200), SIZE, MAIN, 1.0), [300, 224, 560, 420]);
+        // The last line with room below it, and the next one.
+        assert_eq!(corner(300, 596, MAIN), (300, 620));
+        assert_eq!(corner(300, 597, MAIN), (300, 173));
+    }
+
+    #[test]
+    fn it_stays_inside_the_work_area() {
+        assert_eq!(corner(1900, 200, MAIN), (1360, 224));
+        assert_eq!(corner(-5, 200, MAIN), (0, 224));
+        // The pointer on the taskbar.
+        assert_eq!(corner(1800, 1060, MAIN), (1360, 620));
+        // With the taskbar on the left.
+        assert_eq!(corner(20, 200, ((60, 0), (1860, 1040))), (60, 224));
+    }
+
+    #[test]
+    fn it_covers_as_little_as_it_can_when_neither_side_has_room() {
+        let low = ((0, 0), (1920, 728));
+        assert_eq!(corner(300, 310, low), (300, 308));
+        assert_eq!(corner(300, 400, low), (300, 0));
+    }
+
+    #[test]
+    fn other_screens_count_from_the_main_one() {
+        let left = ((-1080, -850), (1080, 1880));
+        assert_eq!(corner(-1000, -800, left), (-1000, -776));
+        assert_eq!(corner(-100, 900, left), (-560, 476));
+        let above = ((0, -1080), (1920, 1040));
+        assert_eq!(corner(300, -100, above), (300, -524));
+        assert_eq!(corner(300, -1000, above), (300, -976));
+        // At 200%, beside a screen at 100%.
+        let large = ((1920, 0), (3840, 2064));
+        let tall = |x, top| super::place(Some(Spot { x, top, bottom: top + 40 }), SIZE, large, 2.0);
+        assert_eq!(tall(5700, 100), [4640, 148, 1120, 840]);
+        assert_eq!(tall(2000, 1900), [2000, 1052, 1120, 840]);
+    }
+
+    #[test]
+    fn it_opens_with_the_size_the_user_gave_it() {
+        // Taller than half the screen: below a line at the top, above one at the bottom.
+        assert_eq!(super::place(line(300, 100), (900, 800), MAIN, 1.0), [300, 124, 900, 800]);
+        assert_eq!(super::place(line(1500, 900), (900, 800), MAIN, 1.0), [1020, 96, 900, 800]);
+        assert_eq!(super::place(line(300, 900), (360, 240), MAIN, 1.0), [300, 656, 360, 240]);
+        // Larger than the screen it opens on.
+        assert_eq!(super::place(line(300, 200), (2500, 1300), MAIN, 1.0), [0, 0, 1920, 1040]);
+        // Too wide for this one, and higher only above the line.
+        assert_eq!(super::place(line(-500, 200), (1000, 600), ((-1080, -850), (1080, 1880)), 1.5), [-1080, -706, 1080, 900]);
+        assert_eq!(super::place(line(5, 5), (u16::MAX, u16::MAX), MAIN, 5.0), [0, 0, 1920, 1040]);
+    }
+
+    #[test]
+    fn without_a_place_it_opens_near_the_top() {
+        assert_eq!(super::place(None, SIZE, MAIN, 1.0), [680, 160, 560, 420]);
+        assert_eq!(super::place(None, SIZE, ((1920, 0), (3840, 2064)), 2.0), [3280, 320, 1120, 840]);
+        // Moved up as far as it has to be.
+        assert_eq!(super::place(None, (800, 1000), MAIN, 1.0), [560, 40, 800, 1000]);
+    }
+
+    /// The list as it is drawn, without a window and without a tray.
+    fn list(size: (f32, f32)) -> Runtime<History> {
+        let mut list = Runtime::new(History::new(Box::new(|| ())), view, size, Env::default());
+        list.frame(0.0);
+        list
+    }
+
+    #[test]
+    fn every_edge_and_corner_can_be_dragged() {
+        for (width, height) in [(360.0, 240.0), (560.0, 420.0), (1900.0, 1000.0)] {
+            let mut list = list((width, height));
+            assert_eq!(list.state.size.get(), (width, height));
+            for (x, y, cursor, edge) in [
+                (width / 2.0, 1.0, Cursor::ResizeNs, ResizeEdge::North),
+                (width / 2.0, height - 1.0, Cursor::ResizeNs, ResizeEdge::South),
+                (1.0, height / 2.0, Cursor::ResizeEw, ResizeEdge::West),
+                (width - 1.0, height / 2.0, Cursor::ResizeEw, ResizeEdge::East),
+                (1.0, 1.0, Cursor::ResizeNwse, ResizeEdge::NorthWest),
+                (width - 1.0, height - 1.0, Cursor::ResizeNwse, ResizeEdge::SouthEast),
+                (width - 1.0, 1.0, Cursor::ResizeNesw, ResizeEdge::NorthEast),
+                (1.0, height - 1.0, Cursor::ResizeNesw, ResizeEdge::SouthWest),
+            ] {
+                list.pointer_move_with(x, y, PointerKind::Mouse, 0, None);
+                assert_eq!(list.cursor(), cursor, "{x}, {y}");
+                list.pointer_down_with(x, y, PointerKind::Mouse, 0, None);
+                list.frame(0.0);
+                assert_eq!(list.core_mut().take_window_resize_drag(), Some(edge), "{x}, {y}");
+                assert_eq!(list.state.dragged_from.take(), Some((width, height)), "{x}, {y}");
+                list.pointer_up_with(x, y, PointerKind::Mouse, 0, None);
+                list.frame(0.0);
+            }
+            // Beside the scroll bar's outer edge, which starts where the edge of the list ends.
+            let (x, y) = (width - super::GRIP - 1.0, height / 2.0);
+            list.pointer_move_with(x, y, PointerKind::Mouse, 0, None);
+            assert_ne!(list.cursor(), Cursor::ResizeEw);
+            list.pointer_down_with(x, y, PointerKind::Mouse, 0, None);
+            list.frame(0.0);
+            assert_eq!(list.core_mut().take_window_resize_drag(), None);
+            assert_eq!(list.state.dragged_from, None);
+        }
+    }
+
+    #[test]
+    fn the_keys_work_after_a_press_anywhere() {
+        let (width, height) = (560.0, 420.0);
+        let first_row = super::FIELD_HEIGHT + 1.0 + super::ROW_HEIGHT / 2.0;
+        let press = |list: &mut Runtime<History>, x, y| {
+            list.pointer_down_with(x, y, PointerKind::Mouse, 0, None);
+            list.frame(0.0);
+            list.pointer_up_with(x, y, PointerKind::Mouse, 0, None);
+            list.frame(0.0);
+        };
+        let mut dead = Vec::new();
+        for (place, x, y, mods) in [
+            ("an edge", width - 1.0, height / 2.0, Mods::default()),
+            ("a corner", width - 1.0, height - 1.0, Mods::default()),
+            ("beside the search field", 4.0, 26.0, Mods::default()),
+            ("the line under it", 200.0, super::FIELD_HEIGHT + 0.5, Mods::default()),
+            ("below the last row", 200.0, height - 40.0, Mods::default()),
+            ("a row, to mark it", 200.0, first_row, Mods::CMD),
+        ] {
+            let mut list = list((width, height));
+            let store = Store::memory();
+            for name in ["one", "two", "three"] {
+                let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+                store.save(&clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+            }
+            list.state.index = Index::from_bytes(store.list().unwrap());
+            list.state.search();
+            list.frame(0.0);
+            list.pointer_move_with(x, y, PointerKind::Mouse, 0, None);
+            list.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+            list.frame(0.0);
+            assert_eq!(list.state.picked, 1, "before any press");
+            list.key(KeyEvent { key: Key::Up, mods: Mods::default() });
+            list.core_mut().physical_input(PhysicalInput::Modifiers(mods));
+            press(&mut list, x, y);
+            list.core_mut().physical_input(PhysicalInput::Modifiers(Mods::default()));
+            list.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+            list.frame(0.0);
+            if list.state.picked != 1 {
+                dead.push(place);
+            }
+            // With a panel over the list, the same press closes the panel.
+            if mods == Mods::default() {
+                press(&mut list, width - 58.0, 26.0);
+                assert!(list.state.over.is_some(), "the button for the shortcuts");
+                press(&mut list, x, y);
+                assert!(list.state.over.is_none(), "{place}");
+                list.key(KeyEvent { key: Key::Down, mods: Mods::default() });
+                list.frame(0.0);
+                assert_eq!(list.state.picked, 2, "after a panel, {place}");
+            }
+        }
+        assert!(dead.is_empty(), "after a press on {dead:?}");
+    }
+
+    #[test]
+    fn all_previews_that_are_asked_for_are_kept() {
+        for height in [240.0, 420.0, 1040.0, 2100.0, 4300.0] {
+            // The list and 0.75 of it on both sides, and a row that begins outside at each end.
+            let made = (height - super::FIELD_HEIGHT) * 2.5 / super::PICTURE_ROW_HEIGHT + 2.0;
+            assert!(super::previews_max(height) as f32 > made, "{height}");
+        }
+    }
+
+    #[test]
+    fn a_drag_keeps_only_the_sides_it_moved() {
+        // 1000 high, on a screen that has room for 800.
+        assert_eq!(super::size_after((900, 1000), (900.0, 800.0), (700.4, 800.0)), (700, 1000));
+        assert_eq!(super::size_after((900, 1000), (900.0, 800.0), (900.0, 600.0)), (900, 600));
+        assert_eq!(super::size_after((900, 1000), (900.0, 800.0), (900.0, 800.0)), (900, 1000));
+    }
+
+    #[test]
+    fn a_pause_lasts_ten_minutes() {
+        let (now, second) = (Instant::now(), std::time::Duration::from_secs(1));
+        let mut pause = super::Pause::default();
+        assert!(!pause.runs(now));
+        pause.start(now);
+        assert!(pause.runs(now));
+        assert!(pause.runs(now + 600 * second - second));
+        assert!(!pause.runs(now + 600 * second));
+    }
+
+    #[test]
+    fn ages_are_short() {
+        let minute = 60_000;
+        let hour = 60 * minute;
+        for (ago, said) in [
+            (0, "now"),
+            (minute - 1, "now"),
+            (minute, "1 min"),
+            (hour - 1, "59 min"),
+            (hour, "1 h"),
+            (24 * hour - 1, "23 h"),
+            (24 * hour, "1 day"),
+            (48 * hour, "2 days"),
+            (365 * 24 * hour, "365 days"),
+        ] {
+            assert_eq!(super::age(1_000_000, 1_000_000 + ago), said);
+        }
+        // The clock of the PC went back.
+        assert_eq!(super::age(2, 1), "now");
+    }
+}

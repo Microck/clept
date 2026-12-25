@@ -1,0 +1,31 @@
+<!-- The DMG window's background, 640 x 400 points. Finder draws Clept.app at (160, 190) and the
+     Applications link at (480, 190), 128 px, with their labels, on top of it. Colours come from
+     docs/design/palette.md.
+     Regenerate the two PNGs after a change:
+       rsvg-convert -w 640 -h 400 packaging/macos/dmg-background.svg -o assets/dmg/background.png
+       rsvg-convert -w 1280 -h 800 packaging/macos/dmg-background.svg -o assets/dmg/background@2x.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400" fill="none">
+  <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#ffffff" fill-opacity="0.06"/>
+    </pattern>
+  </defs>
+  <rect width="640" height="400" fill="#0d0d0f"/>
+  <rect width="640" height="400" fill="url(#dots)"/>
+
+  <!-- Subtle list-window frame around Clept.app and its label. -->
+  <rect x="88" y="100" width="144" height="192" rx="10" fill="#5dcbd1" fill-opacity="0.05" stroke="#5dcbd1" stroke-opacity="0.65" stroke-width="1.5"/>
+
+  <!-- Finder draws the icon labels black whatever the appearance, so each label sits on a light plate. -->
+  <rect x="122" y="263" width="76" height="20" rx="5" fill="#5dcbd1"/>
+  <rect x="432" y="263" width="96" height="20" rx="5" fill="#ababb4"/>
+
+  <!-- Path to Applications and subtle corner marks around the destination. -->
+  <path d="M244 182 C 300 140, 340 140, 392 176" stroke="#5dcbd1" stroke-width="1.5" stroke-dasharray="5 5" stroke-linecap="round"/>
+  <path d="M383 168l10 9-12 3" stroke="#5dcbd1" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M404 100h-8v8M556 100h8v8M404 292h-8v-8M556 292h8v-8" stroke="#ababb4" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round"/>
+
+  <text x="320" y="366" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#ababb4">
+    drag to Applications · then press <tspan fill="#fafafa" font-weight="500">Ctrl+Option+V</tspan>
+  </text>
+</svg>

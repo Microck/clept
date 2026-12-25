@@ -1,0 +1,55 @@
+---
+title: Quick start
+description: Install and start Clept on Windows, macOS, or Linux and paste your first saved item.
+---
+
+Download a prebuilt package from [Install](/install/), or build Clept yourself by following [Building Clept](./building.mdx).
+
+## Windows
+
+Clept runs on Windows 10 and Windows 11 on x64 (and on Windows 11 for Arm through Windows emulation).
+
+1. Run `clept-0.1.0-windows-x64-Setup.exe` (no administrator rights needed), or unpack the portable zip and keep `clept.exe` and `clept-window.exe` in the same folder.
+2. Confirm the Windows warning if it appears. The Windows build is unsigned, so the first start can take 6.5 to 7.6 s while Microsoft Defender checks it (about 0.1 s after that).
+
+Clept stays in the system tray and takes over `Win+V` while it runs. Windows keeps its own clipboard history untouched and gets `Win+V` back when Clept quits.
+
+## macOS
+
+Clept runs on macOS 14 Sonoma or newer on Apple silicon.
+
+1. Open `clept-0.1.0-macos-arm64.dmg` and drag `Clept.app` into **Applications** before starting it, so macOS remembers your permissions by app path.
+2. Start **Clept** from Applications.
+3. On first start, Clept explains its small palette input method (`Clept Text Cursor.app`) and lets macOS ask you to allow it. It reads no keys and lets the list open where you type. Without it, the list opens at the mouse pointer.
+4. Single-line text pastes without extra permissions. To paste multi-line text, pictures, and files automatically, allow Clept under Accessibility in System Settings when prompted (otherwise Clept copies the item so you can press `Cmd+V`).
+
+The default shortcut on macOS is `Ctrl+Option+V`.
+
+## Linux
+
+Clept runs on Linux x86-64 and arm64 (glibc 2.39+, such as Ubuntu 24.04, Debian 13, or Fedora 40+) under X11 and Wayland.
+
+1. Unpack the `.tar.gz` archive and run `./install.sh` (installs into `~/.local` by default, or pass a folder such as `/usr/local`). On KDE, `install.sh` is required so KWin grants paste permission to the full binary path.
+2. Start **Clept** from your application launcher or run `~/.local/bin/clept`.
+3. On **GNOME**, turn on the bundled **Clept** extension in the Extensions app (sign out and back in once if it is not listed yet).
+4. On compositors that let no program take global shortcuts (such as **niri** and **COSMIC**), bind `Super+V` in your desktop settings to run `clept`.
+
+On X11, make sure `libxkbcommon-x11-0` is installed. If no Secret Service keyring (GNOME Keyring, KWallet, or KeePassXC) is running, Clept asks whether to run in memory-only mode rather than storing an unencrypted key on disk.
+
+## Paste your first item
+
+1. Copy text, a picture, or a file in any program.
+2. Click where you want to paste, then press your shortcut (`Win+V`, `Ctrl+Option+V`, or `Super+V`).
+3. Press `Enter` (`Return` on macOS) to paste the newest copy.
+
+The list opens directly below your text cursor with the newest copy highlighted, or at the mouse pointer when a program does not report its text cursor. Type any word while the list is open to filter older copies, and drag any edge or corner of the list to resize it.
+
+## Start at login
+
+Starting at login is off by default on all three systems. Open the tray or menu bar menu and turn on **Start with Windows**, **Open at Login** (macOS), or **Start at sign-in** (Linux).
+
+## Next steps
+
+- Learn plain-text and multi-item pasting in [Paste](./paste.mdx).
+- Search, pin, and delete rows in [Find and pin](./find-and-pin.mdx).
+- Change the shortcut or history limits in [Settings](./settings.mdx).

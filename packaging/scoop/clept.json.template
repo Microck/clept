@@ -1,0 +1,23 @@
+{
+  "version": "@VERSION@",
+  "description": "Small, fast clipboard history that stays encrypted on your computer",
+  "homepage": "https://clept.micr.dev",
+  "license": "AGPL-3.0-only",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-windows-x64-portable.zip",
+      "hash": "@SHA256_WINDOWS_X64@"
+    }
+  },
+  "shortcuts": [["clept.exe", "Clept"]],
+  "checkver": {
+    "github": "https://github.com/Microck/clept"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/Microck/clept/releases/download/v$version/clept-$version-windows-x64-portable.zip"
+      }
+    }
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "own": "clept",
+  "tools": {
+    "clept": {
+      "name": "Clept",
+      "program": "clept.exe",
+      "keys": "win+v",
+      "focus": "-",
+      "pick": "enter",
+      "items": 500,
+      "files": {
+        "%LOCALAPPDATA%\\Clept\\settings.txt": "hotkey Win+V\npaste on\nat-cursor on\nstripes off\nask-delete on\nsize 560x420\nskip-private on\nmemory-only off\nitems {items}\nmegabytes 2000\ndays 30\nignore-programs off\n"
+      },
+      "changed": [
+        "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+        "The settings file exists before the first start, so the window of the first start does not open."
+      ]
+    },
+    "ditto": {
+      "name": "Ditto",
+      "version": "3.25.113.0",
+      "url": "https://github.com/sabrogden/Ditto/releases/download/3.25.113.0/DittoSetup_3_25_113_0.exe",
+      "sha256": "fc354f1e9b9d2984099d4da93b4c569866dfe9bf1f590c1313e85e07f41224d3",
+      "install": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR={folder}",
+      "program": "Ditto.exe",
+      "keys": "ctrl+backtick",
+      "focus": "-",
+      "pick": "enter",
+      "items": 500,
+      "registry": {
+        "HKCU:\\Software\\Ditto": {
+          "CheckForMaxEntries": "1",
+          "MaxEntries": "{items}",
+          "SaveClipDelay": "0",
+          "CheckForUpdates": "0",
+          "ShowStartupMessage": "0"
+        }
+      },
+      "changed": [
+        "SaveClipDelay is 0 instead of 500. With 500 it ignores a copy that comes within half a second of the last one, and the clips are copied 300 ms apart.",
+        "No update check and no message at the start."
+      ],
+      "laptop": {
+        "url": "https://github.com/sabrogden/Ditto/releases/download/3.25.113.0/DittoPortable_3_25_113_0.zip",
+        "sha256": "c21dc05f27f744813e0f19d2d20842546baea160ab366382548aa283e2636216",
+        "install": null,
+        "program": "Ditto\\Ditto.exe",
+        "registry": null,
+        "files": {
+          "{folder}\\Ditto\\Ditto.Settings": "[Ditto]\r\nCheckForMaxEntries=1\r\nMaxEntries={items}\r\nSaveClipDelay=0\r\nCheckForUpdates=0\r\nShowStartupMessage=0\r\n"
+        },
+        "changed": [
+          "The portable version of the same release. The installer needs an administrator and writes outside of the account.",
+          "The same settings as elsewhere: SaveClipDelay is 0 instead of 500, no update check and no message at the start."
+        ]
+      }
+    },
+    "copyq": {
+      "name": "CopyQ",
+      "version": "17.0.0",
+      "url": "https://github.com/hluk/CopyQ/releases/download/v17.0.0/copyq-17.0.0-setup.exe",
+      "sha256": "33585174067273b391df13c0332adb60a3797ec47bfff9c26ff7c26e7dcd85d8",
+      "install": "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /DIR={folder}",
+      "program": "copyq.exe",
+      "quit": "exit",
+      "keys": "ctrl+shift+f10",
+      "focus": "-",
+      "pick": "enter",
+      "items": 200,
+      "files": {
+        "%APPDATA%\\copyq\\copyq.ini": "[Options]\nmaxitems={items}\nprevent_screen_capture=false\n",
+        "%APPDATA%\\copyq\\copyq-commands.ini": "[Command]\nName=Show/hide main window\nCommand=copyq: toggle()\nIsGlobalShortcut=true\nGlobalShortcut=ctrl+shift+f10\nInternalId=copyq_global_toggle\n"
+      },
+      "changed": [
+        "CopyQ has no shortcut until its user picks one. Ctrl+Shift+F10 is given to its own command \"Show/hide main window\".",
+        "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+        "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended."
+      ]
+    },
+    "ecopaste": {
+      "name": "EcoPaste",
+      "version": "2.2.0",
+      "url": "https://github.com/ayangweb/EcoPaste/releases/download/v2.2.0/ecopaste-2.2.0-windows-x64-setup.exe",
+      "sha256": "57ed7bd80d3c5da6367bb41810bce0b47e1b200559ce2222589c56f9df755ced",
+      "install": "/S /D={folder}",
+      "program": "EcoPaste.exe",
+      "keys": "alt+c",
+      "focus": "-",
+      "pick": "enter",
+      "items": 0,
+      "changed": [
+        "Nothing. It has no limit by default."
+      ]
+    },
+    "ropy": {
+      "name": "Ropy",
+      "version": "0.8.1",
+      "url": "https://github.com/weihyo/ropy/releases/download/v0.8.1/ropy-x86_64-pc-windows-msvc.zip",
+      "sha256": "e12b41dc2492266997248d8243fb92743545fed9051f6fb4892ecdcc498a5e6a",
+      "program": "ropy.exe",
+      "keys": "ctrl+shift+d",
+      "focus": "slash",
+      "pick": "enter,enter",
+      "items": 200,
+      "files": {
+        "%APPDATA%\\ropy\\config.toml": "[storage]\nlimits_version = 2\nmax_storage_records = {items}\n\n[update]\nauto_check = false\n"
+      },
+      "changed": [
+        "No update check."
+      ]
+    },
+    "clipboardx": {
+      "name": "ClipboardX",
+      "version": "0.8.24",
+      "url": "https://github.com/GXSZone/ClipboardX/releases/download/v0.8.24/clipboardx-windows-x86_64-setup.exe",
+      "sha256": "040d613f0f433d3aacff12147b52863bd216625ec063775e0bbd340060a15fee",
+      "install": "/S /D={folder}",
+      "program": "ClipboardX.exe",
+      "arguments": "--silent",
+      "keys": "alt+v",
+      "focus": "-",
+      "pick": "enter",
+      "items": 2000,
+      "files": {
+        "%LOCALAPPDATA%\\ClipboardX\\config.toml": "background_auto_update = false\n\n[retention]\nmax_items = {items}\n"
+      },
+      "changed": [
+        "No update by itself.",
+        "It starts with --silent, its own option for a start without a window."
+      ]
+    }
+  }
+}

@@ -1,0 +1,151 @@
+# Building Clept
+
+Clept runs on Windows 10 and 11, x64, on macOS 14 or newer with Apple silicon, and on Linux, x86-64 and Arm. Each version is built on its own system. For the other two, go to [macOS](#macos) or [Linux](#linux). The steps before them are for Windows, and none of them needs an account or administrator rights, except the installer of the Visual Studio Build Tools.
+
+## What you need
+
+| Tool | Version | Where from |
+|---|---|---|
+| Git for Windows, with Git Bash | Any recent one | <https://git-scm.com/download/win> |
+| Visual Studio Build Tools, with "Desktop development with C++" | 2022 or newer | <https://visualstudio.microsoft.com/downloads/> |
+| LLVM, for `clang.exe` and `lld-link.exe` | 16 or newer | <https://github.com/llvm/llvm-project/releases> |
+| rustup | Any | <https://rustup.rs> |
+| Rust | **1.99.1** | rustup installs it by itself, as `rust-toolchain.toml` names it |
+| Blood | **0.0.22** | <https://github.com/anomalyco/blood/releases/tag/v0.0.22> |
+
+[Blood](https://github.com/anomalyco/blood) is the language of the core, and it changes with every release, so use exactly this one. It needs a processor with AVX2. Its Windows version is experimental.
+
+To install Blood without changing anything else on the PC, unpack it into a folder of its own. In Git Bash:
+
+```bash
+mkdir ~/blood && cd ~/blood
+curl -LO https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip
+curl -LO https://github.com/anomalyco/blood/releases/download/v0.0.22/SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
+unzip -q blood-0.0.22-windows-x86_64.zip
+export PATH=~/blood/bin:$PATH
+```
+
+The last line lasts as long as the window.
+
+## Build
+
+In the same Git Bash window, in the folder of this repository:
+
+```bash
+scripts/build-core.sh
+cargo build --release -p clept-window
+cargo build --release
+```
+
+1. The first command builds the Blood core into `core/out/x86_64-pc-windows-msvc/clept_core.lib`. The other two need it.
+2. The second builds the window, which takes the longest, as it compiles the [Rune](https://github.com/anomalyco/rune) toolkit.
+3. The third builds the tray program.
+
+Clept is the two files `clept.exe` and `clept-window.exe` in `target/release`. Keep them in one folder and start `clept.exe`. They need no other file.
+
+## Test
+
+```bash
+cargo clippy --release --workspace --all-targets
+cargo test --release --workspace
+(cd core && blood test)
+```
+
+These touch neither the clipboard nor your own history.
+
+`tests/windows.rs` has the tests that do, and `cargo test` leaves them out. They replace the clipboard, press keys, move the mouse, and can push your items out of Windows' own history. Run them only on a computer that nobody uses, with a desktop that is unlocked:
+
+```bash
+cargo test --release --test windows -- --ignored
+```
+
+They keep Clept's files in the temporary folder. They do add the key "Clept history key" to the Windows Credential Manager, or use the one that is there.
+
+To try Clept on a long history without your own one, name a folder for it first:
+
+```bash
+export CLEPT_DIR=$(cygpath -w ~/clept-try)
+cargo run --release --example seed -- 5000
+target/release/clept.exe
+```
+
+## The core from another system
+
+`scripts/build-core.sh x86_64-pc-windows-msvc` also builds the Windows core on a Mac with Apple Silicon or on Linux, with that system's Blood. Build the rest on Windows, as CI does. A cross build with `lld-link` and the libraries of Microsoft's SDK worked on a Mac, but nothing here sets it up.
+
+## Packaging
+
+The release workflow packages Windows as both a per-user NSIS installer (`packaging/windows/installer.nsi`) and a portable zip. The Windows binaries are not signed yet, so Windows may warn about them the first time.
+
+## macOS
+
+These steps build Clept on a Mac with Apple silicon. They need no Apple account.
+
+| Tool | Version | Where from |
+|---|---|---|
+| Apple's Command Line Tools | Any recent ones | `xcode-select --install` |
+| rustup | Any | <https://rustup.rs> |
+| Rust | **1.99.1** | rustup installs it by itself, as `rust-toolchain.toml` names it |
+| Blood | **0.0.22** | <https://github.com/anomalyco/blood/releases/tag/v0.0.22> |
+
+Blood goes into a folder of its own:
+
+```bash
+mkdir ~/blood && cd ~/blood
+curl -LO https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz
+curl -LO https://github.com/anomalyco/blood/releases/download/v0.0.22/SHA256SUMS.txt
+shasum -a 256 --ignore-missing -c SHA256SUMS.txt
+tar xzf blood-0.0.22-macos-arm64.tar.gz
+export PATH=~/blood:$PATH
+```
+
+Then, in the folder of this repository:
+
+```bash
+scripts/build-core.sh
+scripts/bundle-macos.sh
+```
+
+The second command makes `target/Clept.app`, plus `target/clept-<version>-macos-arm64.dmg` if `dmgbuild` is installed (or a `.zip` otherwise). Move `Clept.app` to Applications before you start it, as macOS remembers what you allowed by where the program is.
+
+The bundle is signed ad hoc, which is enough for the Mac that built it. Every build then has another signature, so macOS asks for your password before the new one may read the key to the history, and forgets that you allowed Clept in Accessibility. With a certificate of your own in the keychain, name it in `CLEPT_SIGN_AS` and neither happens.
+
+The tests are the same as on Windows, except that `tests/macos.rs` takes the place of `tests/windows.rs`. It replaces the clipboard, presses keys and ends TextEdit without saving, so run it only on a Mac that nobody uses. The top of the file says what to allow first.
+
+## Linux
+
+These steps build Clept on a computer with Linux. On a Debian or an Ubuntu, `sudo apt install build-essential curl git` brings the C compiler, which only links. The build needs no other library and no `-dev` package.
+
+| Tool | Version | Where from |
+|---|---|---|
+| A C compiler | Any recent one | Your distribution |
+| rustup | Any | <https://rustup.rs> |
+| Rust | **1.99.1** | rustup installs it by itself, as `rust-toolchain.toml` names it |
+| Blood | **0.0.22** | <https://github.com/anomalyco/blood/releases/tag/v0.0.22> |
+
+Blood goes into a folder of its own. On an x86-64 processor, write `x86_64` instead of `arm64`:
+
+```bash
+mkdir ~/blood && cd ~/blood
+curl -LO https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-arm64.tar.gz
+curl -LO https://github.com/anomalyco/blood/releases/download/v0.0.22/SHA256SUMS.txt
+sha256sum --ignore-missing -c SHA256SUMS.txt
+tar xzf blood-0.0.22-linux-arm64.tar.gz
+export PATH=~/blood:$PATH
+```
+
+Then, in the folder of this repository:
+
+```bash
+scripts/build-core.sh
+scripts/package-linux.sh
+```
+
+The second command makes `target/clept-<version>-linux-<processor>.tar.gz`. The last step of the window takes up to 6 GB of memory. With less, put `CARGO_PROFILE_RELEASE_LTO=thin` before the command: the program is then a little larger.
+
+To install the package, unpack it anywhere and run `install.sh`, which is in it. It copies Clept into `~/.local`, or into the folder you name. On KDE, Clept cannot paste without it, as KDE goes by the full path in the desktop file.
+
+What you build runs on distributions whose glibc is as new as yours, or newer. The window also loads `libxkbcommon`, which every desktop has, and on X11 `libxkbcommon-x11` (`sudo apt install libxkbcommon-x11-0`).
+
+The tests are the same as on Windows, except that `tests/linux.rs` takes the place of `tests/windows.rs`. It replaces the clipboard, presses keys and ends Mousepad without saving, so run it only on a computer that nobody uses. The top of the file says what it needs.

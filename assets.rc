@@ -1,0 +1,4 @@
+// The icons inside the programs. Windows shows the first one for the file. src/win.rs loads the
+// second one, by its number, for the tray.
+1 ICON "assets/icon.ico"
+2 ICON "assets/tray.ico"

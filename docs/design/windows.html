@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clept: settings and list</title>
+<!-- The design of both windows, at real size: 1 CSS pixel is 1 pixel at 100% scaling.
+     Colours come from palette.md. Add ?light to see the light theme. -->
+<style>
+  .clept {
+    --ground: #171719; --raised: #2a2a2e; --line: #2a2a2e; --text: #fafafa; --subtle: #ababb4;
+    --quiet: #9696a0; --edge: #80808a33; --hover: #80808a26; --accent: #5dcbd1; --off: #3b3b40;
+    --knob-on: #202023; --knob-off: #ababb4; --picked: #02787d; --stripe: #1e1e21;
+    background: var(--ground); color: var(--text); font: 14px/20px Inter, var(--font-sans), sans-serif;
+    box-shadow: 0 0 0 1px var(--edge); overflow: hidden; box-sizing: border-box;
+  }
+  .light .clept {
+    --ground: #fff; --raised: #f1eff2; --line: #e4e1e5; --text: #18181b; --subtle: #45454d;
+    --quiet: #5c5c66; --accent: #02787d; --off: #c9c6cc; --knob-on: #fff; --knob-off: #fff; --stripe: #f6f5f7;
+  }
+  .clept * { box-sizing: border-box; }
+  .scroll { overflow-x: auto; padding: 1px; }
+  h2 { font: 500 14px/20px var(--font-sans); margin: 28px 0 10px; }
+  h2:first-child { margin-top: 0; }
+
+  /* ---- settings ---- */
+  .settings { width: 704px; }
+  .bar { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
+  .bar i { margin-left: auto; font-style: normal; color: var(--subtle); }
+  .columns { display: flex; gap: 24px; padding: 18px 14px 12px; }
+  .column { width: 326px; display: flex; flex-direction: column; gap: 16px; }
+  .section > b { display: block; padding: 0 10px 4px; font-size: 12px; font-weight: 600; color: var(--quiet); }
+  .set { height: 36px; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; border-radius: 8px; }
+  .set.hover { background: var(--hover); }
+  .hint { padding: 0 10px 8px; font-size: 12px; line-height: 16px; color: var(--quiet); }
+  .switch { width: 32px; height: 18px; border-radius: 9px; background: var(--off); position: relative; }
+  .switch::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 7px; background: var(--knob-off); }
+  .switch.on { background: var(--accent); }
+  .switch.on::after { left: 16px; background: var(--knob-on); }
+  .keys { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--quiet); }
+  kbd { font: 500 13px/1 Inter, var(--font-sans), sans-serif; color: var(--text); height: 28px; min-width: 32px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--raised); border: 1px solid var(--edge); border-radius: 7px; }
+  .size { font-variant-numeric: tabular-nums; }
+  .step { display: flex; align-items: center; margin-right: -8px; }
+  .step span { width: 28px; text-align: center; color: var(--text); font-size: 16px; }
+  .step em { font-style: normal; width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+  /* The list takes what is left of the column, so the window keeps its size with the switch on or off. */
+  .programs { height: 228px; margin: 4px 10px 0; padding: 6px 0; overflow: hidden; position: relative; border: 1px solid var(--line); border-radius: 8px; }
+  .programs div { height: 28px; padding: 0 12px; display: flex; align-items: center; gap: 10px; font-size: 13px; }
+  .programs div.hover { background: var(--hover); }
+  .programs::after { content: ""; position: absolute; right: 4px; top: 4px; width: 6px; height: 70px; border-radius: 3px; background: var(--off); }
+  .foot { display: flex; justify-content: space-between; padding: 0 24px 14px; font-size: 12px; color: var(--subtle); }
+
+  /* ---- list ---- */
+  .list { width: 560px; }
+  .field { height: 52px; padding: 0 16px; display: flex; align-items: center; font-size: 16px; color: var(--quiet); border-bottom: 1px solid var(--line); }
+  .row { height: 34px; padding: 0 16px; display: flex; align-items: center; gap: 12px; font-size: 14px; }
+  .row.picture { height: 64px; }
+  .row p { margin: 0; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row small, .row time { font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .row time { width: 44px; text-align: right; }
+  .row svg { width: 14px; height: 14px; color: var(--quiet); flex: none; }
+  .row.picked { background: var(--picked); color: #fff; }
+  .row.picked small, .row.picked time { color: #ffffffe6; }
+  .striped .row:nth-child(odd):not(.picked) { background: var(--stripe); }
+  .pic { width: 100px; height: 56px; flex: none; }
+  .field { gap: 2px; }
+  .field > span { flex: 1; }
+  .icon { width: 32px; height: 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--text); flex: none; position: relative; }
+  .icon svg { width: 16px; height: 16px; color: inherit; }
+  .icon.hover { background: var(--hover); }
+  .field .icon:last-child { margin-right: -8px; }
+  .row .icon { width: 28px; height: 28px; }
+  .row .icons { display: flex; gap: 2px; margin-right: -6px; }
+  .row.hover { background: var(--hover); }
+  .tip { position: absolute; z-index: 1; top: 34px; right: 0; display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px; background: var(--text); color: var(--ground); font: 500 12px/16px Inter, var(--font-sans), sans-serif; white-space: nowrap; box-shadow: 0 2px 6px #0004; }
+  .tip b { padding: 0 4px; border-radius: 4px; background: var(--ground); color: var(--text); font: 11px/16px var(--font-mono); }
+  .over { position: relative; }
+  .scrim { position: absolute; inset: 0; background: #0000008c; display: flex; align-items: center; justify-content: center; }
+  .panel { width: 320px; padding: 16px 20px; border-radius: 12px; background: var(--ground); box-shadow: 0 0 0 1px var(--edge), 0 12px 36px #0006; }
+  .panel > b { display: block; margin-bottom: 10px; font-weight: 600; }
+  .panel div { display: flex; justify-content: space-between; font-size: 13px; line-height: 26px; }
+  .ask p { margin: -6px 0 14px; font-size: 13px; color: var(--subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .panel.ask div { align-items: center; justify-content: flex-start; gap: 8px; line-height: 20px; }
+  .box { width: 16px; height: 16px; flex: none; border-radius: 4px; border: 1px solid var(--quiet); }
+  .box.on { border: 0; background: var(--accent); }
+  .box.on::after { content: ""; display: block; width: 4px; height: 8px; margin: 2px 0 0 6px; border: solid var(--knob-on); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .panel.ask div + div { justify-content: flex-end; margin-top: 16px; }
+  .button { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--raised); font: 500 13px/32px Inter, var(--font-sans), sans-serif; }
+  .button.main { background: var(--picked); color: #fff; }
+  .panel div > span:not(.button, .box) { font: 11px/26px var(--font-mono); color: var(--subtle); }
+</style>
+</head>
+<body>
+<h2>Settings</h2>
+<div class="scroll"><div class="clept settings">
+  <div class="bar">Clept settings<i>✕</i></div>
+  <div class="columns">
+    <div class="column">
+      <div class="section"><b>List</b>
+        <div class="set">Open Clept<span class="keys"><kbd>Alt</kbd>+<kbd>V</kbd></span></div>
+        <div class="set">Open where you type<span class="switch on"></span></div>
+        <div class="set">Paste on Enter<span class="switch on"></span></div>
+        <div class="set">Striped rows<span class="switch"></span></div>
+        <div class="set">Ask before deleting<span class="switch on"></span></div>
+        <div class="set">Window size<span class="size">560 × 420</span></div>
+      </div>
+      <div class="section"><b>Keep at most</b>
+        <div class="set">Items<span class="step"><span>−</span><em>500</em><span>+</span></span></div>
+        <div class="set">Size<span class="step"><span>−</span><em>200 MB</em><span>+</span></span></div>
+        <div class="set">Age<span class="step"><span>−</span><em>30 days</em><span>+</span></span></div>
+      </div>
+    </div>
+    <div class="column">
+      <div class="section"><b>Privacy</b>
+        <div class="set">Save nothing to disk<span class="switch"></span></div>
+        <div class="set">Skip private copies<span class="switch on"></span></div>
+        <div class="hint">Password managers can mark a copy as private.</div>
+        <div class="set">Ignore some programs<span class="switch"></span></div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>Clept 0.1.0</span><span>Open settings file</span></div>
+</div></div>
+
+<h2>Settings, with “Ignore some programs” on</h2>
+<div class="scroll"><div class="clept settings">
+  <div class="bar">Clept settings<i>✕</i></div>
+  <div class="columns">
+    <div class="column">
+      <div class="section"><b>List</b>
+        <div class="set">Open Clept<span class="keys"><kbd>Alt</kbd>+<kbd>V</kbd></span></div>
+        <div class="set">Open where you type<span class="switch on"></span></div>
+        <div class="set">Paste on Enter<span class="switch on"></span></div>
+        <div class="set">Striped rows<span class="switch"></span></div>
+        <div class="set">Ask before deleting<span class="switch on"></span></div>
+        <div class="set">Window size<span class="size">560 × 420</span></div>
+      </div>
+      <div class="section"><b>Keep at most</b>
+        <div class="set">Items<span class="step"><span>−</span><em>500</em><span>+</span></span></div>
+        <div class="set">Size<span class="step"><span>−</span><em>200 MB</em><span>+</span></span></div>
+        <div class="set">Age<span class="step"><span>−</span><em>30 days</em><span>+</span></span></div>
+      </div>
+    </div>
+    <div class="column">
+      <div class="section"><b>Privacy</b>
+        <div class="set">Save nothing to disk<span class="switch"></span></div>
+        <div class="set">Skip private copies<span class="switch on"></span></div>
+        <div class="hint">Password managers can mark a copy as private.</div>
+        <div class="set">Ignore some programs<span class="switch on"></span></div>
+        <div class="programs">
+          <div><span class="box on"></span>Bitwarden</div>
+          <div><span class="box on"></span>KeePassXC</div>
+          <div class="hover"><span class="box"></span>Chrome</div>
+          <div><span class="box"></span>Discord</div>
+          <div><span class="box"></span>Explorer</div>
+          <div><span class="box"></span>Figma</div>
+          <div><span class="box"></span>Notepad</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>Clept 0.1.0</span><span>Open settings file</span></div>
+</div></div>
+
+<h2>List, with the pointer on a row</h2>
+<div class="scroll"><div class="clept list">
+  <div class="field"><span>Search</span><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="6" width="19" height="12" rx="2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.5 10H7M10 10H10.5M13.5 10H14M17 10H17.5M8.5 14H15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></i><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M15.5 12C15.5 13.933 13.933 15.5 12 15.5C10.067 15.5 8.5 13.933 8.5 12C8.5 10.067 10.067 8.5 12 8.5C13.933 8.5 15.5 10.067 15.5 12Z" stroke="currentColor" stroke-width="1.75"/><path d="M21.011 14.0965C21.5329 13.9558 21.7939 13.8854 21.8969 13.7508C22 13.6163 22 13.3998 22 12.9669V11.0332C22 10.6003 22 10.3838 21.8969 10.2493C21.7938 10.1147 21.5329 10.0443 21.011 9.90358C19.0606 9.37759 17.8399 7.33851 18.3433 5.40087C18.4817 4.86799 18.5509 4.60156 18.4848 4.44529C18.4187 4.28902 18.2291 4.18134 17.8497 3.96596L16.125 2.98673C15.7528 2.77539 15.5667 2.66972 15.3997 2.69222C15.2326 2.71472 15.0442 2.90273 14.6672 3.27873C13.208 4.73448 10.7936 4.73442 9.33434 3.27864C8.95743 2.90263 8.76898 2.71463 8.60193 2.69212C8.43489 2.66962 8.24877 2.77529 7.87653 2.98663L6.15184 3.96587C5.77253 4.18123 5.58287 4.28891 5.51678 4.44515C5.45068 4.6014 5.51987 4.86787 5.65825 5.4008C6.16137 7.3385 4.93972 9.37763 2.98902 9.9036C2.46712 10.0443 2.20617 10.1147 2.10308 10.2492C2 10.3838 2 10.6003 2 11.0332V12.9669C2 13.3998 2 13.6163 2.10308 13.7508C2.20615 13.8854 2.46711 13.9558 2.98902 14.0965C4.9394 14.6225 6.16008 16.6616 5.65672 18.5992C5.51829 19.1321 5.44907 19.3985 5.51516 19.5548C5.58126 19.7111 5.77092 19.8188 6.15025 20.0341L7.87495 21.0134C8.24721 21.2247 8.43334 21.3304 8.6004 21.3079C8.76746 21.2854 8.95588 21.0973 9.33271 20.7213C10.7927 19.2644 13.2088 19.2643 14.6689 20.7212C15.0457 21.0973 15.2341 21.2853 15.4012 21.3078C15.5682 21.3303 15.7544 21.2246 16.1266 21.0133L17.8513 20.034C18.2307 19.8187 18.4204 19.711 18.4864 19.5547C18.5525 19.3984 18.4833 19.132 18.3448 18.5991C17.8412 16.6616 19.0609 14.6226 21.011 14.0965Z" stroke="currentColor" stroke-linecap="round" stroke-width="1.75"/></svg></i></div>
+  <div id="rows"></div>
+</div></div>
+
+<h2>List, after Delete</h2>
+<div class="scroll"><div class="clept list over">
+  <div class="field"><span>Search</span><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="6" width="19" height="12" rx="2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.5 10H7M10 10H10.5M13.5 10H14M17 10H17.5M8.5 14H15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></i><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M15.5 12C15.5 13.933 13.933 15.5 12 15.5C10.067 15.5 8.5 13.933 8.5 12C8.5 10.067 10.067 8.5 12 8.5C13.933 8.5 15.5 10.067 15.5 12Z" stroke="currentColor" stroke-width="1.75"/><path d="M21.011 14.0965C21.5329 13.9558 21.7939 13.8854 21.8969 13.7508C22 13.6163 22 13.3998 22 12.9669V11.0332C22 10.6003 22 10.3838 21.8969 10.2493C21.7938 10.1147 21.5329 10.0443 21.011 9.90358C19.0606 9.37759 17.8399 7.33851 18.3433 5.40087C18.4817 4.86799 18.5509 4.60156 18.4848 4.44529C18.4187 4.28902 18.2291 4.18134 17.8497 3.96596L16.125 2.98673C15.7528 2.77539 15.5667 2.66972 15.3997 2.69222C15.2326 2.71472 15.0442 2.90273 14.6672 3.27873C13.208 4.73448 10.7936 4.73442 9.33434 3.27864C8.95743 2.90263 8.76898 2.71463 8.60193 2.69212C8.43489 2.66962 8.24877 2.77529 7.87653 2.98663L6.15184 3.96587C5.77253 4.18123 5.58287 4.28891 5.51678 4.44515C5.45068 4.6014 5.51987 4.86787 5.65825 5.4008C6.16137 7.3385 4.93972 9.37763 2.98902 9.9036C2.46712 10.0443 2.20617 10.1147 2.10308 10.2492C2 10.3838 2 10.6003 2 11.0332V12.9669C2 13.3998 2 13.6163 2.10308 13.7508C2.20615 13.8854 2.46711 13.9558 2.98902 14.0965C4.9394 14.6225 6.16008 16.6616 5.65672 18.5992C5.51829 19.1321 5.44907 19.3985 5.51516 19.5548C5.58126 19.7111 5.77092 19.8188 6.15025 20.0341L7.87495 21.0134C8.24721 21.2247 8.43334 21.3304 8.6004 21.3079C8.76746 21.2854 8.95588 21.0973 9.33271 20.7213C10.7927 19.2644 13.2088 19.2643 14.6689 20.7212C15.0457 21.0973 15.2341 21.2853 15.4012 21.3078C15.5682 21.3303 15.7544 21.2246 16.1266 21.0133L17.8513 20.034C18.2307 19.8187 18.4204 19.711 18.4864 19.5547C18.5525 19.3984 18.4833 19.132 18.3448 18.5991C17.8412 16.6616 19.0609 14.6226 21.011 14.0965Z" stroke="currentColor" stroke-linecap="round" stroke-width="1.75"/></svg></i></div>
+  <div id="asked"></div>
+  <div class="scrim"><div class="panel ask"><b>Delete this item?</b>
+    <p>git log --oneline -5</p>
+    <div><span class="box"></span>Don’t ask again for 10 minutes</div>
+    <div><span class="button">Cancel</span><span class="button main">Delete</span></div>
+  </div></div>
+</div></div>
+
+<h2>List, after a click on the keyboard icon</h2>
+<div class="scroll"><div class="clept list over">
+  <div class="field"><span>Search</span><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="6" width="19" height="12" rx="2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.5 10H7M10 10H10.5M13.5 10H14M17 10H17.5M8.5 14H15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></i><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M15.5 12C15.5 13.933 13.933 15.5 12 15.5C10.067 15.5 8.5 13.933 8.5 12C8.5 10.067 10.067 8.5 12 8.5C13.933 8.5 15.5 10.067 15.5 12Z" stroke="currentColor" stroke-width="1.75"/><path d="M21.011 14.0965C21.5329 13.9558 21.7939 13.8854 21.8969 13.7508C22 13.6163 22 13.3998 22 12.9669V11.0332C22 10.6003 22 10.3838 21.8969 10.2493C21.7938 10.1147 21.5329 10.0443 21.011 9.90358C19.0606 9.37759 17.8399 7.33851 18.3433 5.40087C18.4817 4.86799 18.5509 4.60156 18.4848 4.44529C18.4187 4.28902 18.2291 4.18134 17.8497 3.96596L16.125 2.98673C15.7528 2.77539 15.5667 2.66972 15.3997 2.69222C15.2326 2.71472 15.0442 2.90273 14.6672 3.27873C13.208 4.73448 10.7936 4.73442 9.33434 3.27864C8.95743 2.90263 8.76898 2.71463 8.60193 2.69212C8.43489 2.66962 8.24877 2.77529 7.87653 2.98663L6.15184 3.96587C5.77253 4.18123 5.58287 4.28891 5.51678 4.44515C5.45068 4.6014 5.51987 4.86787 5.65825 5.4008C6.16137 7.3385 4.93972 9.37763 2.98902 9.9036C2.46712 10.0443 2.20617 10.1147 2.10308 10.2492C2 10.3838 2 10.6003 2 11.0332V12.9669C2 13.3998 2 13.6163 2.10308 13.7508C2.20615 13.8854 2.46711 13.9558 2.98902 14.0965C4.9394 14.6225 6.16008 16.6616 5.65672 18.5992C5.51829 19.1321 5.44907 19.3985 5.51516 19.5548C5.58126 19.7111 5.77092 19.8188 6.15025 20.0341L7.87495 21.0134C8.24721 21.2247 8.43334 21.3304 8.6004 21.3079C8.76746 21.2854 8.95588 21.0973 9.33271 20.7213C10.7927 19.2644 13.2088 19.2643 14.6689 20.7212C15.0457 21.0973 15.2341 21.2853 15.4012 21.3078C15.5682 21.3303 15.7544 21.2246 16.1266 21.0133L17.8513 20.034C18.2307 19.8187 18.4204 19.711 18.4864 19.5547C18.5525 19.3984 18.4833 19.132 18.3448 18.5991C17.8412 16.6616 19.0609 14.6226 21.011 14.0965Z" stroke="currentColor" stroke-linecap="round" stroke-width="1.75"/></svg></i></div>
+  <div id="under"></div>
+  <div class="scrim"><div class="panel"><b>Keyboard shortcuts</b>
+    <div>Paste<span>Enter</span></div>
+    <div>Paste without formatting<span>Shift+Enter</span></div>
+    <div>Select several<span>Tab</span></div>
+    <div>Pin<span>Ctrl+P</span></div>
+    <div>Delete<span>Del</span></div>
+    <div>Settings<span>Ctrl+,</span></div>
+  </div></div>
+</div></div>
+
+<h2>List with striped rows on</h2>
+<div class="scroll"><div class="clept list striped">
+  <div class="field"><span>Search</span><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="6" width="19" height="12" rx="2.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/><path d="M6.5 10H7M10 10H10.5M13.5 10H14M17 10H17.5M8.5 14H15.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></i><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M15.5 12C15.5 13.933 13.933 15.5 12 15.5C10.067 15.5 8.5 13.933 8.5 12C8.5 10.067 10.067 8.5 12 8.5C13.933 8.5 15.5 10.067 15.5 12Z" stroke="currentColor" stroke-width="1.75"/><path d="M21.011 14.0965C21.5329 13.9558 21.7939 13.8854 21.8969 13.7508C22 13.6163 22 13.3998 22 12.9669V11.0332C22 10.6003 22 10.3838 21.8969 10.2493C21.7938 10.1147 21.5329 10.0443 21.011 9.90358C19.0606 9.37759 17.8399 7.33851 18.3433 5.40087C18.4817 4.86799 18.5509 4.60156 18.4848 4.44529C18.4187 4.28902 18.2291 4.18134 17.8497 3.96596L16.125 2.98673C15.7528 2.77539 15.5667 2.66972 15.3997 2.69222C15.2326 2.71472 15.0442 2.90273 14.6672 3.27873C13.208 4.73448 10.7936 4.73442 9.33434 3.27864C8.95743 2.90263 8.76898 2.71463 8.60193 2.69212C8.43489 2.66962 8.24877 2.77529 7.87653 2.98663L6.15184 3.96587C5.77253 4.18123 5.58287 4.28891 5.51678 4.44515C5.45068 4.6014 5.51987 4.86787 5.65825 5.4008C6.16137 7.3385 4.93972 9.37763 2.98902 9.9036C2.46712 10.0443 2.20617 10.1147 2.10308 10.2492C2 10.3838 2 10.6003 2 11.0332V12.9669C2 13.3998 2 13.6163 2.10308 13.7508C2.20615 13.8854 2.46711 13.9558 2.98902 14.0965C4.9394 14.6225 6.16008 16.6616 5.65672 18.5992C5.51829 19.1321 5.44907 19.3985 5.51516 19.5548C5.58126 19.7111 5.77092 19.8188 6.15025 20.0341L7.87495 21.0134C8.24721 21.2247 8.43334 21.3304 8.6004 21.3079C8.76746 21.2854 8.95588 21.0973 9.33271 20.7213C10.7927 19.2644 13.2088 19.2643 14.6689 20.7212C15.0457 21.0973 15.2341 21.2853 15.4012 21.3078C15.5682 21.3303 15.7544 21.2246 16.1266 21.0133L17.8513 20.034C18.2307 19.8187 18.4204 19.711 18.4864 19.5547C18.5525 19.3984 18.4833 19.132 18.3448 18.5991C17.8412 16.6616 19.0609 14.6226 21.011 14.0965Z" stroke="currentColor" stroke-linecap="round" stroke-width="1.75"/></svg></i></div>
+  <div id="striped"></div>
+</div></div>
+
+<script>
+  if (location.search === '?light') document.documentElement.classList.add('light')
+  const pin = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M3 21L8 16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M13.2585 18.8714C9.51516 18.0215 5.97844 14.4848 5.12853 10.7415C4.99399 10.1489 4.92672 9.85266 5.12161 9.37197C5.3165 8.89129 5.55457 8.74255 6.03071 8.44509C7.10705 7.77265 8.27254 7.55888 9.48209 7.66586C11.1793 7.81598 12.0279 7.89104 12.4512 7.67048C12.8746 7.44991 13.1622 6.93417 13.7376 5.90269L14.4664 4.59604C14.9465 3.73528 15.1866 3.3049 15.7513 3.10202C16.316 2.89913 16.6558 3.02199 17.3355 3.26771C18.9249 3.84236 20.1576 5.07505 20.7323 6.66449C20.978 7.34417 21.1009 7.68401 20.898 8.2487C20.6951 8.8134 20.2647 9.05346 19.4039 9.53358L18.0672 10.2792C17.0376 10.8534 16.5229 11.1406 16.3024 11.568C16.0819 11.9955 16.162 12.8256 16.3221 14.4859C16.4399 15.7068 16.2369 16.88 15.5555 17.9697C15.2577 18.4458 15.1088 18.6839 14.6283 18.8786C14.1477 19.0733 13.8513 19.006 13.2585 18.8714Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/></svg>'
+  const icons = `<span class="icons"><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M3.99219 6.5L4.23786 5.88583C4.6032 4.97248 4.78587 4.5158 5.16679 4.2579C5.54772 4 6.03976 4 7.02385 4C10.8174 4 13.6161 4 17.2987 4C17.7227 4 17.9348 4 18.0894 4.03298C18.877 4.2009 19.3915 4.96078 19.2549 5.75442C19.2281 5.91026 19.1495 6.10684 18.9922 6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M4.49219 20H10.4922" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M12.4922 4L7.49219 20" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M14.9922 15L19.9922 20M14.9922 20L19.9922 15" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/></svg></i><i class="icon hover"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M3 21L8 16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M13.2585 18.8714C9.51516 18.0215 5.97844 14.4848 5.12853 10.7415C4.99399 10.1489 4.92672 9.85266 5.12161 9.37197C5.3165 8.89129 5.55457 8.74255 6.03071 8.44509C7.10705 7.77265 8.27254 7.55888 9.48209 7.66586C11.1793 7.81598 12.0279 7.89104 12.4512 7.67048C12.8746 7.44991 13.1622 6.93417 13.7376 5.90269L14.4664 4.59604C14.9465 3.73528 15.1866 3.3049 15.7513 3.10202C16.316 2.89913 16.6558 3.02199 17.3355 3.26771C18.9249 3.84236 20.1576 5.07505 20.7323 6.66449C20.978 7.34417 21.1009 7.68401 20.898 8.2487C20.6951 8.8134 20.2647 9.05346 19.4039 9.53358L18.0672 10.2792C17.0376 10.8534 16.5229 11.1406 16.3024 11.568C16.0819 11.9955 16.162 12.8256 16.3221 14.4859C16.4399 15.7068 16.2369 16.88 15.5555 17.9697C15.2577 18.4458 15.1088 18.6839 14.6283 18.8786C14.1477 19.0733 13.8513 19.006 13.2585 18.8714Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/></svg><span class="tip">Pin <b>Ctrl+P</b></span></i><i class="icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M18.8516 16.3743L19.5 6H4.5L5.14839 16.3743C5.315 19.0401 5.39831 20.373 6.26426 21.1865C7.13021 22 8.46571 22 11.1367 22H12.8633C15.5343 22 16.8698 22 17.7357 21.1865C18.6017 20.373 18.685 19.0401 18.8516 16.3743Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M16 6H21M16 6L15.3778 4.34082C15.0007 3.33524 14.8122 2.83245 14.4402 2.50292C14.3213 2.39765 14.1904 2.3069 14.0501 2.2326C13.6109 2 13.074 2 12 2C10.926 2 10.3891 2 9.9499 2.2326C9.8096 2.3069 9.67865 2.39765 9.55982 2.50292C9.18783 2.83245 8.99928 3.33524 8.62219 4.34082L8 6M16 6H8M3 6H8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/><path d="M9.5 11V17M14.5 11V17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"/></svg></i></span>`
+  const pic = (a, b) => `<span class="pic" style="background:linear-gradient(${a},${b})"></span>`
+  const clips = [
+    ['git log --oneline -5', '', 'now'],
+    ['Image', '1920 × 1080', '4 min', pic('#e9a88f', '#2d5f86')],
+    ['SELECT id, name FROM customers WHERE id = 42', '', '12 min'],
+    ['notepad.exe, win.ini', '2 files', '1 h'],
+    ['Reunión el jueves a las 10:00, sala 2', pin, '3 h'],
+    ['Image', '3840 × 2400', '1 day', pic('#bcd6ec', '#1c62d6')],
+    ['https://enquadre.micr.dev/', '', '2 days'],
+    ['The quick brown fox jumps over the lazy dog, then sits down and thinks about it', '', '6 days'],
+  ]
+  const html = hover => clips.map(([text, detail, age, picture], at) =>
+    `<div class="row ${picture ? 'picture' : ''} ${at ? '' : 'picked'} ${at === hover ? 'hover' : ''}">${picture ?? ''}<p>${text}</p>${at === hover ? icons : `${detail.startsWith('<') ? detail : `<small>${detail}</small>`}<time>${age}</time>`}</div>`).join('')
+  document.getElementById('rows').innerHTML = html(2)
+  document.getElementById('asked').innerHTML = document.getElementById('under').innerHTML = document.getElementById('striped').innerHTML = html()
+</script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+---
+title: Troubleshooting
+description: Fix common problems on Windows, macOS, and Linux with shortcuts, pasting, permissions, warnings, and settings errors.
+---
+
+## Opening the list
+
+### The shortcut does nothing for several seconds after a crash
+
+After a crash, the next start may read every saved item again. The shortcut does nothing until that scan finishes. With 9,128 items, this took 26 to 27 s in a virtual machine.
+
+Wait for the scan to finish, then press your shortcut again.
+
+### Settings says "Used by another program" under the shortcut
+
+Another running program has already registered that key combination.
+
+Choose a different shortcut in [Settings](./settings.mdx), or close the program that holds it. Note that `Ctrl+V` (`Cmd+V` on macOS) cannot be chosen because Clept uses it to paste.
+
+### Linux: Settings says "In the desktop's settings" under the shortcut
+
+Wayland compositors such as niri and COSMIC do not allow applications to register global shortcuts.
+
+Open your desktop's keyboard shortcut settings and bind `Super+V` (or another shortcut) to run `clept`. Starting `clept` while it is already running opens the list immediately.
+
+### Linux (GNOME): The shortcut or pasting does not work
+
+GNOME requires the bundled Shell extension for the shortcut, cursor position, and pasting.
+
+1. Make sure you installed Clept with `./install.sh` (which places the extension in `~/.local/share/gnome-shell/extensions/clept@microck.github.io`).
+2. Turn on **Clept** in the Extensions app. If it does not appear in the list yet, sign out and sign back in once.
+
+### Windows: The list opens over the Start menu and ignores typing
+
+When the Windows Start menu is open, Windows refuses to hand keyboard focus to Clept.
+
+Click the Clept list first to give it keyboard focus.
+
+### macOS: The list opens at the mouse pointer instead of the text cursor
+
+Check that `Clept.app` is in **Applications**, **Open where you type** is on in [Settings](./settings.mdx), and you allowed macOS's prompt for the **Clept Text Cursor** input method.
+
+## Pasting
+
+### macOS: Multi-line text, pictures, or files copy instead of pasting
+
+macOS lets Clept insert single-line text without extra permissions, but blocks sending `Cmd+V` without Accessibility access.
+
+Press `Cmd+V` to paste the item already placed on your clipboard, or allow **Clept** under **System Settings -> Privacy & Security -> Accessibility** (called **Device Control and Data Access** on newer macOS versions) so Clept pastes automatically.
+
+### Windows: Clept does not paste into an administrator window
+
+Windows does not let Clept paste into a program that runs as administrator. When an administrator window is in front, `Win+V` opens Windows clipboard history instead.
+
+Open Clept from another window or the tray icon to copy the item to the clipboard, then press `Ctrl+V` in the administrator window.
+
+### Linux (KDE): Clept opens the list but cannot paste
+
+KWin grants `org_kde_kwin_fake_input` only when the installed `.desktop` file contains the exact full path to `clept`.
+
+Install Clept with `./install.sh` (which writes the full path into `io.github.microck.clept.desktop`) rather than running the binaries directly from the unpacked archive.
+
+### Pasted text loses its colour in Word
+
+Microsoft Word's **Merge formatting** setting drops text colour when pasting, as it does with any program's text pasted with `Ctrl+V`.
+
+Change Word's paste option or choose to keep source formatting in Word.
+
+### Pasting a copied file fails
+
+Clept stores file paths, not file contents. A file that was moved or deleted after you copied it cannot be pasted.
+
+Copy the file again from its current location.
+
+## Starting Clept
+
+### Windows warns or the first start takes several seconds
+
+The Windows build is not signed yet, so SmartScreen may show a warning on the first start and Microsoft Defender can take 6.5 to 7.6 s to check it. Later starts take about 0.1 s.
+
+If antivirus software flags the unsigned `Win+V` keyboard hook, switch to a different shortcut in [Settings](./settings.mdx) so Clept uses no keyboard hook.
+
+### Linux: Clept says no keyring was found
+
+Clept requires a Secret Service keyring (GNOME Keyring, KWallet, or KeePassXC with Secret Service enabled) to store the encryption key for on-disk history.
+
+Choose **OK** / **Yes** at the prompt to run in memory-only mode (`Save nothing to disk`), or install and unlock a keyring and switch **Save nothing to disk** off in [Settings](./settings.mdx).
+
+### Linux (X11): Window fails to start with missing `libxkbcommon-x11`
+
+On Debian or Ubuntu, install the X11 keyboard helper library:
+
+```bash
+sudo apt install libxkbcommon-x11-0
+```
+
+### Clept will not start after editing `settings.txt`
+
+Clept reads `settings.txt` only when it starts. If any line is wrong, missing, or out of order, Clept reports which line failed and refuses to start, because guessing could save data to disk that you wanted kept off disk.
+
+Fix the reported line against the [Settings](./settings.mdx) reference, or delete `settings.txt` to restore the defaults.
+
+### Clept says the history key is missing
+
+`Clept history key` was deleted from your system credential store, so nobody can read the encrypted history files.
+
+Confirm the prompt in Clept to delete the unreadable files and start a new history.
+
+### Starting Clept again does not open a second copy
+
+Clept starts only once. Starting it a second time opens the list of the copy that is already running.

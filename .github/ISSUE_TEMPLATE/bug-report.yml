@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in Clept does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Leave out anything private you have copied, also in screenshots. Report security problems through the Security tab instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+      placeholder: |
+        I pressed Win+V in Word. I expected the list, but nothing appeared.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Copy a cell in Excel
+        2. Press Win+V in Word
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: program
+    attributes:
+      label: The other program
+      description: The program you copied from or pasted into, with its version, if it matters.
+      placeholder: "Word 2024, Firefox 136, Terminal"
+  - type: input
+    id: version
+    attributes:
+      label: Clept version
+      description: The version, or the commit you built.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and desktop
+      description: On Linux, name the distribution, desktop environment, and Wayland or X11.
+      placeholder: "Windows 11 25H2 / macOS 15.3 / Ubuntu 24.04 (GNOME, Wayland)"
+    validations:
+      required: true
+  - type: input
+    id: displays
+    attributes:
+      label: Screens
+      description: For a list that opens in the wrong place. How many, their resolutions and scaling.
+      placeholder: "2 screens, 2560x1440 at 100% and 3840x2160 at 150%"

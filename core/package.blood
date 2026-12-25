@@ -1,0 +1,6 @@
+Package {
+    name: "clept"
+    version: "0.0.1"
+    src: "src"
+    ffi: Ffi { symbols: ["clept_*"] }
+}

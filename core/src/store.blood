@@ -1,0 +1,318 @@
+/// The history as files.
+///
+///     clips/<time>.clip   ordinary clips
+///     pins/<time>.clip    pinned clips
+///     index               a row per clip, newest first
+///
+/// The clip files are the truth. The index only saves opening them all, so a damaged one is
+/// rebuilt, and there is no database whose loss takes the pins with it. The time in a file name is
+/// 12 hexadecimal digits, so names sort by age, and no two clips have the same. Rust encrypts what
+/// is in the files but not their names, so nothing about a clip's content may be in its name.
+///
+/// Every change rewrites the index in one step, so no trace of a removed clip is left in it.
+///
+/// Where the files are is Rust's business (src/files.rs): a folder, or memory. It also lets only
+/// one caller in at a time.
+///
+/// Index: "CLX1", the number of rows (4), the xxh64 of the rest (8), then the rows. A row is
+/// ROW bytes of numbers, the preview, and the text as the search compares it.
+namespace clept
+
+const INDEX_HEAD: u64 = 16
+/// time 8, hash 8, size 8, kind 1, pinned 1, zero 2, width 4, height 4, preview length 4, search length 4
+const ROW: u64 = 44
+const PINNED_AT: u64 = 25
+
+/// A file could not be read or written.
+pub struct Failed {}
+
+/// The history's files, by names such as "clips/018f3c2a9b10.clip".
+pub service Files {
+    fn read(name: str) -> std.bytes.Bytes fails { Failed }
+    /// All of the file or nothing: one that stops halfway leaves the old file as it was.
+    fn write(name: str, bytes: [u8]) fails { Failed }
+    /// The names in a folder, without the folder.
+    fn list(folder: str) -> Vec<str> fails { Failed }
+    /// A file that is already gone is done.
+    fn remove(name: str) fails { Failed }
+    fn rename(from: str, to: str) fails { Failed }
+}
+
+/// No clip has this hash.
+pub struct Missing { hash: u64 }
+
+@derive(Copy)
+pub struct Limits {
+    items: u64
+    bytes: u64
+    age_ms: u64
+}
+
+/// A row's numbers, and where it lies in the index.
+@derive(Copy)
+pub struct Row {
+    at: u64
+    end: u64
+    time: u64
+    hash: u64
+    size: u64
+    pinned: bool
+    search_at: u64
+}
+
+pub fn row_at(index: [u8], at: u64) -> Row {
+    let search_at = at + ROW + read_uint(index, at + 36, 4)
+    Row {
+        at
+        end: search_at + read_uint(index, at + 40, 4)
+        time: read_uint(index, at, 8)
+        hash: read_uint(index, at + 8, 8)
+        size: read_uint(index, at + 16, 8)
+        pinned: index[at + PINNED_AT] == 1
+        search_at
+    }
+}
+
+/// The rows of an index that is_whole() has checked, newest first.
+fn rows_of(index: [u8]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let at = INDEX_HEAD
+    for _ in 0..read_uint(index, 4, 4) {
+        let row = row_at(index, at)
+        rows.push(row)
+        at = row.end
+    }
+    rows
+}
+
+fn hex(value: u64, digits: u64) -> str {
+    let out: str = ""
+    for i in 0..digits {
+        let shift = (digits - 1 - i) * 4
+        std.text.push_char(mut out, std.text.Char(std.enc.hex_digit_lower((value >> shift) & 15).to_u32()))
+    }
+    out
+}
+
+fn clip_name(pinned: bool, time: u64) -> str {
+    let folder = if pinned { "pins" } else { "clips" }
+    "$folder/${hex(time, 12)}.clip"
+}
+
+fn name_of(row: Row) -> str { clip_name(row.pinned, row.time) }
+
+/// The time in a clip's file name, or nothing if it is not one.
+fn parse_name(name: str) -> Option<u64> {
+    if name.len() != 17 || !name.ends_with(".clip") { return .None }
+    let time = std.num.parse_u64_radix(name[0..12], 16) ?? return .None
+    .Some(time)
+}
+
+// ---- the index ---------------------------------------------------------------
+
+fn push_row(mut rows: std.bytes.Bytes, clip: Clip, time: u64, size: u64, pinned: bool) {
+    let preview = preview_of(clip.text)
+    let search = folded(clip.text[0..clip.text.floor_char_boundary(std.num.min(clip.text.len(), SEARCH_MAX))])
+    rows.push_u64_le(time)
+    rows.push_u64_le(clip.hash)
+    rows.push_u64_le(size)
+    rows.push_byte(clip.kind)
+    rows.push_byte(if pinned { 1 } else { 0 })
+    rows.push_u16_le(0)
+    rows.push_u32_le(clip.width)
+    rows.push_u32_le(clip.height)
+    rows.push_u32_le(preview.len().to_u32())
+    rows.push_u32_le(search.len().to_u32())
+    rows.push_str(preview)
+    rows.push_str(search)
+}
+
+/// Walks the lengths too, so that row_at() can trust them.
+fn is_whole(index: [u8]) -> bool {
+    if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX1") { return false }
+    if std.hash.xxh64(index[INDEX_HEAD..], 0) != read_uint(index, 8, 8) { return false }
+    let at = INDEX_HEAD
+    for _ in 0..read_uint(index, 4, 4) {
+        if index.len() - at < ROW { return false }
+        let texts = read_uint(index, at + 36, 4) + read_uint(index, at + 40, 4)
+        if texts > index.len() - at - ROW { return false }
+        at += ROW + texts
+    }
+    at == index.len()
+}
+
+fn write_index(count: u64, rows: [u8]) needs { Files } fails { Failed } {
+    let index = std.bytes.Bytes.with_capacity(INDEX_HEAD + rows.len())
+    index.push_bytes(b"CLX1")
+    index.push_u32_le(count.to_u32())
+    index.push_u64_le(std.hash.xxh64(rows, 0))
+    index.push_bytes(rows)
+    Files.write("index", index)?
+}
+
+/// When each clip file is from and whether it is pinned, newest first.
+fn clip_files() -> Vec<(u64, bool)> needs { Files } fails { Failed } {
+    let found: Vec<(u64, bool)> = []
+    for pinned in [false, true] {
+        for name in Files.list(if pinned { "pins" } else { "clips" })? {
+            if parse_name(name) is .Some(time) { found.push((time, pinned)) }
+        }
+    }
+    found.sort_by { a, b => b.0.cmp(a.0) }
+    found
+}
+
+/// Makes the index again from the clip files. A file that cannot be read stays where it is.
+fn rebuild() -> std.bytes.Bytes needs { Files } fails { Failed } {
+    let rows = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for file in clip_files()? {
+        let (time, pinned) = file
+        let bytes = Files.read(clip_name(pinned, time)) ?? continue
+        let clip = parse_clip(bytes) ?? continue
+        push_row(mut rows, clip, time, bytes.len(), pinned)
+        count += 1
+    }
+    write_index(count, rows)?
+    Files.read("index")?
+}
+
+fn load() -> std.bytes.Bytes needs { Files } fails { Failed } {
+    let index = Files.read("index") ?? std.bytes.Bytes.new()
+    if is_whole(index) { return index }
+    rebuild()?
+}
+
+/// Makes the index again if a crash left it different from the files.
+pub fn open() needs { Files } fails { Failed } {
+    let rows = rows_of(load()?)
+    let files = clip_files()?
+    let same = rows.len() == files.len()
+    for i in 0..rows.len() {
+        if !same { break }
+        let (time, pinned) = files[i]
+        same = rows[i].time == time && rows[i].pinned == pinned
+    }
+    if !same { let _ = rebuild()? }
+}
+
+pub fn list() -> std.bytes.Bytes needs { Files } fails { Failed } { load()? }
+
+// ---- changes -----------------------------------------------------------------
+
+/// Puts a clip at the top and drops what the limits no longer allow. A clip that is already
+/// there moves to the top and stays pinned if it was. Pinned clips count against no limit.
+pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
+    let clip = parse_clip(bytes)?
+    let index = load()?
+    let old_rows = rows_of(index)
+
+    let pinned = false
+    let newest = time
+    for row in old_rows {
+        if row.hash == clip.hash { pinned = row.pinned }
+        // The clock can go back. The new clip still belongs on top.
+        if row.time >= newest { newest = row.time + 1 }
+    }
+    Files.write(clip_name(pinned, newest), bytes)?
+
+    let rows = std.bytes.Bytes.with_capacity(index.len() + bytes.len() / 8 + 512)
+    push_row(mut rows, clip, newest, bytes.len(), pinned)
+    let kept: u64 = 1
+    let items: u64 = if pinned { 0 } else { 1 }
+    let total = if pinned { 0 } else { bytes.len() }
+    for row in old_rows {
+        let over = !row.pinned && (items >= limits.items || total + row.size > limits.bytes
+            || (newest > row.time && newest - row.time > limits.age_ms))
+        if row.hash == clip.hash || over {
+            // The new clip is safe already. A file that will not go keeps its row, and the next
+            // save tries again.
+            if (try Files.remove(name_of(row))).is_ok() { continue }
+        }
+        if !row.pinned {
+            items += 1
+            total += row.size
+        }
+        rows.push_bytes(index.view_range(row.at, row.end))
+        kept += 1
+    }
+    write_index(kept, rows)?
+}
+
+@derive(Copy)
+pub enum Change { Remove, Pin, Unpin }
+
+/// Changes the clip with this hash.
+pub fn change(hash: u64, what: Change) needs { Files } fails { Failed, Missing } {
+    let index = load()?
+    let rows = std.bytes.Bytes.with_capacity(index.len())
+    let kept: u64 = 0
+    let found = false
+    for row in rows_of(index) {
+        let start = rows.len()
+        rows.push_bytes(index.view_range(row.at, row.end))
+        kept += 1
+        if row.hash != hash { continue }
+        found = true
+        if what is .Remove {
+            Files.remove(name_of(row))?
+            rows.truncate(start)
+            kept -= 1
+            continue
+        }
+        let pin = what is .Pin
+        if pin != row.pinned {
+            Files.rename(name_of(row), clip_name(pin, row.time))?
+            rows.set(start + PINNED_AT, if pin { 1 } else { 0 })
+        }
+    }
+    if !found { fail Missing { hash } }
+    write_index(kept, rows)?
+}
+
+/// Removes everything that is not pinned. When a file will not go, the others still do, and it
+/// keeps its row.
+pub fn clear() needs { Files } fails { Failed } {
+    let index = load()?
+    let rows = std.bytes.Bytes.new()
+    let kept: u64 = 0
+    let stuck: Option<Failed> = .None
+    for row in rows_of(index) {
+        if !row.pinned {
+            let gone = try Files.remove(name_of(row))
+            if gone is .Err(why) { stuck = .Some(why) } else { continue }
+        }
+        rows.push_bytes(index.view_range(row.at, row.end))
+        kept += 1
+    }
+    write_index(kept, rows)?
+    if stuck is .Some(why) { fail why }
+}
+
+pub fn read_clip(hash: u64) -> std.bytes.Bytes needs { Files } fails { Failed, Missing } {
+    for row in rows_of(load()?) {
+        if row.hash == hash { return Files.read(name_of(row))? }
+    }
+    fail Missing { hash }
+}
+
+// ---- search ------------------------------------------------------------------
+
+/// Where the rows that hold every word of the query start, in the index's order. An empty
+/// query finds them all.
+pub fn search(index: [u8], query: str) -> Vec<u32> {
+    let words = [std.bytes.of_str(word) for word in folded(query).split(" ") if !word.is_empty()]
+    let found: Vec<u32> = []
+    if !is_whole(index) { return found }
+    for row in rows_of(index) {
+        let hit = true
+        for word in words {
+            if std.bytes.find(index, row.search_at, row.end, word) == row.end {
+                hit = false
+                break
+            }
+        }
+        if hit { found.push(row.at.to_u32()) }
+    }
+    found
+}

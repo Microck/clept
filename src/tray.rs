@@ -1,0 +1,421 @@
+//! What the tray program does on every system: the settings, the history, and what the window asks
+//! for. `system` is the module of the system it runs on, which has the rest: the clipboard, the hotkey,
+//! the text cursor, the icon with its menu, and questions to the user.
+//!
+//! The thread with the icon and the hotkey is called the tray's thread. Others keep it from waiting: one
+//! has the clipboard, so a program that is slow to hand over its copy never delays the hotkey, one hears
+//! the window, and one makes the small pictures for it.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use clept::picker::{Page, Panel, Picker, Spot, ToTray, ToWindow};
+use clept::settings::{Program, Settings};
+use clept::store::{Clip, Kind, Store};
+use clept::{files, key, preview};
+
+use crate::system::{self, COMPUTER, alert, ask, clipboard};
+
+/// Settings and history, both in here.
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
+/// Another one takes its place when the user starts or stops saving to disk.
+static STORE: Mutex<Option<Arc<Store>>> = Mutex::new(None);
+/// Whoever holds this may then wait for the store, and never the other way round.
+static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
+static PREVIEWS: OnceLock<Sender<(u64, (u32, u32))>> = OnceLock::new();
+static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
+/// The settings wait for a new hotkey.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+pub static PAUSED: AtomicBool = AtomicBool::new(false);
+pub static SKIP_NEXT: AtomicBool = AtomicBool::new(false);
+/// The files of programs that copied something since Clept started.
+static COPIED_FROM: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// Bigger copies are not kept.
+pub const ITEM_MAX: usize = 50_000_000;
+/// Between one paste and the next. A program reads the clipboard some time after the keys, and says
+/// nothing when it has. Too short a wait would make it paste the next item twice.
+const BETWEEN: Duration = Duration::from_millis(500);
+
+/// A panic ends the program (Cargo.toml), so nobody ever finds a lock poisoned.
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn store() -> Arc<Store> {
+    lock(&STORE).clone().expect("start opens it first")
+}
+
+pub fn settings() -> Settings {
+    lock(&SETTINGS).clone().expect("start loads them first")
+}
+
+/// Clept's own. The settings and the history are in it.
+pub fn folder() -> &'static Path {
+    FOLDER.get().expect("start finds it first")
+}
+
+fn settings_file() -> PathBuf {
+    folder().join("settings.txt")
+}
+
+fn history() -> PathBuf {
+    folder().join("history")
+}
+
+/// Reads the settings and opens the history, in `local_data` or in CLEPT_DIR when that is set.
+/// Answers whether Clept runs for the first time, or None when it cannot start and has said why.
+pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
+    let folder = std::env::var_os("CLEPT_DIR").map(PathBuf::from).or_else(|| Some(local_data?.join("Clept")));
+    let Some(folder) = folder else {
+        alert("Clept cannot find your local data folder.");
+        return None;
+    };
+    let folder = FOLDER.get_or_init(|| folder);
+    let found = std::fs::create_dir_all(folder).and_then(|()| Settings::load(&settings_file()));
+    let (settings, first_run) = match found {
+        Ok(Some(settings)) => (settings, false),
+        Ok(None) => (Settings::default(), true),
+        // Going on with other settings could save to disk what the user wanted kept off it.
+        Err(why) => {
+            alert(&format!("Clept cannot read {}. Correct it or delete it.\n\n{why}", settings_file().display()));
+            return None;
+        }
+    };
+    // What the user decided there is saved below, like the settings of a first run.
+    #[cfg(target_os = "linux")]
+    let (settings, first_run) = {
+        let wanted = system::settings_for_keyring(settings.clone())?;
+        let changed = wanted != settings;
+        (wanted, first_run || changed)
+    };
+    let store = open_store(settings.memory_only)?;
+    if first_run && let Err(why) = settings.save(&settings_file()) {
+        alert(&format!("Clept cannot save its settings.\n\n{why}"));
+        return None;
+    }
+    *lock(&STORE) = Some(store.into());
+    *lock(&SETTINGS) = Some(settings);
+    let (ask, asked) = channel();
+    PREVIEWS.get_or_init(|| ask);
+    std::thread::spawn(move || make_previews(asked));
+    Some(first_run)
+}
+
+/// Takes the hotkey and loads the window. False when the window does not start, and the user has been
+/// told. Only from the tray's thread, like all below that say so: the hotkey belongs to it.
+pub fn load() -> bool {
+    // Before the window's process starts, as that one gets to know whether it worked.
+    set_hotkey();
+    let loaded = load_window(&mut lock(&PICKER));
+    if let Err(why) = &loaded {
+        alert(&format!("Clept cannot start its window.\n\n{why}"));
+    }
+    loaded.is_ok()
+}
+
+/// Says so and opens the settings when another program has the hotkey.
+pub fn hotkey_works() -> bool {
+    let taken = HOTKEY_TAKEN.load(Relaxed);
+    if taken {
+        // Only this window at first, as the other one would open over it.
+        alert(&format!("Another program already uses {}. Choose another hotkey in the next window.", settings().hotkey.shown()));
+        show_settings();
+    }
+    !taken
+}
+
+/// Asks before it deletes anything. None when the user said no, or has been told why not.
+fn open_store(memory_only: bool) -> Option<Store> {
+    if memory_only {
+        return Some(Store::memory());
+    }
+    let secret = match key::load() {
+        Ok(Some(secret)) => Ok(secret),
+        Ok(None) => {
+            let left = files::count_in(&history());
+            let question = format!(
+                "Clept has no key to the history saved on this {COMPUTER}, so it cannot read it.\n\n\
+                 Delete all of it (items: {left}) and start a new one?"
+            );
+            if left > 0 && !ask(&question) {
+                return None;
+            }
+            // Files of the old history would only be in the way of the new one.
+            files::delete_all_in(&history()).and_then(|()| key::create())
+        }
+        Err(why) => Err(why),
+    };
+    let opened = secret.map_err(|why| why.to_string());
+    let opened = opened.and_then(|secret| Store::open(&history(), &secret).map_err(|why| format!("{why:?}")));
+    opened.map_err(|why| alert(&format!("Clept cannot open its history in {}.\n\n{why}", history().display()))).ok()
+}
+
+// ---- the window ------------------------------------------------------------------
+
+/// Runs on the thread that hears the window.
+fn from_window(message: ToTray) {
+    match message {
+        ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
+        ToTray::Change { hashes, change } => {
+            // A clip that is already gone is what a delete wanted, and the list shows the truth next.
+            hashes.into_iter().for_each(|hash| _ = store().change(hash, change));
+            refresh_list();
+        }
+        ToTray::Preview { hash, fit } => _ = PREVIEWS.get().expect("start makes it first").send((hash, fit)),
+        ToTray::OpenSettings => show_settings(),
+        ToTray::OpenSettingsFile => system::open_file(&settings_file()),
+        for_tray => system::pass_on(for_tray),
+    }
+}
+
+/// What system::pass_on() brought to the tray's thread.
+pub fn answer(message: ToTray) {
+    match message {
+        ToTray::Settings(new) => change_settings(new),
+        // The old hotkey has to reach the window too.
+        ToTray::Recording(true) => {
+            RECORDING.store(true, Relaxed);
+            system::record_hotkey();
+        }
+        ToTray::Recording(false) => {
+            RECORDING.store(false, Relaxed);
+            set_hotkey();
+        }
+        ToTray::DeleteFromDisk => delete_from_disk(),
+        _ => unreachable!("from_window does the others itself"),
+    }
+}
+
+/// Makes the message while nobody else can send, so an older one cannot arrive after it. When the
+/// window's process has just ended, the next show() starts another and tells it everything.
+fn tell(picker: &mut Picker, message: fn() -> ToWindow) {
+    picker.send(&message()).ok();
+}
+
+/// A list that cannot be read shows as empty rather than out of date.
+fn list() -> ToWindow {
+    ToWindow::List(store().list().unwrap_or_default())
+}
+
+pub fn refresh_list() {
+    tell(&mut lock(&PICKER), list);
+}
+
+fn panel() -> ToWindow {
+    let settings = settings();
+    let mut paths = lock(&COPIED_FROM).clone();
+    paths.extend(system::open_programs());
+    let mut programs = BTreeMap::<String, Program>::new();
+    for program in paths.iter().map(|path| system::program(path)) {
+        match programs.entry(program.file.to_lowercase()) {
+            // Google Chrome and Helium are both chrome.exe. Ignoring one ignores the other, so the row
+            // names both.
+            Entry::Occupied(mut same) if !same.get().name.split(", ").any(|name| name == program.name) => {
+                same.get_mut().name += &format!(", {}", program.name);
+            }
+            entry => _ = entry.or_insert(program),
+        }
+    }
+    // Last, as their names may be old.
+    for program in &settings.ignored {
+        programs.entry(program.file.to_lowercase()).or_insert(program.clone());
+    }
+    let mut programs: Vec<Program> = programs.into_values().collect();
+    programs.sort_by_key(|program| program.name.to_lowercase());
+    let left_on_disk = if settings.memory_only { files::count_in(&history()) } else { 0 };
+    #[cfg(target_os = "linux")]
+    let hotkey_by_desktop = !system::sets_hotkey();
+    #[cfg(not(target_os = "linux"))]
+    let hotkey_by_desktop = false;
+    ToWindow::Settings(Panel { settings, programs, left_on_disk, hotkey_taken: HOTKEY_TAKEN.load(Relaxed), hotkey_by_desktop })
+}
+
+/// Answers the id of the window's process.
+fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
+    let (process, is_new) = picker.load()?;
+    if is_new {
+        tell(picker, panel);
+        // Also gets the window's memory ready, so the first key press waits no longer than others.
+        tell(picker, list);
+    }
+    Ok(process)
+}
+
+/// Asks for the `spot` while the list is on its way to the window. None when nobody can say where the
+/// user is.
+pub fn show_list(spot: impl FnOnce() -> Option<Spot>) {
+    show(|| Page::List(spot()));
+}
+
+pub fn show_settings() {
+    tell(&mut lock(&PICKER), panel);
+    show(|| Page::Settings);
+}
+
+fn show(page: impl FnOnce() -> Page) {
+    let try_show = || {
+        let mut picker = lock(&PICKER);
+        let process = load_window(&mut picker)?;
+        tell(&mut picker, list);
+        let page = page();
+        system::hand_over_keyboard(process);
+        picker.send(&ToWindow::Show(page))
+    };
+    if let Err(why) = try_show() {
+        alert(&format!("Clept cannot open its window.\n\n{why}"));
+    }
+}
+
+/// The newest wish first, as it is for a row the user is looking at now.
+fn make_previews(asked: Receiver<(u64, (u32, u32))>) {
+    let mut waiting = Vec::new();
+    while let Some((hash, fit)) = waiting.pop().or_else(|| asked.recv().ok()) {
+        let clip = store().read(hash).ok().filter(|clip| clip.kind == Kind::Image);
+        let preview = clip.and_then(|clip| preview::preview(&clip.formats[0].1, fit));
+        lock(&PICKER).send(&ToWindow::Preview { hash, preview }).ok();
+        // An older wish for the same clip was for another size, and would come last and stay.
+        waiting.retain(|&(other, _)| other != hash);
+        waiting.extend(asked.try_iter());
+    }
+}
+
+// ---- settings --------------------------------------------------------------------
+
+fn change_settings(new: Settings) {
+    let old = settings();
+    let moves = new.memory_only != old.memory_only;
+    let store = if moves { open_store(new.memory_only) } else { None };
+    if !moves || store.is_some() {
+        match new.save(&settings_file()) {
+            Ok(()) => {
+                *lock(&SETTINGS) = Some(new);
+                if let Some(store) = store {
+                    *lock(&STORE) = Some(store.into());
+                }
+                set_hotkey();
+            }
+            Err(why) => alert(&format!("Clept could not save its settings.\n\n{why}")),
+        }
+    }
+    // Also when nothing changed, as the window already shows what the user wanted.
+    let mut picker = lock(&PICKER);
+    tell(&mut picker, panel);
+    if moves {
+        tell(&mut picker, list);
+    }
+}
+
+/// On the same thread as change_settings(), so it never meets a history that is in use again.
+fn delete_from_disk() {
+    if settings().memory_only && let Err(why) = files::delete_all_in(&history()) {
+        alert(&format!("Clept could not delete them all.\n\n{why}"));
+    }
+    tell(&mut lock(&PICKER), panel);
+}
+
+/// Only from the tray's thread.
+pub fn set_hotkey() {
+    HOTKEY_TAKEN.store(!system::take_hotkey(settings().hotkey), Relaxed);
+}
+
+/// True when the settings wait for a new hotkey, and they have been told about this press of the old one.
+/// On macOS the window hears it itself, once nobody has the hotkey.
+#[cfg(not(target_os = "macos"))]
+pub fn records_hotkey() -> bool {
+    let recording = RECORDING.load(Relaxed);
+    if recording {
+        tell(&mut lock(&PICKER), || ToWindow::WinV);
+    }
+    recording
+}
+
+pub fn clear() {
+    if ask("Delete everything in the history except pinned items?") && let Err(why) = store().clear() {
+        alert(&format!("Clept could not delete the history.\n\n{why:?}"));
+    }
+}
+
+// ---- the clipboard's thread --------------------------------------------------------
+
+/// The clips the user picked, in order.
+pub struct Picked {
+    hashes: Vec<u64>,
+    /// Without HTML and RTF.
+    plain: bool,
+}
+
+/// Whether the user wants to keep what these programs copied. More than one when it is not sure which of
+/// them it was.
+pub fn wants_from(programs: impl IntoIterator<Item = PathBuf>) -> bool {
+    let settings = settings();
+    let programs: Vec<PathBuf> = programs.into_iter().collect();
+    if settings.ignore_programs && programs.iter().any(|program| settings.chose(&system::file_name(program))) {
+        return false;
+    }
+    lock(&COPIED_FROM).extend(programs);
+    true
+}
+
+pub fn save(clip: &Clip) {
+    thread_local! {
+        static FAILED: Cell<bool> = const { Cell::new(false) };
+    }
+    if clip.formats.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > ITEM_MAX {
+        return;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    let result = store().save(clip, now, settings().limits());
+    // A full disk would fail every copy, and one message about it is enough.
+    if FAILED.replace(result.is_err()) {
+        return;
+    }
+    if let Err(why) = result {
+        alert(&format!("Clept could not save what you copied.\n\n{why:?}"));
+    }
+}
+
+/// Puts clips on the clipboard, pastes them, and moves them to the top of the history. When it cannot
+/// paste, the first stays on the clipboard for the user to paste.
+pub fn restore(
+    Picked { hashes, plain }: Picked, put: impl Fn(&Clip, bool) -> Result<(), &'static str>, paste: impl Fn(&Clip) -> bool,
+) {
+    let clips = match hashes.iter().map(|&hash| store().read(hash)).collect() {
+        Ok(clips) => Clip::joined(clips),
+        Err(why) => return alert(&format!("Clept could not read this item.\n\n{why:?}")),
+    };
+    for (at, clip) in clips.iter().enumerate() {
+        if at > 0 {
+            std::thread::sleep(BETWEEN);
+        }
+        if let Err(why) = put(clip, plain) {
+            return alert(why);
+        }
+        if !settings().paste || !paste(clip) {
+            break;
+        }
+    }
+    // Read again, as these are the clips before they were joined. The user has theirs by now.
+    hashes.iter().filter_map(|&hash| store().read(hash).ok()).for_each(|clip| save(&clip));
+}
+
+/// Whether it became true in time.
+pub fn within(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    loop {
+        if ready() {
+            return true;
+        }
+        if start.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

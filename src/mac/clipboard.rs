@@ -1,0 +1,258 @@
+//! The clipboard's thread: saves what other programs copy, puts picked clips back and pastes them.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use clept::palette::{Answer, Request, ask as ask_palette};
+use clept::store::{Clip, Kind};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2_app_kit::{NSPasteboard, NSWorkspace};
+use objc2_core_graphics::*;
+use objc2_foundation::{NSURL, ns_string};
+
+use super::formats::{is_private, read, types, write};
+use super::hotkey::PASTE_KEY;
+use super::{CAME_FROM, WINDOW, from_main, front, identifier, is_open, on_main, palette, path_of, question};
+use crate::tray::{PAUSED, Picked, SKIP_NEXT, refresh_list, restore, save, settings, wants_from, within};
+
+/// macOS tells nobody about a copy. It only counts them, so this thread compares the number this often.
+const EVERY: Duration = Duration::from_millis(250);
+/// How long after a copy it is read. Programs empty the pasteboard first and then put one type after the
+/// other on it, and some are marked as private last.
+const SETTLE: Duration = Duration::from_millis(30);
+/// While the program still writes. Over half a second in all.
+const RETRIES: u32 = 20;
+/// How long the list may take to be gone.
+const FRONT: Duration = Duration::from_millis(500);
+/// How long the user may hold on to Return and the keys pressed with it.
+const RELEASE: Duration = Duration::from_secs(1);
+/// From when the list is gone until the program has the keyboard again.
+const KEYBOARD: Duration = Duration::from_millis(30);
+/// For a program to take a text from the input method.
+const INSERT: Duration = Duration::from_secs(1);
+
+enum Wish {
+    PutBack(Picked),
+    Look,
+}
+
+static WISHES: OnceLock<Sender<Wish>> = OnceLock::new();
+
+/// The program in front and the one before it. A copy is noticed up to EVERY later, and by then the user
+/// may have gone to another program.
+static IN_FRONT: Mutex<InFront> = Mutex::new(InFront { now: None, before: None });
+
+struct InFront {
+    now: Option<PathBuf>,
+    /// And until when.
+    before: Option<(PathBuf, Instant)>,
+}
+
+/// Asks this thread to put clips on the clipboard, one after the other, and to paste them.
+pub fn put_back(picked: Picked) {
+    wish(Wish::PutBack(picked));
+}
+
+/// Asks it to look for a new copy now, and to send that to the list.
+pub fn look() {
+    wish(Wish::Look);
+}
+
+fn wish(wish: Wish) {
+    if let Some(wishes) = WISHES.get() {
+        wishes.send(wish).ok();
+    }
+}
+
+/// The main thread hears when another program comes to the front.
+pub fn front_changed() {
+    let mut in_front = IN_FRONT.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = front().and_then(|program| path_of(&program));
+    in_front.before = std::mem::replace(&mut in_front.now, now).map(|before| (before, Instant::now()));
+}
+
+pub fn run() {
+    let (wish, wishes) = channel();
+    WISHES.get_or_init(|| wish);
+    let pasteboard = NSPasteboard::generalPasteboard();
+    // What was there before Clept is not new.
+    let seen = Cell::new(pasteboard.changeCount());
+    let clipboard = Clipboard { pasteboard, seen };
+    loop {
+        let wish = wishes.recv_timeout(EVERY);
+        // AppKit leaves objects behind that only this throws away.
+        autoreleasepool(|_| {
+            let found = clipboard.look();
+            match wish {
+                Ok(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
+                Ok(Wish::Look) if found => refresh_list(),
+                _ => {}
+            }
+        });
+    }
+}
+
+struct Clipboard {
+    pasteboard: Retained<NSPasteboard>,
+    /// How many changes macOS had counted at the last look.
+    seen: Cell<isize>,
+}
+
+impl Clipboard {
+    /// Saves a copy that is new. Answers whether there was one.
+    fn look(&self) -> bool {
+        if self.pasteboard.changeCount() == self.seen.get() {
+            return false;
+        }
+        // Now, as the user may go to another program while this one still writes.
+        let sources = self.sources();
+        let mut tries = RETRIES;
+        let clip = loop {
+            std::thread::sleep(SETTLE);
+            self.seen.set(self.pasteboard.changeCount());
+            if PAUSED.load(Relaxed) {
+                return false;
+            }
+            let read_now = self.read();
+            // Something else came while this one was read, or it is still empty.
+            let whole = self.pasteboard.changeCount() == self.seen.get() && read_now.is_ok();
+            tries -= 1;
+            if whole || tries == 0 {
+                break read_now.ok().flatten();
+            }
+        };
+        if !wants_from(sources) || SKIP_NEXT.swap(false, Relaxed) {
+            return false;
+        }
+        clip.as_ref().map(save);
+        clip.is_some()
+    }
+
+    /// None when there is nothing to keep. An error when there is nothing at all yet.
+    fn read(&self) -> Result<Option<Clip>, ()> {
+        let skips = settings().skip_private;
+        let before = types(&self.pasteboard);
+        if before.is_empty() {
+            return Err(());
+        }
+        if skips && is_private(&before) {
+            return Ok(None);
+        }
+        let clip = read(&self.pasteboard);
+        // The mark can come after the text, without another count.
+        Ok(clip.filter(|_| !(skips && is_private(&types(&self.pasteboard)))))
+    }
+
+    /// The program that made the last copy, when it said so. If not, the one in front, and also the one
+    /// before when that was only just now.
+    fn sources(&self) -> Vec<PathBuf> {
+        if let Some(name) = self.pasteboard.stringForType(ns_string!("org.nspasteboard.source"))
+            && let Some(bundle) = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&name)
+        {
+            return bundle.path().map(|path| path.to_string().into()).into_iter().collect();
+        }
+        let in_front = IN_FRONT.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = in_front.before.iter().filter(|(_, until)| until.elapsed() < EVERY * 2).map(|(path, _)| path);
+        in_front.now.iter().chain(before).cloned().collect()
+    }
+
+    fn put(&self, clip: &Clip, plain: bool) -> Result<(), &'static str> {
+        let written = write(&self.pasteboard, clip, plain);
+        // It is already in the history.
+        self.seen.set(self.pasteboard.changeCount());
+        if written { Ok(()) } else { Err("Clept could not put this item on the clipboard.") }
+    }
+}
+
+/// Pastes into the program the user came from. Not when another one is in front, which would get the item
+/// instead, and not while a key is held that would make it another key press.
+fn paste(clip: &Clip) -> bool {
+    let came_from = CAME_FROM.load(Relaxed);
+    let in_front = || {
+        // The settings are an ordinary window, and only the list lies over all others.
+        let list_open = || is_open(|process, layer, _| layer != 0 && process as u32 == WINDOW.load(Relaxed));
+        front().is_some_and(|front| front.processIdentifier() == came_from) && !list_open()
+    };
+    if came_from == 0 || !(within(FRONT, in_front) && within(RELEASE, released) && in_front()) {
+        return false;
+    }
+    std::thread::sleep(KEYBOARD);
+    if unsafe { AXIsProcessTrusted() } != 0 {
+        return press_paste();
+    }
+    if insert(clip, came_from) {
+        return true;
+    }
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    // Once is enough, as the item is on the clipboard.
+    if !ASKED.swap(true, Relaxed) {
+        // This thread goes on, or it would miss what the user copies meanwhile.
+        on_main(|_| {
+            let page = ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+            if question(PERMISSION, &["Open System Settings", "Not Now"]) {
+                NSURL::URLWithString(page).map(|page| NSWorkspace::sharedWorkspace().openURL(&page));
+            }
+        });
+    }
+    false
+}
+
+/// macOS has a question of its own, but it does not say what the permission is for. No name for the list, as
+/// macOS 27 has renamed it.
+const PERMISSION: &str = "Press ⌘V to paste this\n\n\
+    macOS lets Clept paste only a single line of text by itself. To have it paste everything, turn on Clept in the \
+    list in System Settings.";
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    /// Whether the user lets Clept press keys in other programs, which macOS calls Accessibility. The first
+    /// call also puts Clept in the list in System Settings.
+    fn AXIsProcessTrusted() -> u8;
+}
+
+fn released() -> bool {
+    /// Return, and Enter on the number pad.
+    const RETURN: [u16; 2] = [36, 76];
+    let state = CGEventSourceStateID::CombinedSessionState;
+    let held = CGEventFlags::MaskCommand | CGEventFlags::MaskShift | CGEventFlags::MaskAlternate | CGEventFlags::MaskControl;
+    !CGEventSource::flags_state(state).intersects(held) && !RETURN.iter().any(|&key| CGEventSource::key_state(state, key))
+}
+
+/// Cmd+V.
+fn press_paste() -> bool {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
+    [true, false].into_iter().all(|down| {
+        let press = CGEvent::new_keyboard_event(source.as_deref(), PASTE_KEY.load(Relaxed), down);
+        CGEvent::set_flags(press.as_deref(), CGEventFlags::MaskCommand);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, press.as_deref());
+        press.is_some()
+    })
+}
+
+/// Has the input method type the text, for which it needs no permission. Only a single line: a terminal
+/// would run each one, and code editors would change how they are indented.
+fn insert(clip: &Clip, into: i32) -> bool {
+    let Some(program) = identifier(into).filter(|_| clip.kind == Kind::Text) else { return false };
+    let text = String::from_utf8_lossy(&clip.formats[0].1);
+    // In the middle of a Japanese or Chinese word it would take the place of that word, and nobody can say
+    // whether there is one.
+    if text.contains(char::is_control) || !from_main(|_| palette::keys_type_at_once()) {
+        return false;
+    }
+    let request = Request::Insert { program, text: text.into_owned() };
+    // It refuses while macOS still has it at work for the list. After an error the text may be there, so only
+    // a refusal is a reason to ask again.
+    let mut inserted = false;
+    within(FRONT, || match ask_palette(&request, INSERT) {
+        Ok(Answer::No) => false,
+        answer => {
+            inserted = answer.is_ok();
+            true
+        }
+    });
+    inserted
+}

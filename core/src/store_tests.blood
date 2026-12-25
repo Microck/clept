@@ -1,0 +1,179 @@
+namespace clept
+
+const ROOMY: Limits = Limits { items: 100, bytes: 1_000_000, age_ms: 1_000_000 }
+
+/// A text clip with the given formats besides the text itself.
+priv fn text_clip(text: str, extra: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"CLP1")
+    out.push_byte(1)
+    out.push_byte(0)
+    out.push_u16_le(if extra.is_empty() { 1 } else { 2 })
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+    push_format(mut out, "text", text)
+    if !extra.is_empty() { push_format(mut out, "html", extra) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_format(mut out: std.bytes.Bytes, name: str, data: str) {
+    out.push_u16_le(name.len().to_u16())
+    out.push_u64_le(data.len())
+    out.push_str(name)
+    out.push_str(data)
+}
+
+/// "newest|next|.." with a star on the pinned ones.
+priv fn shown(index: [u8]) -> str {
+    let out: str = ""
+    for at in search(index, "") {
+        let row = row_at(index, at.to_u64())
+        if !out.is_empty() { out.push("|") }
+        if row.pinned { out.push("*") }
+        let from = at.to_u64() + 44
+        out.push(std.text.from_utf8_lossy(index[from..row.search_at]))
+    }
+    out
+}
+
+/// Files in a MemFs, which starts empty in every test.
+layer Files.InMemFs: Files needs { std.sys.Fs } {
+    fn read(name: str) -> std.bytes.Bytes fails { Failed } {
+        std.bytes.Bytes.from_vec(std.sys.Fs.read("/h/$name") ?? fail Failed {})
+    }
+    fn write(name: str, bytes: [u8]) fails { Failed } {
+        std.sys.Fs.make_dir_all("/h/clips") ?? fail Failed {}
+        std.sys.Fs.make_dir_all("/h/pins") ?? fail Failed {}
+        std.sys.Fs.write_atomic("/h/$name", bytes) ?? fail Failed {}
+    }
+    fn list(folder: str) -> Vec<str> fails { Failed } {
+        [entry.name.clone() for entry in std.sys.Fs.list("/h/$folder") ?? []]
+    }
+    fn remove(name: str) fails { Failed } { std.sys.Fs.remove("/h/$name") ?? fail Failed {} }
+    fn rename(from: str, to: str) fails { Failed } { std.sys.Fs.rename("/h/$from", "/h/$to") ?? fail Failed {} }
+}
+
+priv fn hash_of(text: str) -> u64 { std.hash.xxh64(text, 1) }
+
+test "newest first, and the same text only once" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("one", ""), 1000, ROOMY)?
+        save(text_clip("two", ""), 2000, ROOMY)?
+        assert shown(list()?) == "two|one"
+        save(text_clip("one", "<b>one</b>"), 3000, ROOMY)?
+        assert shown(list()?) == "one|two"
+        assert Files.list("clips")?.len() == 2
+        assert read_clip(hash_of("one"))? == text_clip("one", "<b>one</b>")
+    }
+}
+
+test "limits remove the oldest clips and their files" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        let three = Limits { items: 3, ..ROOMY }
+        for i in 1..=5 { save(text_clip("clip $i", ""), i * 1000, three)? }
+        assert shown(list()?) == "clip 5|clip 4|clip 3"
+        assert Files.list("clips")?.len() == 3
+
+        let size = text_clip("clip 5", "").len()
+        save(text_clip("clip 6", ""), 6000, Limits { bytes: size * 2, ..ROOMY })?
+        assert shown(list()?) == "clip 6|clip 5"
+
+        save(text_clip("clip 7", ""), 6500, Limits { age_ms: 600, ..ROOMY })?
+        assert shown(list()?) == "clip 7|clip 6"
+    }
+}
+
+test "pins survive limits, clearing and being copied again" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("keep", ""), 1000, ROOMY)?
+        change(hash_of("keep"), .Pin)?
+        let one = Limits { items: 1, ..ROOMY }
+        save(text_clip("a", ""), 2000, one)?
+        save(text_clip("b", ""), 3000, one)?
+        assert shown(list()?) == "b|*keep"
+        save(text_clip("keep", ""), 4000, one)?
+        assert shown(list()?) == "*keep|b"
+        clear()?
+        assert shown(list()?) == "*keep"
+        change(hash_of("keep"), .Unpin)?
+        clear()?
+        assert shown(list()?) == ""
+    }
+}
+
+test "a damaged or missing index comes back from the files, pins and all" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("one", ""), 1000, ROOMY)?
+        save(text_clip("two", ""), 2000, ROOMY)?
+        change(hash_of("one"), .Pin)?
+        let index = Files.read("index")?
+        index.set(40, index.view_of()[40] ^ 255)
+        Files.write("index", index)?
+        assert shown(list()?) == "two|*one"
+        Files.remove("index")?
+        assert shown(list()?) == "two|*one"
+    }
+}
+
+test "opening notices files the index does not know, and rows without files" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("one", ""), 1000, ROOMY)?
+        let before = Files.read("index")?
+        save(text_clip("two", ""), 2000, ROOMY)?
+        // As if a crash came between writing the clip and writing the index.
+        Files.write("index", before)?
+        open()?
+        assert shown(list()?) == "two|one"
+        for name in Files.list("clips")? { Files.remove("clips/$name")? }
+        open()?
+        assert shown(list()?) == ""
+    }
+}
+
+test "a clock that goes back does not bury the new clip" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("old", ""), 9000, ROOMY)?
+        save(text_clip("new", ""), 5000, ROOMY)?
+        assert shown(list()?) == "new|old"
+    }
+}
+
+test "search wants every word, in any case and order" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("Reunión en CÁDIZ mañana", ""), 1000, ROOMY)?
+        save(text_clip("git push origin main", ""), 2000, ROOMY)?
+        let index = list()?
+        assert search(index, "cádiz REUNIÓN").len() == 1
+        assert search(index, "main git").len() == 1
+        assert search(index, "git cádiz").len() == 0
+        assert search(index, "  ").len() == 2
+    }
+}
+
+test "bytes that lie about their lengths are refused" {
+    let good = text_clip("hello", "")
+    assert parse_clip(good)?.text == "hello"
+    for cut in 0..good.len() {
+        assert (try parse_clip(good.view_of()[0..cut])).is_err()
+    }
+    for i in 0..good.len() {
+        let bad = good.clone()
+        bad[i] = 255
+        // Either refused or read, but never a trap.
+        let _ = try parse_clip(bad)
+    }
+}
+
+test "the preview is one line without control characters" {
+    assert preview_of("  a\n\n\tb  c \n") == "a b c"
+    assert preview_of("").is_empty()
+}

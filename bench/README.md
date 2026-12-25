@@ -1,0 +1,95 @@
+# The benchmark
+
+This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips. So far there is only a Windows part, as only the Windows version of Clept works.
+
+No run has happened yet, so there is no baseline and there are no results.
+
+## What these numbers do not say
+
+The machines of GitHub have no graphics card, so Windows draws in software there. A tool that draws with a graphics card may look slower there than on a normal PC. Ropy and ClipboardX are such tools. **No claim that Clept is faster than one of them may rest on these times.** For that there is a second place, a laptop with a graphics card, which is only used by hand: [windows/laptop.md](windows/laptop.md).
+
+## What is measured
+
+| Metric | How |
+|---|---|
+| First press, ms | The tool was idle for 180 seconds. From pressing its shortcut until its list is drawn. |
+| Later presses, ms | The same, the median of 20 more presses. |
+| Search, ms | From the last key of a search until its result is drawn, the median of 11 searches. |
+| Memory when idle, MiB | The private working set over all processes of the tool, the median of 12 samples. |
+| Memory after use, MiB | The same 20 seconds after the searches, 6 samples. |
+| Download, bytes | The file that a user downloads. |
+| Installed, bytes | Every file in the program's folder after the installation, before the first start. |
+
+**Drawn** means that a person can read it. The timer reads the frames that Windows shows. It takes the first frame that already has 90% of the finished picture and 90% of its detail, such as the edges of letters, and that keeps both. A window that exists, an empty panel or half a fade does not count. `timer/src/judge.rs` has the rule and its tests.
+
+## How a run goes
+
+One run is one tool with one number of clips. `windows/measure.ps1` does it:
+
+1. The timer tests itself three times. It must see a list of its own at once, must not count a panel before its text, which comes 200 ms late on purpose, and must see nothing on a screen that stands still.
+2. It measures the floor: a window that is ready and only has to be shown. No tool can be faster than this.
+3. It installs the tool from its pinned file, writes the settings in `windows/tools.json` and starts it.
+4. It copies the clips, one every 300 ms, through the real clipboard. Every tenth is a picture, the others are texts.
+5. It restarts the tool and leaves it alone for 180 seconds. Then come the memory samples, the presses, the searches and the memory again.
+6. It searches for ten clips from the oldest to the newest, picks each one and reads the clipboard. All ten have to come back, or the run does not count.
+7. It stops the tool and checks that it is gone.
+
+There are two lengths of history. 500 clips take 2.5 minutes to copy and are what every push measures. 9,000 take 45 minutes, so they are for a start by hand: `[500, 9000]` as `counts` of the `bench` workflow. A run without a length that the rivals have says so. Nothing is ever put into the history of a tool from a file.
+
+## The tools
+
+`windows/tools.json` pins the version, the official download and its SHA-256, and lists every setting that differs from the default and why. Each tool opens with its own default shortcut. Two rules apply to all:
+
+- The limit of a history is only ever raised, and only as far as the clips need.
+- The download is the project's main one for Windows: the installer where there is one.
+
+CopyQ needs two changes that the others do not. It has no shortcut until its user picks one, and it hides its window from every screen recorder. Its times are therefore the times of a CopyQ that is set up for this.
+
+Win+V of Windows is left out. It keeps 25 clips, so it cannot hold either history. [Microsoft does not offer it on Windows Server](https://learn.microsoft.com/en-us/answers/questions/2188580/the-windows-key-v-functionality-to-show-clipboard) either, which is what the machines of GitHub run.
+
+## The gate
+
+`gate.py` works out every number from the stored trials and compares Clept with the best rival for each metric. A tie is not a win. When a trial is missing or the evidence is broken, the check fails.
+
+GitHub has machines with different processors, and nobody can choose one. So the baseline holds the rivals once for each kind of machine, and the gate only compares runs from the same processor, memory, graphics, Windows, display and timer. GitHub updates its Windows every few weeks. The version has to be the same, such as 10.0.26100, while another revision is only named in the report.
+
+If the baseline does not know the machine, the report starts with NOT COMPARED and says why. That never counts as a pass. There are two ways out:
+
+- Run the job again (Re-run failed jobs, or the arrow next to the job). It gets another machine, often with another processor.
+- Measure the rivals on more machines, as below.
+
+`BLOCKING = False` at the top of `gate.py` is the one switch. While it is off, the check only reports, and names every metric that would have made it fail. When it is on, a metric that Clept loses fails the check, and so does a run that could not be compared. No metric gets a switch of its own.
+
+```bash
+python3 -m unittest discover -s bench                  # the tests of the gate
+cargo test --manifest-path bench/timer/Cargo.toml      # the tests of the judgement, on any system
+python3 bench/gate.py show <folder of a run>
+```
+
+## Where it runs
+
+On `windows-2025`, the standard Windows machine of GitHub with [4 processors and 16 GB of memory](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). It is free for a public repository, and each one is thrown away after its job. GitHub does not say which processor it has.
+
+| Start of `bench` | Measures | Expected time, besides building Clept |
+|---|---|---|
+| A push or a pull request | Clept with 500 clips | 15 minutes |
+| By hand, `counts` `[500, 9000]` | Clept with both lengths | 60 minutes, on two machines at once |
+| By hand, `rivals` | The five rivals with 500 clips on each of four machines | 70 minutes, all at once |
+| By hand, `rivals` and `counts` `[9000]` | The five rivals with 9,000 clips on each of four machines | 5 hours, all at once. GitHub stops a job after 6 |
+
+The tools record everything that is copied, and the driver replaces their settings. So the driver and the timer refuse to run anywhere else, with the one exception of `laptop.md`. Its numbers are in a file of their own, `windows/laptop.json.gz`, and are never mixed with these.
+
+## Making the baseline
+
+1. Start the `bench` workflow on main with `rivals`. Each machine measures all five, one after another, so that a set always comes from one processor.
+2. Download the runs: `gh run download <run> -p 'rivals-*' -D runs`.
+3. Look at `open.bmp` and `search.bmp` of each. They show what the timer saw.
+4. Run `python3 bench/gate.py baseline runs/*/*`. If a tool failed on one machine, leave out that machine's folder.
+5. Compare the tables that it prints. Two machines with the same processor should be close to each other. If they are not, the numbers are not steady enough for a gate.
+6. Commit `windows/baseline.json.gz`.
+
+New sets join the ones that are there. They replace an older set from the same kind of machine. Two machines of one kind in the same round both stay, and the gate takes the median of them. A set of an older timer, or with an older version of a rival, is removed.
+
+## Other systems
+
+The clips, the judgement and the gate do not know Windows. Another system needs its own half of the timer next to `timer/src/windows_timer.rs`, and its own folder next to `windows/` with a driver that writes the same files.

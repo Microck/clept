@@ -1,0 +1,2 @@
+# Git for Windows would turn the line ends into CRLF, and Git Bash cannot run scripts/build-core.sh then.
+* text=auto eol=lf

@@ -1,0 +1,38 @@
+---
+title: Keys and tray menu
+description: Every keyboard shortcut in the Clept list and every action in the tray or menu bar menu.
+---
+
+## Keyboard shortcuts
+
+| Windows and Linux | macOS | Action |
+| --- | --- | --- |
+| `Win+V` / `Super+V` | `Ctrl+Option+V` (`⌃⌥V`) | Open the list (configurable in [Settings](./settings.mdx)) |
+| `Up` or `Down` arrow | `Up` or `Down` arrow | Move the highlight one row |
+| `Page Up` or `Page Down` | `Page Up` or `Page Down` | Move the highlight one page (`Home` and `End` do not move the highlight) |
+| Any letter or digit | Any letter or digit | Filter the list at once |
+| `Enter` | `Return` (`↩`) | Paste the highlighted row or all marked rows, or copy only when paste-on-enter is off |
+| `Shift+Enter` | `Shift+Return` (`⇧↩`) | Paste plain text without HTML or RTF formatting |
+| `Tab` | `Tab` (`⇥`) | Mark and number the highlighted row and move to the next row, or unmark a marked row |
+| `Ctrl`+click | `Cmd`+click | Mark or unmark a row with the mouse |
+| `Ctrl+P` | `Cmd+P` (`⌘P`) | Pin or unpin the highlighted row |
+| `Del` or `Shift+Backspace` | `Shift+⌫` or forward `Del` | Delete the highlighted row, or delete all marked rows |
+| `Ctrl+,` | `Cmd+,` (`⌘,`) | Open **Settings...** |
+| `Esc` | `Esc` (`Cmd+W` in Settings) | Close the list or settings window (clicking outside the list also closes it) |
+
+The keyboard icon beside the search field shows the main keys. Moving the pointer over a row shows three icon buttons: paste without formatting, pin, and delete.
+
+## Tray and menu bar icon
+
+- **Windows and Linux:** Left-click the tray icon to open the list in copy-only mode; right-click to open the menu. On Linux desktops without a tray host, `clept settings` and `clept quit` (also exposed as desktop entry actions) control the running instance.
+- **macOS:** Click the menu bar icon to open the menu.
+
+| Menu item | Action |
+| --- | --- |
+| **Open** (`Open Clept` on macOS) | Open the list |
+| **Pause** | Stop keeping copies until you switch **Pause** off or restart Clept |
+| **Ignore next copy** | Leave out the next copy only |
+| **Clear history...** | Ask for confirmation, then delete all unpinned items while keeping pinned items |
+| **Start with Windows** / **Open at Login** / **Start at sign-in** | Start Clept when you sign in (off by default) |
+| **Settings...** | Open the settings window |
+| **Quit** (`Quit Clept` on macOS) | Exit Clept and release its shortcut |

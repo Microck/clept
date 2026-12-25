@@ -1,0 +1,7 @@
+{
+  "uuid": "clept@microck.github.io",
+  "name": "Clept",
+  "description": "Gives the Clept clipboard history its hotkey on GNOME, opens its list where you type, and pastes what you pick. It does nothing while Clept is not running.",
+  "shell-version": ["48", "49", "50", "51"],
+  "url": "https://github.com/Microck/clept"
+}

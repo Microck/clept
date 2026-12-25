@@ -1,0 +1,126 @@
+/// What Rust calls, and what the core asks of Rust. Names and queries are UTF-8.
+///
+/// Every call answers a negative number when it fails. Those that fill a buffer answer how
+/// many bytes (or rows, for the search) there are, and write nothing if the buffer is too
+/// small, so the caller can ask again with a bigger one.
+///
+/// `files` is Rust's own pointer to the history's files (src/files.rs). The core only hands it back.
+namespace clept
+
+const FAILED_IO: i64 = -1
+const FAILED_CLIP: i64 = -2
+const FAILED_MISSING: i64 = -3
+
+fn hand_over(bytes: [u8], mut out: [u8]) -> i64 {
+    if bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, bytes) }
+    bytes.len().to_i64()
+}
+
+extern service Host {
+    fn size(files: u64, name: [u8]) -> i64 = "clept_files_size"
+    fn read(files: u64, name: [u8], mut out: [u8]) -> i64 = "clept_files_read"
+    fn write(files: u64, name: [u8], bytes: [u8]) -> i64 = "clept_files_write"
+    /// The names, a line each.
+    fn list(files: u64, folder: [u8], mut out: [u8]) -> i64 = "clept_files_list"
+    fn remove(files: u64, name: [u8]) -> i64 = "clept_files_remove"
+    fn rename(files: u64, from: [u8], to: [u8]) -> i64 = "clept_files_rename"
+}
+
+fn done(answer: i64) fails { Failed } {
+    if answer < 0 { fail Failed {} }
+}
+
+fn room_for(size: i64) -> Vec<u8> fails { Failed } {
+    done(size)?
+    Vec.filled(size.to_u64(), 0u8)
+}
+
+layer Files.Rust(files: u64): Files needs { Host } {
+    fn read(name: str) -> std.bytes.Bytes fails { Failed } {
+        let out = room_for(Host.size(files, std.bytes.of_str(name)))?
+        done(Host.read(files, std.bytes.of_str(name), mut out))?
+        std.bytes.Bytes.from_vec(move out)
+    }
+    fn write(name: str, bytes: [u8]) fails { Failed } { done(Host.write(files, std.bytes.of_str(name), bytes))? }
+    fn list(folder: str) -> Vec<str> fails { Failed } {
+        let none: [u8; 0] = []
+        let out = room_for(Host.list(files, std.bytes.of_str(folder), mut none))?
+        done(Host.list(files, std.bytes.of_str(folder), mut out))?
+        [line.clone() for line in std.text.from_utf8_lossy(out).split("\n") if !line.is_empty()]
+    }
+    fn remove(name: str) fails { Failed } { done(Host.remove(files, std.bytes.of_str(name)))? }
+    fn rename(from: str, to: str) fails { Failed } {
+        done(Host.rename(files, std.bytes.of_str(from), std.bytes.of_str(to)))?
+    }
+}
+
+@export("clept_open")
+pub fn c_open(files: u64) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try {
+            open()?
+            0
+        } catch { Failed { .. } => FAILED_IO }
+    }
+}
+
+@export("clept_save")
+pub fn c_save(files: u64, clip: [u8], time: u64, items: u64, bytes: u64, age_ms: u64) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try {
+            save(clip, time, Limits { items, bytes, age_ms })?
+            0
+        } catch { Failed { .. } => FAILED_IO, BadClip { .. } => FAILED_CLIP }
+    }
+}
+
+/// Fills `out` with the index.
+@export("clept_list")
+pub fn c_list(files: u64, mut out: [u8]) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try { hand_over(list()?, mut out) } catch { Failed { .. } => FAILED_IO }
+    }
+}
+
+/// Fills `out` with the clip's bytes.
+@export("clept_read")
+pub fn c_read(files: u64, hash: u64, mut out: [u8]) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try { hand_over(read_clip(hash)?, mut out) } catch {
+            Failed { .. } => FAILED_IO,
+            Missing { .. } => FAILED_MISSING,
+        }
+    }
+}
+
+/// `code` is 0 to remove, 1 to pin and 2 to unpin.
+@export("clept_change")
+pub fn c_change(files: u64, hash: u64, code: u32) -> i64 {
+    let what: Change = if code == 0 { .Remove } else if code == 1 { .Pin } else { .Unpin }
+    provide { Host, Files.Rust(files) } {
+        try {
+            change(hash, what)?
+            0
+        } catch { Failed { .. } => FAILED_IO, Missing { .. } => FAILED_MISSING }
+    }
+}
+
+@export("clept_clear")
+pub fn c_clear(files: u64) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try {
+            clear()?
+            0
+        } catch { Failed { .. } => FAILED_IO }
+    }
+}
+
+/// Fills `out` with where the matching rows start in `index`, which came from clept_list().
+@export("clept_search")
+pub fn c_search(index: [u8], query: [u8], mut out: [u32]) -> i64 {
+    let found = search(index, std.text.from_utf8_lossy(query))
+    if found.len() <= out.len() {
+        for i in 0..found.len() { out[i] = found[i] }
+    }
+    found.len().to_i64()
+}

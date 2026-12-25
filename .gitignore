@@ -1,0 +1,6 @@
+/target
+/core/.blood
+/core/out
+# Left by the website's build, which starts at the root of the repository.
+/.next
+__pycache__

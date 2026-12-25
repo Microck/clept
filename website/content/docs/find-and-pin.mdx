@@ -1,0 +1,45 @@
+---
+title: Find and pin
+description: Search saved clipboard items, pin rows so they never expire, delete items, and clear your history.
+---
+
+## Search your history
+
+1. Open the list (`Win+V`, `Ctrl+Option+V`, or `Super+V`).
+2. Type the words you want to find.
+
+Clept filters the list at once. It matches rows that contain every typed word, in any order, anywhere in the text, including inside words.
+
+Upper and lower case do not matter. Accents do: `cafe` does not find `café`.
+
+Search limits:
+
+- For long text, Clept searches the first 2,048 bytes (about 2,000 letters in English).
+- Clept finds files by file name and by folder path (normalized on macOS so accented filenames match typed accents).
+- Pictures have no text, so they appear only when the search field is empty.
+
+## Pin an item
+
+To pin or unpin a row, highlight it and press `Ctrl+P` (`Cmd+P` on macOS). You can also move the pointer over a row and click the pin icon button.
+
+Pinning works on the highlighted row only, even when other rows are marked.
+
+Pinned items never expire, count against no [history limit](./settings.mdx), and stay when you run **Clear history...**. They stay at their original place in time and do not move to the top.
+
+## Delete items
+
+To delete a row, highlight it and press `Del` or `Shift+Backspace` (`Shift+⌫` on macOS). You can also move the pointer over a row and click the delete icon button. If text is selected inside the search field, `Del` and `Shift+Backspace` delete that text first.
+
+To delete several rows at once, mark them with `Tab` or `Ctrl`+click (`Cmd`+click on macOS) and delete them together.
+
+By default, Clept asks before deleting. Check **Don't ask again for 10 minutes** in that prompt to pause the question temporarily, or turn off **Ask before deleting** in [Settings](./settings.mdx) to disable it permanently.
+
+## Clear history
+
+<Callout type="warn">
+  Clearing history deletes every unpinned item permanently. Pinned items stay.
+</Callout>
+
+1. Open the tray or menu bar menu.
+2. Choose **Clear history...**.
+3. Confirm the prompt to delete all unpinned items.

@@ -1,0 +1,298 @@
+//! The history, kept by the Blood core in core/. core/src/store.blood describes the files and
+//! core/src/clip.blood the bytes of a clip.
+
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use crate::files::{Files, Secret};
+
+unsafe extern "C" {
+    // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
+    fn clept_open(files: u64) -> i64;
+    fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
+    fn clept_list(files: u64, out: *mut u8, out_len: usize) -> i64;
+    fn clept_read(files: u64, hash: u64, out: *mut u8, out_len: usize) -> i64;
+    fn clept_change(files: u64, hash: u64, what: u32) -> i64;
+    fn clept_clear(files: u64) -> i64;
+    fn clept_search(
+        index: *const u8, index_len: usize, query: *const u8, query_len: usize,
+        out: *mut u32, out_len: usize,
+    ) -> i64;
+    /// Why the last call on this thread stopped, or 0. A stopped call answers 0 too.
+    fn blood_last_trap_code() -> i32;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// A file could not be read or written.
+    Io,
+    /// The clip's bytes do not add up.
+    BadClip,
+    /// The clip is no longer there.
+    Missing,
+    /// A bug in the core stopped the call.
+    Trap(i32),
+}
+
+fn check(answer: i64) -> Result<usize, Error> {
+    match answer {
+        0 => match unsafe { blood_last_trap_code() } {
+            0 => Ok(0),
+            code => Err(Error::Trap(code)),
+        },
+        -2 => Err(Error::BadClip),
+        -3 => Err(Error::Missing),
+        n if n > 0 => Ok(n as usize),
+        _ => Err(Error::Io),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text = 1,
+    Image = 2,
+    Files = 3,
+}
+
+// How formats are named in a clip. The first three say what it is and come first.
+pub const TEXT: &str = "text";
+pub const PNG: &str = "png";
+/// One full path per line.
+pub const FILES: &str = "files";
+
+const NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
+/// A copy as it came from the clipboard. The first format says which clip it is: copying the
+/// same first format again moves the clip to the top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clip {
+    pub kind: Kind,
+    /// Pixels, for an image. For files, how many there are, and 0.
+    pub size: (u32, u32),
+    /// What to show and search. The core keeps the first 2 KB.
+    pub text: String,
+    pub formats: Vec<(String, Vec<u8>)>,
+}
+
+impl Clip {
+    /// Text past this is neither shown in the list nor searched.
+    pub const TEXT_MAX: usize = 4096;
+
+    /// Makes one clip of neighbours that can be pasted as one: texts, a line each and without their
+    /// formatting, and lists of files. Pictures stay on their own.
+    pub fn joined(clips: Vec<Clip>) -> Vec<Clip> {
+        let mut out: Vec<Clip> = Vec::new();
+        for clip in clips {
+            let between = match clip.kind {
+                Kind::Text => NEWLINE,
+                Kind::Files => "\n",
+                Kind::Image => "",
+            };
+            match out.last_mut() {
+                Some(last) if last.kind == clip.kind && clip.kind != Kind::Image => {
+                    last.formats.truncate(1);
+                    last.formats[0].1.extend(between.as_bytes());
+                    last.formats[0].1.extend(&clip.formats[0].1);
+                }
+                _ => out.push(clip),
+            }
+        }
+        out
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let text = &self.text[..self.text.floor_char_boundary(Self::TEXT_MAX)];
+        let mut out = Vec::with_capacity(
+            20 + text.len() + self.formats.iter().map(|(n, d)| 10 + n.len() + d.len()).sum::<usize>(),
+        );
+        out.extend(b"CLP1");
+        out.extend([self.kind as u8, 0]);
+        out.extend((self.formats.len() as u16).to_le_bytes());
+        out.extend(self.size.0.to_le_bytes());
+        out.extend(self.size.1.to_le_bytes());
+        out.extend((text.len() as u32).to_le_bytes());
+        out.extend(text.as_bytes());
+        for (name, data) in &self.formats {
+            out.extend((name.len() as u16).to_le_bytes());
+            out.extend((data.len() as u64).to_le_bytes());
+            out.extend(name.as_bytes());
+            out.extend(data);
+        }
+        out
+    }
+
+    /// The core checked these bytes when it saved them. A file damaged since then is `None`.
+    fn from_bytes(bytes: &[u8]) -> Option<Clip> {
+        let mut at = 0usize;
+        let mut take = |len: usize| {
+            let part = bytes.get(at..at.checked_add(len)?)?;
+            at += len;
+            Some(part)
+        };
+        let head = take(20)?;
+        let kind = kind_of(head[4])?;
+        let formats = u16::from_le_bytes([head[6], head[7]]);
+        let text = String::from_utf8_lossy(take(u32_at(head, 16) as usize)?).into_owned();
+        let size = (u32_at(head, 8), u32_at(head, 12));
+        let formats = (0..formats)
+            .map(|_| {
+                let lens = take(10)?;
+                let name = take(u16::from_le_bytes([lens[0], lens[1]]) as usize)?;
+                let data = take(u64_at(lens, 2) as usize)?;
+                Some((String::from_utf8_lossy(name).into_owned(), data.to_vec()))
+            })
+            .collect::<Option<_>>()?;
+        Some(Clip { kind, size, text, formats })
+    }
+}
+
+fn kind_of(byte: u8) -> Option<Kind> {
+    [Kind::Text, Kind::Image, Kind::Files].into_iter().find(|k| *k as u8 == byte)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub items: u64,
+    pub bytes: u64,
+    pub age_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Remove = 0,
+    Pin = 1,
+    Unpin = 2,
+}
+
+/// The list as the core wrote it. Rows are read where they lie, so 10,000 of them cost one buffer.
+/// The default is an empty list.
+#[derive(Default)]
+pub struct Index {
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub time: u64,
+    pub hash: u64,
+    /// Bytes on disk.
+    pub bytes: u64,
+    pub kind: Kind,
+    pub pinned: bool,
+    pub size: (u32, u32),
+    /// The first characters, on one line.
+    pub preview: &'a str,
+}
+
+impl Index {
+    /// What Store::list answered, here or in another process.
+    pub fn from_bytes(bytes: Vec<u8>) -> Index {
+        Index { bytes }
+    }
+
+    /// Where the rows that hold every word of the query start, newest first. All of them when
+    /// the query is empty.
+    pub fn search(&self, query: &str) -> Vec<u32> {
+        let count = if self.bytes.is_empty() { 0 } else { u32_at(&self.bytes, 4) };
+        let mut found = vec![0; count as usize];
+        let count = unsafe {
+            clept_search(
+                self.bytes.as_ptr(), self.bytes.len(), query.as_ptr(), query.len(),
+                found.as_mut_ptr(), found.len(),
+            )
+        };
+        found.truncate(count.max(0) as usize);
+        found
+    }
+
+    pub fn row(&self, at: u32) -> Row<'_> {
+        let row = &self.bytes[at as usize..];
+        Row {
+            time: u64_at(row, 0),
+            hash: u64_at(row, 8),
+            bytes: u64_at(row, 16),
+            kind: kind_of(row[24]).unwrap_or(Kind::Text),
+            pinned: row[25] == 1,
+            size: (u32_at(row, 28), u32_at(row, 32)),
+            preview: std::str::from_utf8(&row[44..44 + u32_at(row, 36) as usize]).unwrap_or(""),
+        }
+    }
+}
+
+/// The clips, in a folder or in memory. Any number of threads and processes may use the same folder.
+pub struct Store {
+    files: Mutex<Files>,
+}
+
+impl Store {
+    /// Makes the folder if needed and repairs what a crash left behind.
+    pub fn open(dir: &Path, secret: &Secret) -> Result<Store, Error> {
+        Store::with(Files::folder(dir, secret).map_err(|_| Error::Io)?)
+    }
+
+    /// Starts empty and is gone when it is dropped.
+    pub fn memory() -> Store {
+        Store::with(Files::memory()).expect("files in memory do not fail")
+    }
+
+    fn with(files: Files) -> Result<Store, Error> {
+        let store = Store { files: Mutex::new(files) };
+        store.call(|files| check(unsafe { clept_open(files) }))?;
+        Ok(store)
+    }
+
+    /// One call at a time, here and in other processes.
+    fn call<T>(&self, call: impl FnOnce(u64) -> Result<T, Error>) -> Result<T, Error> {
+        let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        let _held = files.hold().map_err(|_| Error::Io)?;
+        call(&raw mut *files as u64)
+    }
+
+    pub fn save(&self, clip: &Clip, time: u64, limits: Limits) -> Result<(), Error> {
+        let bytes = clip.to_bytes();
+        let save = |files| unsafe {
+            clept_save(files, bytes.as_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
+        };
+        self.call(|files| check(save(files))).map(drop)
+    }
+
+    /// The bytes of an Index.
+    pub fn list(&self) -> Result<Vec<u8>, Error> {
+        self.call(|files| filled(256 * 1024, |out, len| unsafe { clept_list(files, out, len) }))
+    }
+
+    pub fn read(&self, hash: u64) -> Result<Clip, Error> {
+        let bytes = self.call(|files| filled(64 * 1024, |out, len| unsafe { clept_read(files, hash, out, len) }))?;
+        Clip::from_bytes(&bytes).ok_or(Error::BadClip)
+    }
+
+    pub fn change(&self, hash: u64, what: Change) -> Result<(), Error> {
+        self.call(|files| check(unsafe { clept_change(files, hash, what as u32) })).map(drop)
+    }
+
+    /// Removes everything that is not pinned.
+    pub fn clear(&self) -> Result<(), Error> {
+        self.call(|files| check(unsafe { clept_clear(files) })).map(drop)
+    }
+}
+
+/// Asks again with a bigger buffer when the answer does not fit.
+fn filled(guess: usize, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>, Error> {
+    let mut out = vec![0; guess];
+    loop {
+        let len = check(call(out.as_mut_ptr(), out.len()))?;
+        let fits = len <= out.len();
+        out.resize(len, 0);
+        if fits {
+            return Ok(out);
+        }
+    }
+}
