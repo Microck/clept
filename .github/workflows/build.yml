@@ -42,7 +42,7 @@ jobs:
           cd "$(cygpath -u "$RUNNER_TEMP")"
           curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
           echo "$SHA256  blood.zip" | sha256sum -c
-          unzip -q blood.zip -d blood
+          pwsh -NoProfile -Command "Expand-Archive -Force -Path blood.zip -DestinationPath blood"
           cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
           # clang and lld-link, which Blood calls.
           echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
