@@ -252,31 +252,58 @@ fn close_settings() {
     until("the settings to close", || settings_window().is_none().then_some(()));
 }
 
-/// By a click, as Windows lets few programs do this by themselves.
+/// Brings a window to the front using Alt + SetForegroundWindow (matching Windows' input-gate
+/// rule) and a center click fallback when another window steals focus.
 fn to_front(window: HWND) {
     let press = |flags| INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } },
     };
     let click = [press(MOUSEEVENTF_LEFTDOWN), press(MOUSEEVENTF_LEFTUP)];
-    let mut last_click: Option<Instant> = None;
-    until("the window in front", || {
+    let mut last_try: Option<Instant> = None;
+    let start = Instant::now();
+    loop {
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            unsafe { TranslateMessage(&message) };
+            unsafe { DispatchMessageW(&message) };
+        }
         if unsafe { GetForegroundWindow() } == window {
-            return Some(());
+            return;
         }
-        // On a bare desktop after a previous window closes, Windows can drop foreground to NULL
-        // right as the new window appears, so retry the click until focus sticks.
-        if last_click.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
+        if last_try.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
             unsafe {
-                SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                let at = place(window);
-                SetCursorPos((at.left + at.right) / 2, (at.top + at.bottom) / 2);
-                SendInput(2, click.as_ptr(), size_of::<INPUT>() as i32);
+                ShowWindow(window, SW_SHOW);
+                // Windows lets a process take foreground after keyboard input; tapping Alt grants
+                // that right, and toggling topmost clears any stray window covering the click.
+                keyboard(&[VK_LMENU], false);
+                std::thread::sleep(Duration::from_millis(10));
+                keyboard(&[VK_LMENU], true);
+                SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                SetForegroundWindow(window);
+                if GetForegroundWindow() != window {
+                    let at = place(window);
+                    SetCursorPos((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+                    SendInput(2, click.as_ptr(), size_of::<INPUT>() as i32);
+                }
             }
-            last_click = Some(Instant::now());
+            last_try = Some(Instant::now());
         }
-        None
-    });
+        if start.elapsed() >= Duration::from_secs(15) {
+            let fg = unsafe { GetForegroundWindow() };
+            let mut class = [0u16; 64];
+            let clen = unsafe { GetClassNameW(fg, class.as_mut_ptr(), class.len() as i32) } as usize;
+            let mut title = [0u16; 64];
+            let tlen = unsafe { InternalGetWindowText(fg, title.as_mut_ptr(), title.len() as i32) } as usize;
+            panic!(
+                "waited too long for the window in front (wanted={window:?}, foreground={fg:?} class={:?} title={:?})",
+                String::from_utf16_lossy(&class[..clen]),
+                String::from_utf16_lossy(&title[..tlen]),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn place(window: HWND) -> RECT {
