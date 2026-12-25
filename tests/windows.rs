@@ -22,7 +22,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::Memory::*;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::System::StationsAndDesktops::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -252,8 +252,9 @@ fn close_settings() {
     until("the settings to close", || settings_window().is_none().then_some(()));
 }
 
-/// Brings a window to the front using Alt + SetForegroundWindow (matching Windows' input-gate
-/// rule) and a center click fallback when another window steals focus.
+/// Brings a window to the front via AttachThreadInput + SetForegroundWindow, with a center click
+/// fallback when another window holds focus. Never sends Alt, which opens the system menu on
+/// WS_OVERLAPPEDWINDOW and blocks DispatchMessageW in a modal loop.
 fn to_front(window: HWND) {
     let press = |flags| INPUT {
         r#type: INPUT_MOUSE,
@@ -273,15 +274,24 @@ fn to_front(window: HWND) {
         }
         if last_try.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
             unsafe {
+                let my_tid = GetCurrentThreadId();
+                let fg = GetForegroundWindow();
+                let fg_tid = if fg.is_null() { 0 } else { GetWindowThreadProcessId(fg, null_mut()) };
+                let win_tid = GetWindowThreadProcessId(window, null_mut());
+                let attached_fg = fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, 1) != 0;
+                let attached_win =
+                    win_tid != 0 && win_tid != my_tid && win_tid != fg_tid && AttachThreadInput(my_tid, win_tid, 1) != 0;
                 ShowWindow(window, SW_SHOW);
-                // Windows lets a process take foreground after keyboard input; tapping Alt grants
-                // that right, and toggling topmost clears any stray window covering the click.
-                keyboard(&[VK_LMENU], false);
-                std::thread::sleep(Duration::from_millis(10));
-                keyboard(&[VK_LMENU], true);
                 SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
                 SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                BringWindowToTop(window);
                 SetForegroundWindow(window);
+                if attached_win {
+                    AttachThreadInput(my_tid, win_tid, 0);
+                }
+                if attached_fg {
+                    AttachThreadInput(my_tid, fg_tid, 0);
+                }
                 if GetForegroundWindow() != window {
                     let at = place(window);
                     SetCursorPos((at.left + at.right) / 2, (at.top + at.bottom) / 2);

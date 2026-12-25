@@ -173,12 +173,18 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Packaging and desktop test tools
+      - name: Packaging, Clang 18 (for Blood) and desktop test tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            desktop-file-utils xvfb openbox dbus-x11 gnome-keyring libglib2.0-bin \
-            mousepad libxkbcommon0 libxkbcommon-x11-0
+            ca-certificates curl gnupg desktop-file-utils xvfb openbox dbus-x11 \
+            gnome-keyring libglib2.0-bin mousepad libxkbcommon0 libxkbcommon-x11-0
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-18.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18
+          echo "BLOOD_CC=/usr/bin/clang-18" >> "$GITHUB_ENV"
       - name: Install Blood
         env:
           VERSION: 0.0.22
