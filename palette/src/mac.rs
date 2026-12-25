@@ -71,10 +71,12 @@ fn listen() {
     let listener = UnixListener::bind(socket()).expect("the folder is the user's own");
     let clept = is_clept();
     for stream in listener.incoming().flatten() {
+        if !belongs_to(&stream, &clept) {
+            continue;
+        }
         stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
-        if let Ok(request) = Request::receive(&stream)
-            && belongs_to(&stream, &clept)
-        {
+        stream.set_write_timeout(Some(Duration::from_secs(1))).ok();
+        if let Ok(request) = Request::receive(&stream) {
             // Clept stops waiting after a while, and then nobody hears it.
             answer(request).send(&stream).ok();
         }
@@ -157,7 +159,9 @@ fn belongs_to(stream: &UnixStream, requirement: &SecRequirement) -> bool {
     // It names the process for good, while the number of a process can go to another one.
     let mut token = [0u8; 32];
     let mut length = token.len() as u32;
-    if unsafe { getsockopt(stream.as_raw_fd(), SOL_LOCAL, LOCAL_PEERTOKEN, token.as_mut_ptr().cast(), &mut length) } != 0 {
+    if unsafe { getsockopt(stream.as_raw_fd(), SOL_LOCAL, LOCAL_PEERTOKEN, token.as_mut_ptr().cast(), &mut length) } != 0
+        || length as usize != token.len()
+    {
         return false;
     }
     let who = CFDictionary::from_slices(&[unsafe { kSecGuestAttributeAudit }], &[&*CFData::from_bytes(&token)]);

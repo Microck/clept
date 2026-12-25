@@ -47,6 +47,12 @@ pub fn create() -> Result<Secret, Error> {
     let secret = Secret::random();
     let bytes = CFData::from_bytes(&secret.0);
     // The login keychain is not copied to the user's other Macs, as the history is not either.
-    let status = unsafe { SecItemAdd(item(&[(kSecValueData, &bytes)]).as_opaque(), null_mut()) };
+    let mut status = unsafe { SecItemAdd(item(&[(kSecValueData, &bytes)]).as_opaque(), null_mut()) };
+    if status == errSecDuplicateItem {
+        let query = item(&[]);
+        let value: &CFType = &bytes;
+        let update = CFDictionary::from_slices(&[unsafe { kSecValueData }], &[value]);
+        status = unsafe { SecItemUpdate(query.as_opaque(), update.as_opaque()) };
+    }
     if status == errSecSuccess { Ok(secret) } else { Err(error(status)) }
 }

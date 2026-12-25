@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use clept::picker::Spot;
 // windows-sys has only the functions of Windows, and these are objects.
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoIncrementMTAUsage};
-use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetUBound, SafeArrayUnaccessData};
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound, SafeArrayUnaccessData,
+};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::{BOOL, Interface};
@@ -97,19 +99,29 @@ fn middle(spot: Spot) -> POINT {
 fn spot_at(at: RECT, front: HWND) -> Option<Spot> {
     let mut window = RECT::default();
     let dpi = unsafe {
-        GetWindowRect(front, &mut window);
-        GetDpiForWindow(front) as i32
+        if GetWindowRect(front, &mut window) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(front) as i32;
+        if dpi > 0 { dpi } else { 96 }
     };
     // Qt gives a cursor of two pixels, and so do some fields while text is selected.
-    let bottom = if at.bottom - at.top > 2 { at.bottom } else { at.top + LINE * dpi / 96 };
+    let bottom = if at.bottom.saturating_sub(at.top) > 2 {
+        at.bottom
+    } else {
+        at.top.saturating_add(LINE * dpi / 96)
+    };
     let spot = Spot { x: at.left, top: at.top, bottom };
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let seen = unsafe {
         let screen = MonitorFromPoint(middle(spot), MONITOR_DEFAULTTONULL);
-        PtInRect(&window, middle(spot)) != 0 && GetMonitorInfoW(screen, &mut info) != 0
+        !screen.is_null() && PtInRect(&window, middle(spot)) != 0 && GetMonitorInfoW(screen, &mut info) != 0
     };
     // Something this tall is a whole selection, or a whole field.
-    (at.bottom > at.top && bottom - at.top < (info.rcWork.bottom - info.rcWork.top) / 3 && seen).then_some(spot)
+    (at.bottom > at.top
+        && bottom.saturating_sub(at.top) < info.rcWork.bottom.saturating_sub(info.rcWork.top) / 3
+        && seen)
+        .then_some(spot)
 }
 
 fn find(front: HWND) -> Option<Spot> {
@@ -137,19 +149,25 @@ fn system_caret(front: HWND) -> (HWND, Option<RECT>) {
         let mine = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(front));
         // 0 is the thread in front. A console's window names the thread of the program inside it, which
         // has no caret.
-        GetGUIThreadInfo(0, &mut info);
-        let RECT { left, top, right, bottom } = info.rcCaret;
-        let mut corners = [POINT { x: left, y: top }, POINT { x: right, y: bottom }];
-        for corner in &mut corners {
-            ClientToScreen(info.hwndCaret, corner);
-            // Fails in any other context than that of the window.
-            LogicalToPhysicalPointForPerMonitorDPI(info.hwndCaret, corner);
+        let found = GetGUIThreadInfo(0, &mut info) != 0;
+        let caret = if found && !info.hwndCaret.is_null() {
+            let RECT { left, top, right, bottom } = info.rcCaret;
+            let mut corners = [POINT { x: left, y: top }, POINT { x: right, y: bottom }];
+            for corner in &mut corners {
+                ClientToScreen(info.hwndCaret, corner);
+                // Fails in any other context than that of the window.
+                LogicalToPhysicalPointForPerMonitorDPI(info.hwndCaret, corner);
+            }
+            let [from, to] = corners;
+            Some(RECT { left: from.x, top: from.y, right: to.x, bottom: to.y })
+        } else {
+            None
+        };
+        if !mine.is_null() {
+            SetThreadDpiAwarenessContext(mine);
         }
-        SetThreadDpiAwarenessContext(mine);
-        let [from, to] = corners;
-        let caret = RECT { left: from.x, top: from.y, right: to.x, bottom: to.y };
-        let focus = if info.hwndFocus.is_null() { front } else { info.hwndFocus };
-        (focus, (!info.hwndCaret.is_null()).then_some(caret))
+        let focus = if !found || info.hwndFocus.is_null() { front } else { info.hwndFocus };
+        (focus, caret)
     }
 }
 
@@ -161,9 +179,12 @@ fn accessible_caret(focus: HWND) -> Option<RECT> {
     unsafe {
         let window = windows::Win32::Foundation::HWND(focus);
         AccessibleObjectFromWindow(window, OBJID_CARET as u32, &IAccessible::IID, &mut found).ok()?;
+        if found.is_null() {
+            return None;
+        }
         IAccessible::from_raw(found).accLocation(&mut left, &mut top, &mut width, &mut height, &VARIANT::from(0)).ok()?;
     }
-    Some(RECT { left, top, right: left + width, bottom: top + height })
+    Some(RECT { left, top, right: left.saturating_add(width), bottom: top.saturating_add(height) })
 }
 
 fn automation_caret() -> Option<RECT> {
@@ -199,16 +220,24 @@ fn automation_caret() -> Option<RECT> {
 fn lines(text: &IUIAutomationTextRange) -> Option<Vec<RECT>> {
     unsafe {
         let array = text.GetBoundingRectangles().ok()?;
+        if array.is_null() {
+            return None;
+        }
         // Four numbers for each: left, top, width and height.
-        let count = SafeArrayGetUBound(array, 1).map_or(0, |last| last + 1) as usize;
+        let count = match (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) {
+            (Ok(first), Ok(last)) if last >= first => usize::try_from(last as i64 - first as i64 + 1).unwrap_or(0),
+            _ => 0,
+        };
         let mut numbers: *mut c_void = std::ptr::null_mut();
         let mut lines = Vec::new();
         if count > 0 && SafeArrayAccessData(array, &mut numbers).is_ok() {
-            let numbers = std::slice::from_raw_parts(numbers as *const f64, count);
-            lines.extend(numbers.as_chunks().0.iter().map(|&[left, top, width, height]| {
-                let pixel = |edge: f64| edge.round() as i32;
-                RECT { left: pixel(left), top: pixel(top), right: pixel(left + width), bottom: pixel(top + height) }
-            }));
+            if !numbers.is_null() {
+                let numbers = std::slice::from_raw_parts(numbers as *const f64, count);
+                lines.extend(numbers.as_chunks().0.iter().map(|&[left, top, width, height]| {
+                    let pixel = |edge: f64| edge.round() as i32;
+                    RECT { left: pixel(left), top: pixel(top), right: pixel(left + width), bottom: pixel(top + height) }
+                }));
+            }
             _ = SafeArrayUnaccessData(array);
         }
         _ = SafeArrayDestroy(array);

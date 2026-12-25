@@ -75,13 +75,17 @@ pub fn set(hotkey: Hotkey) -> bool {
     let key = match key {
         // French keyboards type digits only with Shift, and Russian ones Latin letters only with Cmd.
         HotkeyKey::Char(char) => key_code(char, &[0, CMD, SHIFT]),
-        HotkeyKey::F(number) => F_KEYS.get(number as usize - 1).copied(),
+        HotkeyKey::F(number) => usize::from(number).checked_sub(1).and_then(|at| F_KEYS.get(at)).copied(),
     };
     let Some(key) = key else { return false };
     let mut taken = null_mut();
     let status = unsafe { RegisterEventHotKey(key as u32, held, 1, GetApplicationEventTarget(), EXCLUSIVE, &mut taken) };
-    TAKEN.set(taken);
-    status == 0
+    if status == 0 && !taken.is_null() {
+        TAKEN.set(taken);
+        true
+    } else {
+        false
+    }
 }
 
 pub fn release() {

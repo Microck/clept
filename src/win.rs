@@ -92,9 +92,14 @@ pub fn run() {
 fn show_running() {
     unsafe {
         let hwnd = FindWindowW(CLASS, null());
+        if hwnd.is_null() {
+            return;
+        }
         let mut process = 0;
         GetWindowThreadProcessId(hwnd, &mut process);
-        AllowSetForegroundWindow(process);
+        if process != 0 {
+            AllowSetForegroundWindow(process);
+        }
         PostMessageW(hwnd, SHOW, 0, 0);
     }
 }
@@ -183,7 +188,9 @@ fn open_list(front: HWND) {
 /// Brings a message from the window to this thread, which hands it to tray::answer().
 pub fn pass_on(message: ToTray) {
     let message = Box::into_raw(Box::new(message));
-    unsafe { PostMessageW(tray_window(), FROM_WINDOW, 0, message as LPARAM) };
+    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, 0, message as LPARAM) } == 0 {
+        drop(unsafe { Box::from_raw(message) });
+    }
 }
 
 fn tray_window() -> HWND {
@@ -235,12 +242,21 @@ fn send_keys(keys: &[(u16, bool)]) -> bool {
 
 /// The file of a window's program.
 fn program_of(hwnd: HWND) -> Option<PathBuf> {
+    if hwnd.is_null() {
+        return None;
+    }
     let mut path = [0u16; 1024];
     let mut length = path.len() as u32;
     let found = unsafe {
         let mut process = 0;
         GetWindowThreadProcessId(hwnd, &mut process);
+        if process == 0 {
+            return None;
+        }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
+        if handle.is_null() {
+            return None;
+        }
         let found = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut length);
         CloseHandle(handle);
         found
@@ -271,16 +287,17 @@ fn description(path: &Path) -> Option<String> {
         let find = |what: &str| {
             let (mut at, mut length) = (null_mut(), 0);
             let found = VerQueryValueW(info.as_ptr().cast(), text16(what).as_ptr(), &mut at, &mut length) != 0;
-            (found && length > 0).then_some((at as *const u16, length as usize))
+            (found && !at.is_null() && length > 0).then_some((at as *const u16, length as usize))
         };
         // The texts are there once for each language, and Windows has already picked the user's file.
         let (language, length) = find(r"\VarFileInfo\Translation")?;
         if length < 4 {
             return None;
         }
-        let (language, code_page) = (*language, *language.add(1));
+        let (language, code_page) = (std::ptr::read_unaligned(language), std::ptr::read_unaligned(language.add(1)));
         let (name, length) = find(&format!(r"\StringFileInfo\{language:04x}{code_page:04x}\FileDescription"))?;
-        let name = String::from_utf16_lossy(std::slice::from_raw_parts(name, length));
+        let units: Vec<u16> = (0..length).map(|at| std::ptr::read_unaligned(name.add(at))).collect();
+        let name = String::from_utf16_lossy(&units);
         let words: Vec<&str> = name.trim_end_matches('\0').split_whitespace().collect();
         (!words.is_empty()).then(|| words.join(" "))
     }
