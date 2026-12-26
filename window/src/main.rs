@@ -1172,33 +1172,25 @@ fn main() {
         // zero heap cost. Remove once Rune mmaps FontServices.framework.
         #[cfg(target_os = "macos")]
         let app = app.script_fallback(*b"Hani", "Hiragino Sans GB");
-        // A macOS launcher prepares a hidden frame on startup. A shortcut
-        // can already be waiting in the pipe when the picker starts again.
-        #[cfg(target_os = "macos")]
-        let app = {
-            let mut first = Some(me);
-            app.on_ready(move |_| {
-                if let Some(window) = first.take() {
-                    std::thread::spawn(move || listen(window));
-                }
-            })
-        };
-        #[cfg(not(target_os = "macos"))]
         std::thread::spawn(move || listen(me));
-        let options = if cfg!(target_os = "macos") {
-            // Its edges can be dragged, which macOS does by itself.
-            WindowOptions::launcher_panel().resizable(true).min_size(points(SIZE_MIN))
-        } else {
-            WindowOptions::default()
-                .visible(false)
-                .borderless(true)
-                .resizable(true)
-                .min_size(points(SIZE_MIN))
-                .always_on_top(true)
-                // This popup closes on blur. Keep it out of Alt+Tab and the taskbar without
-                // asking Explorer to remove its button every time it opens.
-                .windows(|w| w.tool_window(true))
-        };
+        // Keep the nonactivating panel and its active Space, including full screen.
+        // A relaunched picker can already have a shortcut in the pipe. Draw that
+        // list directly instead of preparing an empty launcher frame first.
+        #[cfg(target_os = "macos")]
+        let options = WindowOptions::launcher_panel().macos(|mut panel| {
+            let spaces = panel.panel_collection_behavior();
+            panel.launcher = false;
+            panel.collection_behavior(spaces)
+        });
+        #[cfg(not(target_os = "macos"))]
+        let options = WindowOptions::default()
+            .visible(false)
+            .borderless(true)
+            .always_on_top(true)
+            // This popup closes on blur. Keep it out of Alt+Tab and the taskbar without
+            // asking Explorer to remove its button every time it opens.
+            .windows(|w| w.tool_window(true));
+        let options = options.resizable(true).min_size(points(SIZE_MIN));
         // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
         #[cfg(target_os = "linux")]
         let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);

@@ -372,16 +372,21 @@ impl Drop for Field {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn the_shortcut_reopens_after_the_hidden_window_exits() {
-    let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
+    let run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
     run.copy_text("first");
     run.newest(1);
-    pick(&[ESCAPE]);
+    let before = hotkey();
+    press(&[ESCAPE]);
+    until_closed();
     wait(3_000);
     until("the idle window to exit", || window_process().is_none().then_some(()));
 
     run.copy_text("second");
     run.newest(2);
-    pick(&[DOWN, RETURN]);
+    let after = hotkey();
+    assert_eq!(after, before);
+    press(&[DOWN, RETURN]);
+    until_closed();
     run.until_text("first");
 }
 
