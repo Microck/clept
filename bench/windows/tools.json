@@ -85,7 +85,7 @@
       "install": "/S /D={folder}",
       "program": "EcoPaste.exe",
       "keys": "alt+c",
-      "focus": "-",
+      "focus": "ctrl+a,backspace",
       "pick": "enter",
       "items": 0,
       "changed": [
@@ -118,7 +118,7 @@
       "program": "ClipboardX.exe",
       "arguments": "--silent",
       "keys": "alt+v",
-      "focus": "ctrl+f",
+      "focus": "ctrl+f,x,ctrl+a,backspace",
       "pick": "enter",
       "items": 2000,
       "files": {

@@ -129,9 +129,17 @@ fn press(keys: &[VIRTUAL_KEY], hold_ms: u64) {
     };
     let down: Vec<INPUT> = keys.iter().map(|&key| event(key, false)).collect();
     let up: Vec<INPUT> = keys.iter().rev().map(|&key| event(key, true)).collect();
-    unsafe { SendInput(&down, size_of::<INPUT>() as i32) };
+    unsafe {
+        SendInput(&down, size_of::<INPUT>() as i32);
+        // SendInput from the foreground process resets Windows's AllowSetForegroundWindow grant;
+        // re-grant after both edges so a tool reacting in a keyboard hook can call SetForegroundWindow.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
     sleep(hold_ms);
-    unsafe { SendInput(&up, size_of::<INPUT>() as i32) };
+    unsafe {
+        SendInput(&up, size_of::<INPUT>() as i32);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
 }
 
 fn type_keys(keys: &[VIRTUAL_KEY]) {
@@ -625,9 +633,9 @@ fn open_search(screen: &Screen, cover: HWND, keys: &[VIRTUAL_KEY], focus: &[Vec<
     if !focus.is_empty() {
         for step in focus {
             press(step, TYPE_MS);
-            sleep(TYPE_MS);
+            // Give a non-activating overlay time to promote to foreground before the next focus step.
+            sleep(250);
         }
-        // A non-activating overlay may promote itself to active input on the focus shortcut.
         sleep(CALM_MS as u64);
         screen.settle();
     }
