@@ -307,8 +307,11 @@ impl History {
     fn hide(&mut self) {
         self.open = false;
         (self.close)();
-        // So no picture stays in memory while the window is hidden.
-        self.previews.get_mut().clear();
+        // Drop the pixels and stop decoding rows that will never use them.
+        let previews = self.previews.get_mut();
+        if !previews.is_empty() {
+            tell(ToTray::CancelPreviews(previews.drain(..).map(|asked| asked.request.hash).collect()));
+        }
         // Only now, as a drag passes through hundreds of sizes.
         if let Some(before) = self.dragged_from.take() {
             let size = size_after(self.panel.settings.size, before, self.size.get());
@@ -537,7 +540,8 @@ impl History {
         }
         let picture = before.and_then(|at| previews.remove(at).picture);
         if previews.len() >= previews_max(height) {
-            previews.remove(0);
+            let evicted = previews.remove(0);
+            tell(ToTray::CancelPreviews(vec![evicted.request.hash]));
         }
         previews.push(Asked { request, picture: picture.clone() });
         tell(ToTray::Preview(request));

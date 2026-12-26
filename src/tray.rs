@@ -11,8 +11,7 @@ use std::collections::BTreeSet;
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::picker::{Page, Panel, Picker, PreviewRequest, Spot, ToTray, ToWindow};
@@ -29,7 +28,8 @@ static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 static STORE: Mutex<Option<Arc<Store>>> = Mutex::new(None);
 /// Whoever holds this may then wait for the store, and never the other way round.
 static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
-static PREVIEWS: OnceLock<Sender<PreviewRequest>> = OnceLock::new();
+static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new()));
+static PREVIEW_READY: Condvar = Condvar::new();
 static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
 /// The settings wait for a new hotkey.
 static RECORDING: AtomicBool = AtomicBool::new(false);
@@ -108,9 +108,7 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
     }
     *lock(&STORE) = Some(store.into());
     *lock(&SETTINGS) = Some(settings);
-    let (ask, asked) = channel();
-    PREVIEWS.get_or_init(|| ask);
-    std::thread::spawn(move || make_previews(asked));
+    std::thread::spawn(make_previews);
     Some(first_run)
 }
 
@@ -174,7 +172,11 @@ fn from_window(message: ToTray) {
             hashes.into_iter().for_each(|hash| _ = store().change(hash, change));
             refresh_list();
         }
-        ToTray::Preview(request) => _ = PREVIEWS.get().expect("start makes it first").send(request),
+        ToTray::Preview(request) => {
+            lock(&PREVIEWS).ask(request);
+            PREVIEW_READY.notify_one();
+        }
+        ToTray::CancelPreviews(hashes) => lock(&PREVIEWS).cancel(&hashes),
         ToTray::OpenSettings => show_settings(),
         ToTray::OpenSettingsFile => system::open_file(&settings_file()),
         for_tray => system::pass_on(for_tray),
@@ -288,15 +290,38 @@ fn show(page: impl FnOnce(u32) -> Page) {
     }
 }
 
-/// The newest wish first, as it is for a row the user is looking at now.
-fn make_previews(asked: Receiver<PreviewRequest>) {
-    let mut waiting = Vec::new();
-    while let Some(request) = waiting.pop().or_else(|| asked.recv().ok()) {
+/// At most one request per cached picture, including the one being decoded.
+struct Previews(Vec<PreviewRequest>);
+
+impl Previews {
+    fn ask(&mut self, request: PreviewRequest) {
+        self.cancel(&[request.hash]);
+        self.0.push(request);
+    }
+
+    fn cancel(&mut self, hashes: &[u64]) {
+        self.0.retain(|other| !hashes.contains(&other.hash));
+    }
+
+    fn finish(&mut self, request: PreviewRequest) -> bool {
+        let Some(at) = self.0.iter().position(|&pending| pending == request) else { return false };
+        self.0.remove(at);
+        true
+    }
+}
+
+fn make_previews() {
+    loop {
+        // Take the newest request first. The reader can cancel it while the PNG decodes.
+        let request = {
+            let waiting = PREVIEW_READY.wait_while(lock(&PREVIEWS), |jobs| jobs.0.is_empty()).unwrap_or_else(PoisonError::into_inner);
+            *waiting.0.last().unwrap()
+        };
         let png = store().image(request.hash, request.time, request.pinned);
         let preview = png.ok().and_then(|bytes| preview::preview(&bytes, request.fit));
-        lock(&PICKER).send(&ToWindow::Preview { request, preview }).ok();
-        waiting.retain(|other| other.hash != request.hash);
-        waiting.extend(asked.try_iter());
+        if lock(&PREVIEWS).finish(request) {
+            lock(&PICKER).send(&ToWindow::Preview { request, preview }).ok();
+        }
     }
 }
 
@@ -442,4 +467,22 @@ pub fn within(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn only_the_latest_size_of_a_cached_picture_is_sent() {
+    let mut jobs = Previews(Vec::new());
+    let first = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
+    let second = PreviewRequest { hash: 8, ..first };
+    let resized = PreviewRequest { fit: (240, 56), ..first };
+    jobs.ask(first);
+    jobs.ask(second);
+    jobs.ask(resized);
+    assert_eq!(jobs.0, [second, resized]);
+    assert!(!jobs.finish(first));
+    assert!(jobs.finish(resized));
+    jobs.ask(first);
+    jobs.cancel(&[7, 8]);
+    assert!(jobs.0.is_empty());
+    assert!(!jobs.finish(second));
 }

@@ -76,6 +76,8 @@ pub enum ToTray {
     Pick { hashes: Vec<u64>, plain: bool },
     Change { hashes: Vec<u64>, change: Change },
     Preview(PreviewRequest),
+    /// The window no longer has these rows in its preview cache.
+    CancelPreviews(Vec<u64>),
     /// Asks for ToWindow::Show(Page::Settings), with a new Panel before it.
     OpenSettings,
     Settings(Settings),
@@ -236,6 +238,7 @@ impl ToTray {
                 send(out, about(change, hashes), &[])
             }
             ToTray::Preview(request) => send(out, format!("preview {request}"), &[]),
+            ToTray::CancelPreviews(hashes) => send(out, about("cancel-previews", hashes), &[]),
             ToTray::OpenSettings => send(out, "open-settings".into(), &[]),
             ToTray::Settings(settings) => {
                 let settings = settings.to_string();
@@ -258,6 +261,7 @@ impl ToTray {
             Some("pin") => ToTray::Change { hashes: words.hashes()?, change: Change::Pin },
             Some("unpin") => ToTray::Change { hashes: words.hashes()?, change: Change::Unpin },
             Some("preview") => ToTray::Preview(words.preview_request()?),
+            Some("cancel-previews") => ToTray::CancelPreviews(words.hashes()?),
             Some("open-settings") => ToTray::OpenSettings,
             Some("settings") => ToTray::Settings(words.settings(input)?),
             Some("recording") => ToTray::Recording(true),
@@ -368,6 +372,7 @@ mod tests {
             ToTray::Change { hashes: vec![2], change: Change::Pin },
             ToTray::Change { hashes: vec![3], change: Change::Unpin },
             ToTray::Preview(request),
+            ToTray::CancelPreviews(vec![request.hash, 7]),
             ToTray::OpenSettings,
             ToTray::Settings(Settings::default()),
             ToTray::Recording(true),
