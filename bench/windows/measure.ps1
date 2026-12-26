@@ -158,6 +158,9 @@ if ($one.url) {
     $Package = Join-Path ([IO.Path]::GetTempPath()) ([Uri]$one.url).Segments[-1]
     Invoke-WebRequest $one.url -OutFile $Package
     if ((Get-FileHash $Package).Hash -ne $one.sha256) { throw "$Package is not the pinned file" }
+} elseif ($place -eq 'github') {
+    # The build supplies Clept's installer here. The laptop uses the portable ZIP.
+    $one.install = '/S /D={folder}'
 }
 $packed = Get-Item $Package
 

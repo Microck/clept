@@ -4,8 +4,6 @@
     "clept": {
       "name": "Clept",
       "program": "clept.exe",
-      "install": "/S /D={folder}",
-      "laptop": { "install": null },
       "keys": "win+v",
       "focus": "-",
       "pick": "enter",
