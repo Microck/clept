@@ -134,7 +134,7 @@ mod tests {
             let shown = preview(&image, fit).unwrap();
             let (w, h) = shown.size;
             let mut cells = vec![[0u64; 5]; (w * h) as usize];
-            for (at, p) in pixels.chunks_exact(4).enumerate() {
+            for (at, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = (at as u32 % width, at as u32 / width);
                 let cell = &mut cells[((y * h / height) * w + x * w / width) as usize];
                 for c in 0..3 {
@@ -143,7 +143,7 @@ mod tests {
                 cell[3] += u64::from(p[3]);
                 cell[4] += 1;
             }
-            for (pixel, [r, g, b, alpha, count]) in shown.rgba.chunks_exact(4).zip(cells) {
+            for (&pixel, [r, g, b, alpha, count]) in shown.rgba.as_chunks::<4>().0.iter().zip(cells) {
                 let colour = |sum| (sum / alpha.max(1)) as u8;
                 assert_eq!(pixel, [colour(r), colour(g), colour(b), (alpha / count) as u8]);
             }
