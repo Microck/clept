@@ -6,6 +6,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 
 $work = (New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE 'clept-profile')).FullName
+$env:CLEPT_PROBE = $work
 $env:CLEPT_DIR = Join-Path $work 'state'
 New-Item -ItemType Directory -Path $env:CLEPT_DIR | Out-Null
 $tool = (Get-Content "$PSScriptRoot/tools.json" -Raw | ConvertFrom-Json -AsHashtable).tools.clept
@@ -71,4 +72,5 @@ try {
     Write-CleptMemory 'reopened'
 } finally {
     Stop-CleptProfile
+    Get-Content "$work\cpu-*.txt" | Sort-Object
 }

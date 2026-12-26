@@ -170,6 +170,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
 
 /// `front` is the window the user types in, or null when nobody knows.
 fn open_list(front: HWND) {
+    clept::trace::tick("hotkey");
     // It can answer while the list is on its way to the window, so the user hardly waits for it.
     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
     tray::show_list(|picker| {
@@ -210,6 +211,7 @@ pub fn record_hotkey() {
 /// Windows lets only the program that got the key press hand over the keyboard. Over the Start menu it
 /// refuses even that, so there the window opens without the keyboard.
 pub fn hand_over_keyboard(process: u32) {
+    clept::trace::tick("hand_over");
     unsafe { AllowSetForegroundWindow(process) };
 }
 
