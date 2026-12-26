@@ -1,5 +1,5 @@
 # Builds and tests Clept on Windows, macOS and Linux for every push to main and every pull request.
-# bench.yml calls it with package_only: true for the Windows portable zip; release.yml calls it on
+# bench.yml calls it with package_only: true for both Windows packages; release.yml calls it on
 # v* tags with signing and notarisation secrets inherited for macOS.
 name: build
 
@@ -79,13 +79,6 @@ jobs:
             "-DOUTPUT=$PWD\dist\$prefix-Setup.exe" packaging/windows/installer.nsi
           if ($LASTEXITCODE) { throw "makensis exited with $LASTEXITCODE" }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: clept-windows-x64
-          path: dist/clept-*-windows-x64-portable.zip
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: ${{ !inputs.package_only }}
         with:
           name: release-windows-x64
           path: dist/*

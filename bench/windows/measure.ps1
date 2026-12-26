@@ -3,7 +3,7 @@
 Measures one tool with one length of history. bench/README.md says what is measured and why.
 
   measure.ps1 -Tool ditto -Count 500 -Timer <folder> -Output <new folder>
-  measure.ps1 -Tool clept -Count 500 -Timer <folder> -Output <new folder> -Package clept.zip -Commit <sha>
+  measure.ps1 -Tool clept -Count 500 -Timer <folder> -Output <new folder> -Package Setup.exe -Commit <sha>
 
 The timer folder holds clept-bench.exe and timer.json. It runs in two places only: on a machine that
 GitHub throws away afterwards, and in the account of laptop.md.

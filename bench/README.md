@@ -41,7 +41,7 @@ There are two lengths of history. 500 clips take 2.5 minutes to copy and are wha
 `windows/tools.json` pins the version, the official download and its SHA-256, and lists every setting that differs from the default and why. Each tool opens with its own default shortcut. Two rules apply to all:
 
 - The limit of a history is only ever raised, and only as far as the clips need.
-- The download is the project's main one for Windows: the installer where there is one.
+- On the disposable Windows machines each tool uses its main download, the installer where there is one. Clept runs its per-user Setup.exe and the installed size includes Uninstall.exe. The portable ZIP stays in the artifacts for the separate memory trace and laptop procedure.
 
 CopyQ needs two changes that the others do not. It has no shortcut until its user picks one, and it hides its window from every screen recorder. Its times are therefore the times of a CopyQ that is set up for this.
 
