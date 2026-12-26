@@ -54,6 +54,22 @@ jobs:
           path: package
       - name: Inspect the native installations and display
         run: python3 bench/desktop/packages.py "$TARGET"
+      - name: Inspect compression options on this version of macOS
+        if: inputs.mode == 'packages' && runner.os == 'macOS'
+        run: |
+          man hdiutil | col -bx > "$RUNNER_TEMP/usage.txt"
+          grep -iE 'chunk|segment|level=|lzma|ULMO|imagekey' "$RUNNER_TEMP/usage.txt" || true
+          hdiutil convert -help
+          hdiutil imageinfo package/*.dmg
+          hdiutil convert package/*.dmg -format UDRW -o "$RUNNER_TEMP/unpacked.dmg"
+          for size in 0 2048 8192 32768 65536; do
+            keys=(-imagekey lzma-level=9)
+            if ((size)); then keys+=(-imagekey "chunk-size=$size"); fi
+            output="$RUNNER_TEMP/chunk-$size.dmg"
+            hdiutil convert "$RUNNER_TEMP/unpacked.dmg" -format ULMO "${keys[@]}" -o "$output"
+            hdiutil verify "$output"
+            stat -f '%N %z' "$output"
+          done
       - name: Inspect first-frame costs for mixed fonts
         if: inputs.mode == 'packages' && runner.os == 'Linux'
         run: |
@@ -73,17 +89,25 @@ jobs:
           hash64.argtypes = [ctypes.c_char_p,ctypes.c_size_t,ctypes.c_uint64]
           def fixture(label):
               rows = bytearray()
-              for i in reversed(range(20)):
-                  stem = {"plain":"The quick brown fox jumped over the lazy dog", "emoji":"A sentence with 🦊",
-                          "cjk":"日本語の文章","mixed":["testing the picker in isolation","日本語の文章","A test with an emoji 🔎", "grüßen","À l'école"][i%5]}[label]
+              count = 9000 if label == "long" else 500
+              for i in reversed(range(count)):
+                  rich = ["https://example.com/a/longer/link/than/this/single/line/can/fit/with/parameters?q=",
+                          "A long sentence with regular words and spaces", "cargo build --release --target x86_64-pc-windows-msvc",
+                          "SELECT id, name FROM a long table WHERE there is a space","Calle de Alcalá","日本語のテキスト",
+                          "👩‍👩‍👧 a picture", "+34 600 000"]
+                  stem = {"plain":"The quick brown fox jumped over the lazy dog","single":rich[5],"emoji":"A sentence with 🦊",
+                          "joined":rich[6],"url":rich[0]}.get(label,rich[i%8])
                   content = f"{stem} {i}"
                   raw,lower = content.encode(),content.lower().encode()
                   h = hash64(raw,len(raw),1)
-                  rows.extend(struct.pack("<QQQB3xIIII",i+1,h,34+len(raw)*2,1,0,0,len(raw),len(lower))+raw+lower)
-              index = struct.pack("<4sIQ",b"CLX1",20,hash64(bytes(rows),len(rows),0))+rows
+                  if label in ("long","picture") and i%10 == 9:
+                      rows.extend(struct.pack("<QQQB3xIIII",i+1,h,12345,2,640,360,0,0))
+                  else:
+                      rows.extend(struct.pack("<QQQB3xIIII",i+1,h,34+len(raw)*2,1,0,0,len(raw),len(lower))+raw+lower)
+              index = struct.pack("<4sIQ",b"CLX1",count,hash64(bytes(rows),len(rows),0))+rows
               return f"list {len(index)}\n".encode()+index
 
-          for case in ["plain","emoji","cjk","mixed"]:
+          for case in ["plain","emoji","mixed","joined","picture","long","url","single"]:
               for trial in range(5):
                   path = Path("evidence")/(case + ".strace")
                   cmd = [program]
