@@ -97,6 +97,7 @@ fn key(name: &str) -> VIRTUAL_KEY {
         "alt" => VK_LMENU,
         "win" => VK_LWIN,
         "enter" => VK_RETURN,
+        "backspace" => VK_BACK,
         "backtick" => VK_OEM_3,
         "slash" => VK_OEM_2,
         "f10" => VK_F10,
@@ -110,8 +111,8 @@ fn chord(keys: &str) -> Vec<VIRTUAL_KEY> {
     keys.split('+').map(key).collect()
 }
 
-fn taps(keys: &str) -> Vec<VIRTUAL_KEY> {
-    keys.split(',').filter(|name| *name != "-").map(key).collect()
+fn taps(keys: &str) -> Vec<Vec<VIRTUAL_KEY>> {
+    keys.split(',').filter(|name| *name != "-").map(chord).collect()
 }
 
 /// Presses the keys in order and lets go of them in reverse.
@@ -439,12 +440,15 @@ fn panel() -> HWND {
 
 fn to_front(window: HWND) {
     unsafe {
-        if GetForegroundWindow() == window {
-            return;
+        if GetForegroundWindow() != window {
+            // Windows only lets a program come to the front that had input. Alt by itself counts.
+            press(&[VK_LMENU], 10);
+            let _ = SetForegroundWindow(window);
         }
-        // Windows only lets a program come to the front that had input. Alt by itself counts.
-        press(&[VK_LMENU], 10);
-        let _ = SetForegroundWindow(window);
+        // Synthetic SendInput from this foreground process does not release Windows's foreground
+        // lock the way a hardware key does; grant the same permission so tools using a keyboard
+        // hook can activate their search field.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     sleep(50);
 }
@@ -610,7 +614,7 @@ fn open(keys: &[VIRTUAL_KEY], runs: usize, picture: &str) -> Result<()> {
 }
 
 /// Opens the list and puts the cursor into its search. Returns the screen without the list.
-fn open_search(screen: &Screen, cover: HWND, keys: &[VIRTUAL_KEY], focus: &[VIRTUAL_KEY]) -> Vec<u8> {
+fn open_search(screen: &Screen, cover: HWND, keys: &[VIRTUAL_KEY], focus: &[Vec<VIRTUAL_KEY>]) -> Vec<u8> {
     to_front(cover);
     screen.settle();
     let empty = screen.latest();
@@ -618,11 +622,19 @@ fn open_search(screen: &Screen, cover: HWND, keys: &[VIRTUAL_KEY], focus: &[VIRT
     // First the time that a slow list needs to show anything, then until it is finished.
     sleep(CALM_MS as u64);
     screen.settle();
-    type_keys(focus);
+    if !focus.is_empty() {
+        for step in focus {
+            press(step, TYPE_MS);
+            sleep(TYPE_MS);
+        }
+        // A non-activating overlay may promote itself to active input on the focus shortcut.
+        sleep(CALM_MS as u64);
+        screen.settle();
+    }
     empty
 }
 
-fn search(keys: &[VIRTUAL_KEY], focus: &[VIRTUAL_KEY], runs: usize, count: usize, picture: &str) -> Result<()> {
+fn search(keys: &[VIRTUAL_KEY], focus: &[Vec<VIRTUAL_KEY>], runs: usize, count: usize, picture: &str) -> Result<()> {
     let screen = Screen::start()?;
     let cover = cover(&screen);
     for run in 0..runs {
@@ -644,7 +656,7 @@ fn search(keys: &[VIRTUAL_KEY], focus: &[VIRTUAL_KEY], runs: usize, count: usize
 
 /// Proves that the tool holds the clips and finds them, whatever its files look like: ten clips from
 /// the oldest to the newest have to come back to the clipboard whole.
-fn recall(keys: &[VIRTUAL_KEY], focus: &[VIRTUAL_KEY], pick: &[VIRTUAL_KEY], count: usize) -> Result<()> {
+fn recall(keys: &[VIRTUAL_KEY], focus: &[Vec<VIRTUAL_KEY>], pick: &[Vec<VIRTUAL_KEY>], count: usize) -> Result<()> {
     const PICKS: usize = 10;
     let screen = Screen::start()?;
     let cover = cover(&screen);
@@ -657,8 +669,8 @@ fn recall(keys: &[VIRTUAL_KEY], focus: &[VIRTUAL_KEY], pick: &[VIRTUAL_KEY], cou
         type_keys(&query(number));
         sleep(CALM_MS as u64);
         screen.settle();
-        for &key in pick {
-            press(&[key], HOLD_MS);
+        for step in pick {
+            press(step, HOLD_MS);
             sleep(300);
         }
         let (wanted, started) = (text(number), now());
