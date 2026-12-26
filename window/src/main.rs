@@ -1093,7 +1093,10 @@ fn main() {
         // mmapping it (anomalyco/rune#10117). Hiragino Sans GB lives in /System/Library/Fonts and mmaps at
         // zero heap cost. Remove once Rune mmaps FontServices.framework.
         #[cfg(target_os = "macos")]
-        let app = app.script_fallback(*b"Hani", "Hiragino Sans GB");
+        let app = app.script_fallback(*b"Hani", "Hiragino Sans GB")
+            // Rune redraws at the end of the run-loop turn. Submit the CPU layer now so that
+            // the last keystroke or thumbnail doesn't wait for the next input event.
+            .on_frame_drawn(|_| rune_objc::quartz_core::CATransaction::flush());
         std::thread::spawn(move || listen(me));
         let options = if cfg!(target_os = "macos") {
             // Its edges can be dragged, which macOS does by itself.

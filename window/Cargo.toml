@@ -49,6 +49,11 @@ rev = "ef7675f5d7"
 default-features = false
 features = ["aat"]
 
+[target.'cfg(target_os = "macos")'.dependencies.rune-objc]
+git = "https://github.com/anomalyco/rune.git"
+rev = "ef7675f5d7"
+features = ["quartz-core"]
+
 # To draw the list into surfaces that Rune's windows are not (window/src/linux.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
