@@ -79,20 +79,12 @@ pub fn front_changed() {
     in_front.before = std::mem::replace(&mut in_front.now, now).map(|before| (before, Instant::now()));
 }
 
-// Timing only on an isolated Mac. Remove after the rapid copy diagnostic.
-fn stamp(point: &str, change: isize) {
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
-    eprintln!("stamp {ts} {point} {change}");
-}
-
 pub fn run() {
-    stamp("begin", 0);
     let (wish, wishes) = channel();
     WISHES.get_or_init(|| wish);
     let pasteboard = NSPasteboard::generalPasteboard();
     // What was there before Clept is not new.
     let seen = Cell::new(pasteboard.changeCount());
-    stamp("initial", seen.get());
     let clipboard = Clipboard { pasteboard, seen };
     let mut next = Instant::now() + EVERY;
     let mut active_until = Instant::now();
@@ -131,38 +123,28 @@ impl Clipboard {
             return false;
         }
         for _ in 0..RETRIES {
-            stamp("observed", generation);
             self.seen.set(generation);
             // Capture the source before the user switches apps. A new copy needs its own
             // source and a full settling interval, even on the last attempt.
             let sources = self.sources();
-            stamp("sources", generation);
             std::thread::sleep(SETTLE);
             if PAUSED.load(Relaxed) {
                 return false;
             }
-            stamp("read", generation);
             let clip = self.read();
             generation = self.pasteboard.changeCount();
-            stamp(match &clip {
-                Ok(Some(c)) if c.kind == Kind::Image => "image",
-                Ok(Some(_)) => "captured", Ok(None) => "skipped", Err(()) => "retry",
-            }, generation);
             if generation != self.seen.get() {
                 continue;
             }
             let Ok(clip) = clip else { continue };
             if !wants_from(sources) {
-                stamp("ignored", generation);
                 return false;
             }
             let Some(clip) = clip else { return false };
             if SKIP_NEXT.swap(false, Relaxed) {
                 return false;
             }
-            stamp("saving", generation);
             save(&clip);
-            stamp("saved", generation);
             return true;
         }
         false

@@ -408,16 +408,10 @@ fn search_after_a_pause_picks_the_filtered_row() {
 fn quick_copies_after_an_image_stay_in_order() {
     let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
     let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
-    let copied = |n: i32| {
-        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
-        eprintln!("stamp {ts} fixture #{n} {}", run.pasteboard.changeCount());
-    };
     run.copy(&[("public.tiff", &tiff())]);
-    copied(-1);
     for n in 0..10 {
         wait(300);
         run.copy_text(&format!("copy {n}"));
-        copied(n);
     }
     assert_eq!(run.newest(11).text, "copy 9");
     let clips = run.kept();
