@@ -98,12 +98,8 @@ jobs:
       - if: ${{ !inputs.package_only }}
         working-directory: core
         run: blood test
-      # These need a desktop with real windows, keys and a clipboard. Nobody has seen yet whether the
-      # one of GitHub's machine is enough, so a failure only shows. Delete continue-on-error after the
-      # first run that passes.
       - name: Tests on the desktop
         if: ${{ !inputs.package_only }}
-        continue-on-error: true
         timeout-minutes: 15
         run: cargo test --release --locked --test windows -- --ignored --test-threads=1
 

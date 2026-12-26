@@ -184,7 +184,7 @@ jobs:
           teal_x11 = listed_pixels(out_dir / "x11-open.png")
           record("x11-hidpi-2x", ok and d_open > 5000 and d_close < 500 and teal_x11 > 5000, f"ok={ok} diff_open={d_open} diff_close={d_close} teal={teal_x11}")
 
-          # 2. Sway dual monitors (HEADLESS-1 @ 1x, HEADLESS-2 @ 2x)
+          # 2. Sway dual monitors (HEADLESS-1 @ 1x, HEADLESS-2 @ 2x) + text-field popup fallback
           ok, out, err = run_isolated("sway-2mon-2x", r"""
           sway --version
           mkdir -p "$XDG_CONFIG_HOME/sway"
@@ -199,7 +199,7 @@ jobs:
           sway_pid=$!
           clept_pid=""
           mp_pid=""
-          trap 'echo "=== sway.log ==="; tail -n 40 /tmp/sway.log 2>/dev/null || true; echo "=== clept-sway.err ==="; grep -E "clept-window|zwp_input|wl_subsurface|zwlr_layer|wl_surface@|wl_buffer|wp_viewport|error" /tmp/clept-sway.err 2>/dev/null | tail -n 90 || true; kill $mp_pid $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
+          trap 'kill $mp_pid $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
           for _ in $(seq 1 50); do
             sock=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1 || true)
             wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1 || true)
@@ -211,7 +211,7 @@ jobs:
           swaymsg create_output
           sleep 0.5
           swaymsg output HEADLESS-2 resolution 1280x800 position 1280 0 scale 2
-          WAYLAND_DEBUG=client "$CLEPT_PREFIX/bin/clept" 2>/tmp/clept-sway.err &
+          "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
           sleep 2
           wl-copy -- 'sway alpha one'
@@ -219,115 +219,49 @@ jobs:
           wl-copy -- 'sway beta 日本語 👩‍👩‍👧'
           sleep 0.5
 
-          # Test on monitor 1 (1x scale)
+          # Monitor 1 (1x scale), empty screen
           swaymsg focus output HEADLESS-1
           sleep 0.3
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-before.png"
           "$CLEPT_PREFIX/bin/clept"
-          sleep 1.2
+          sleep 1
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-open.png"
-          sleep 0.3
-          grim -o HEADLESS-1 "$OUT_DIR/sway-m1-open2.png"
-          # Inspect clept-window's memfd pixel buffer directly to separate rendering from compositing
-          python3 - <<'INSPECT'
-          import os, glob, subprocess
-          pid = subprocess.check_output(["pgrep", "-x", "clept-window"], text=True).strip().splitlines()[0]
-          for fd in sorted(glob.glob(f"/proc/{pid}/fd/*")):
-              try:
-                  target = os.readlink(fd)
-              except OSError:
-                  continue
-              if "clept-list" in target:
-                  data = open(fd, "rb").read()
-                  sz = len(data)
-                  half = sz // 2
-                  for idx, chunk in enumerate((data[:half], data[half:])):
-                      nz = sum(1 for i in range(0, len(chunk), 4) if chunk[i:i+4] != b"\x00\x00\x00\x00")
-                      alpha = sum(1 for i in range(3, len(chunk), 4) if chunk[i] > 0)
-                      teal = sum(1 for i in range(0, len(chunk), 4) if abs(chunk[i]-125)<15 and abs(chunk[i+1]-120)<15 and abs(chunk[i+2]-2)<15 and chunk[i+3]>200)
-                      print(f"MEMFD {fd} ({target}) len={sz} buf[{idx}]: nz={nz} alpha>0={alpha} teal={teal} sample0={list(chunk[:16])}", flush=True)
-          INSPECT
           wtype -s 400 -k Escape
           sleep 0.8
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-closed.png"
 
-          # Also open mousepad on HEADLESS-1
+          # Monitor 1 over a text editor (exercises input-popup fallback on Sway 1.9)
           GDK_BACKEND=wayland mousepad --disable-server >/dev/null 2>&1 &
           mp_pid=$!
           sleep 1.5
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-mousepad.png"
           "$CLEPT_PREFIX/bin/clept"
-          sleep 1.2
+          sleep 1
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-mp-open.png"
-          sleep 0.3
-          grim -o HEADLESS-1 "$OUT_DIR/sway-m1-mp-open2.png"
           wtype -s 400 -k Escape
           sleep 0.5
           kill $mp_pid 2>/dev/null || true
           mp_pid=""
 
-          # Test on monitor 2 (2x scale)
+          # Monitor 2 (2x scale)
           swaymsg focus output HEADLESS-2
           sleep 0.3
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-before.png"
           "$CLEPT_PREFIX/bin/clept"
-          sleep 1.2
+          sleep 1
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open.png"
-          sleep 0.3
-          grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open2.png"
           "$CLEPT_PREFIX/bin/clept" quit
           wait $clept_pid || true
           """)
           m1_open = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-open.png")
-          m1_open2 = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-open2.png")
-          m1_mp = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-mousepad.png")
-          m1_mp_open = img_diff_pixels(out_dir / "sway-m1-mousepad.png", out_dir / "sway-m1-mp-open.png")
-          m1_mp_open2 = img_diff_pixels(out_dir / "sway-m1-mousepad.png", out_dir / "sway-m1-mp-open2.png")
           m1_close = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-closed.png")
+          m1_teal = listed_pixels(out_dir / "sway-m1-open.png")
+          mp_open = img_diff_pixels(out_dir / "sway-m1-mousepad.png", out_dir / "sway-m1-mp-open.png")
+          mp_teal = listed_pixels(out_dir / "sway-m1-mp-open.png")
           m2_open = img_diff_pixels(out_dir / "sway-m2-before.png", out_dir / "sway-m2-open.png")
-          m2_open2 = img_diff_pixels(out_dir / "sway-m2-before.png", out_dir / "sway-m2-open2.png")
-          m1_teal = max(listed_pixels(out_dir / "sway-m1-open.png"), listed_pixels(out_dir / "sway-m1-open2.png"))
-          m2_teal = max(listed_pixels(out_dir / "sway-m2-open.png"), listed_pixels(out_dir / "sway-m2-open2.png"))
-          mp_teal = max(listed_pixels(out_dir / "sway-m1-mp-open.png"), listed_pixels(out_dir / "sway-m1-mp-open2.png"))
-          record("sway-2mon-1x-and-2x", ok and m1_teal > 5000 and m2_teal > 5000 and m1_close < 500,
-                 f"ok={ok} m1_open={m1_open}/{m1_open2} m1_teal={m1_teal} m1_close={m1_close} mp={m1_mp} mp_open={m1_mp_open}/{m1_mp_open2} mp_teal={mp_teal} m2_open={m2_open}/{m2_open2} m2_teal={m2_teal}")
-
-          # 2b. Quick Sway gles2+llvmpipe check to isolate wlroots 0.17 pixman vs renderer-agnostic issue
-          ok_gl, _, _ = run_isolated("sway-gles2", r"""
-          mkdir -p "$XDG_CONFIG_HOME/sway"
-          cat > "$XDG_CONFIG_HOME/sway/config" <<'CFG'
-          output * background #406080 solid_color
-          CFG
-          gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
-          ring=$!
-          gdbus wait --session --timeout 30 org.freedesktop.secrets
-          WLR_BACKENDS=headless WLR_RENDERER=gles2 LIBGL_ALWAYS_SOFTWARE=1 WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway sway -c "$XDG_CONFIG_HOME/sway/config" >/tmp/sway-gl.log 2>&1 &
-          sway_pid=$!
-          clept_pid=""
-          trap 'tail -n 20 /tmp/sway-gl.log 2>/dev/null || true; kill $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
-          for _ in $(seq 1 50); do
-            sock=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1 || true)
-            wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1 || true)
-            if [ -n "$sock" ] && [ -n "$wdisp" ]; then break; fi
-            sleep 0.2
-          done
-          export SWAYSOCK="$sock" WAYLAND_DISPLAY="$(basename "$wdisp")" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
-          swaymsg output HEADLESS-1 resolution 1280x800 position 0 0 scale 1
-          "$CLEPT_PREFIX/bin/clept" &
-          clept_pid=$!
-          sleep 2
-          wl-copy -- 'sway gles2 item'
-          sleep 0.5
-          grim -o HEADLESS-1 "$OUT_DIR/sway-gl-before.png"
-          "$CLEPT_PREFIX/bin/clept"
-          sleep 1.2
-          grim -o HEADLESS-1 "$OUT_DIR/sway-gl-open.png"
-          "$CLEPT_PREFIX/bin/clept" quit
-          wait $clept_pid || true
-          """)
-          gl_open = img_diff_pixels(out_dir / "sway-gl-before.png", out_dir / "sway-gl-open.png")
-          gl_teal = listed_pixels(out_dir / "sway-gl-open.png")
-          record("sway-gles2-probe", ok_gl and gl_teal > 5000, f"ok={ok_gl} diff_open={gl_open} teal={gl_teal}")
+          m2_teal = listed_pixels(out_dir / "sway-m2-open.png")
+          record("sway-2mon-1x-and-2x", ok and m1_teal > 5000 and mp_teal > 5000 and m2_teal > 20000 and m1_close < 500,
+                 f"ok={ok} m1_open={m1_open} m1_teal={m1_teal} m1_close={m1_close} mp_open={mp_open} mp_teal={mp_teal} m2_open={m2_open} m2_teal={m2_teal}")
 
           # 3. KWin Wayland dual virtual outputs @ 2x scale
           ok, out, err = run_isolated("kwin-2mon-2x", r"""
@@ -361,8 +295,6 @@ jobs:
 
           # 4. GNOME Shell headless dual virtual monitors + 2x scaling + bundled extension
           ok, out, err = run_isolated("gnome-2mon-2x", r"""
-          # Use current repo's gnome/metadata.json (includes GNOME 46/47) when testing an older build artifact
-          cp gnome/metadata.json "$XDG_DATA_HOME/gnome-shell/extensions/clept@microck.github.io/metadata.json"
           export XDG_DATA_DIRS="/usr/local/share:/usr/share"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!

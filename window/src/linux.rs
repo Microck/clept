@@ -48,7 +48,7 @@ use wayland_client::protocol::{
     wl_shm_pool::WlShmPool,
     wl_subcompositor::WlSubcompositor,
     wl_subsurface::WlSubsurface,
-    wl_surface::WlSurface,
+    wl_surface::{self, WlSurface},
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::{
@@ -68,7 +68,7 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_keyboard_grab_v2::{self, ZwpInputMethodKeyboardGrabV2},
     zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     zwp_input_method_v2::{self, ZwpInputMethodV2},
-    zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2,
+    zwp_input_popup_surface_v2::{self, ZwpInputPopupSurfaceV2},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -80,6 +80,8 @@ use crate::{History, PANEL, colours, place, view};
 
 /// How long the desktop gets to say where the pointer is before the list opens at the top instead.
 const POINTER: Duration = Duration::from_millis(40);
+/// How long an input popup gets to map or draw before falling back to the layer surface (e.g. Sway 1.9).
+const POPUP: Duration = Duration::from_millis(200);
 /// The left button of a mouse, as evdev numbers it.
 const BUTTON_LEFT: u32 = 0x110;
 /// Something the user did, for the list to hear in the next frame.
@@ -313,6 +315,12 @@ struct State {
     resizing: Option<[Option<i32>; 2]>,
     /// When to stop waiting for the pointer.
     placed_by: Option<Instant>,
+    /// When to give up on an input popup the desktop never mapped or framed.
+    popup_by: Option<Instant>,
+    /// The open input popup has entered an output, got a cursor rectangle, or finished a frame.
+    popup_seen: bool,
+    /// This desktop ignores input popups, so use the layer surface instead.
+    no_popups: bool,
     /// The pointer is on the list, not beside it. Its last serial is what a new shape needs.
     on_list: bool,
     serial: u32,
@@ -520,6 +528,9 @@ impl Thread {
             size: (size.0.into(), size.1.into()),
             resizing: None,
             placed_by: None,
+            popup_by: None,
+            popup_seen: false,
+            no_popups: false,
             on_list: false,
             serial: 0,
             scrolled: 0.0,
@@ -591,12 +602,15 @@ impl Thread {
         self.state.shown.borrow().as_ref()?;
         // While the desktop shows a picture, the next one waits for its answer.
         let wake = self.wake.filter(|_| !self.state.drawing);
-        [wake, self.state.placed_by, self.state.keys.held.map(|(_, at)| at)].into_iter().flatten().min()
+        [wake, self.state.placed_by, self.state.popup_by, self.state.keys.held.map(|(_, at)| at)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Becomes the input method of the seat, or lets go of that, as the user has set it.
     fn be_method(&mut self) {
-        let wanted = self.list.state.panel.settings.at_cursor;
+        let wanted = self.list.state.panel.settings.at_cursor && !self.state.no_popups;
         if !wanted {
             self.state.method.take().inspect(|ours| ours.method.destroy());
         } else if self.state.method.is_none()
@@ -634,20 +648,27 @@ impl Thread {
             // Over panels too, so its corner is the corner of the screen.
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            let viewport = globals.viewporter.get_viewport(&ground, &handle, ());
+            // Commit before creating the subsurface: wlroots 0.17 emits new_surface on the initial
+            // commit, and Sway 1.9 attaches its subsurface listener only then without walking earlier ones.
+            ground.commit();
             let on_it = subsurfaces.get_subsurface(&surface, &ground, &handle, ());
             on_it.set_desync();
-            let viewport = globals.viewporter.get_viewport(&ground, &handle, ());
-            // The desktop answers with the size of the screen.
-            ground.commit();
             (Place::Screen { layer, ground, viewport, on_it }, None)
         };
         let viewport = globals.viewporter.get_viewport(&surface, &handle, ());
-        let fractional = globals.fractional.as_ref().map(|manager| manager.get_fractional_scale(&surface, &handle, ()));
+        // Sway 1.9 sends output enter (and therefore fractional scale) to the layer surface, not its subsurface.
+        let scale_surface = match &place {
+            Place::Screen { ground, .. } => ground,
+            Place::Popup { .. } => &surface,
+        };
+        let fractional = globals.fractional.as_ref().map(|manager| manager.get_fractional_scale(scale_surface, &handle, ()));
         *self.state.shown.borrow_mut() = Some(Shown { surface, viewport, fractional, place, at });
         self.state.inputs.clear();
         // The key that closed the list came up after that, so nobody said so, and it would repeat now.
         self.state.keys.held = None;
-        (self.state.placed_by, self.state.on_list, self.state.drawing, self.state.close) = (None, false, false, false);
+        (self.state.placed_by, self.state.popup_by, self.state.popup_seen) = (None, None, false);
+        (self.state.on_list, self.state.drawing, self.state.close) = (false, false, false);
         self.list.set_system_dark(preferences::resolved_linux_dark(None));
         self.list.window_focus(true);
         self.last = Instant::now();
@@ -661,6 +682,19 @@ impl Thread {
         let now = Instant::now();
         if std::mem::take(&mut self.state.close) {
             return self.list.update(|list, _| list.hide());
+        }
+        if self.state.popup_by.is_some_and(|by| by <= now) {
+            // The desktop accepted get_input_popup_surface without mapping or framing it (e.g. Sway 1.9).
+            // Release the input method and reopen on the layer surface instead.
+            self.state.popup_by = None;
+            self.state.no_popups = true;
+            if let Some(ours) = self.state.method.take() {
+                ours.method.destroy();
+            }
+            if let Some(shown) = self.state.shown.borrow_mut().take() {
+                shown.close();
+            }
+            return self.open();
         }
         if self.state.placed_by.is_some_and(|by| by <= now) {
             self.state.put(None);
@@ -743,6 +777,9 @@ impl Thread {
         }
         shown.surface.frame(&handle, ());
         shown.surface.commit();
+        if matches!(shown.place, Place::Popup { .. }) && !self.state.popup_seen && self.state.popup_by.is_none() {
+            self.state.popup_by = Some(Instant::now() + POPUP);
+        }
         (self.state.drawing, self.changed) = (true, false);
     }
 
@@ -862,7 +899,6 @@ delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: WlSubcompositor);
 delegate_noop!(State: WlSubsurface);
-delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpFractionalScaleManagerV1);
@@ -871,7 +907,31 @@ delegate_noop!(State: WpCursorShapeDeviceV1);
 delegate_noop!(State: ZwpTextInputManagerV3);
 delegate_noop!(State: ZwlrLayerShellV1);
 delegate_noop!(State: ZwpInputMethodManagerV2);
-delegate_noop!(State: ignore ZwpInputPopupSurfaceV2);
+
+impl Dispatch<WlSurface, ()> for State {
+    fn event(state: &mut Self, surface: &WlSurface, event: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_surface::Event::Enter { .. }) && state.is_list(surface) {
+            state.popup_by = None;
+            state.popup_seen = true;
+        }
+    }
+}
+
+impl Dispatch<ZwpInputPopupSurfaceV2, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputPopupSurfaceV2,
+        event: zwp_input_popup_surface_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zwp_input_popup_surface_v2::Event::TextInputRectangle { .. }) {
+            state.popup_by = None;
+            state.popup_seen = true;
+        }
+    }
+}
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
@@ -887,6 +947,8 @@ impl Dispatch<WlCallback, ()> for State {
     fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_callback::Event::Done { .. } = event {
             state.drawing = false;
+            state.popup_by = None;
+            state.popup_seen = true;
         }
     }
 }
@@ -964,6 +1026,7 @@ impl Dispatch<WlKeyboard, ()> for State {
         // The keys come from the grab while the list is a popup, and say the same.
         match event {
             Event::Keymap { fd, size, .. } => state.keys.new_map(fd, size),
+            Event::Enter { surface, .. } if state.is_ground(&surface) => state.close = false,
             Event::Leave { surface, .. } => {
                 state.keys.held = None;
                 // Sway does not say it to the text input when no other window gets the keyboard. Left on, it
