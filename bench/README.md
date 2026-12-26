@@ -104,6 +104,8 @@ Ditto has no Linux or macOS build. CopyQ and ClipboardX have no Linux ARM64 buil
 
 With `desktop_build`, `desktop_mode` selects a package inventory, a setup check or a measurement. The setup check verifies screen access, the timer, the shortcut, search and clipboard recall after a restart. It cannot produce rankings. For measurements use `counts` as on Windows. Set `rivals` for the first run on a new machine or after changing the desktop timer, driver or a pin. Each worker tests the entire native field in order, then Clept. Otherwise it measures only Clept. The Windows baseline stays separate.
 
+`desktop_targets` defaults to all three native packages. Pass a JSON list such as `["linux-x86_64","linux-aarch64"]` or `["macos-arm64"]` to run a platform independently. The workflow maps these names to standard hosted machines. The rival list for a platform stays the same.
+
 The desktop timer reads the X11 root window on Ubuntu under Openbox and the main display on macOS. Times end when a screen capture returns. The same pixel judge, self-tests, trial counts, 300 ms copy intervals and recall checks apply. The artifacts include the last open and search frames as grayscale PGM files. Linux sums the private clean and dirty resident pages of the tool and its children. macOS sums their physical footprints. Compare memory only within a platform.
 
 The settings come from `windows/tools.json` with these changes for the native releases.

@@ -6,6 +6,9 @@ on:
       build_id:
         required: true
         type: string
+      targets:
+        required: true
+        type: string
       mode:
         required: true
         type: string
@@ -25,17 +28,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-26.04, ubuntu-24.04-arm, macos-15]
+        target: ${{ fromJSON(inputs.targets) }}
         count: ${{ fromJSON(inputs.mode == 'measure' && inputs.counts || '[500]') }}
-        include:
-          - runner: ubuntu-26.04
-            target: linux-x86_64
-          - runner: ubuntu-24.04-arm
-            target: linux-aarch64
-          - runner: macos-15
-            target: macos-arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-26.04","linux-aarch64":"ubuntu-24.04-arm","macos-arm64":"macos-15"}')[matrix.target] }}
     timeout-minutes: 350
+    env:
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -55,7 +53,7 @@ jobs:
           name: release-${{ matrix.target }}
           path: package
       - name: Inspect the native installations and display
-        run: python3 bench/desktop/packages.py ${{ matrix.target }}
+        run: python3 bench/desktop/packages.py "$TARGET"
       - name: Install X11 and application dependencies
         if: inputs.mode != 'packages' && runner.os == 'Linux'
         run: |
@@ -85,7 +83,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           RIVALS: ${{ inputs.rivals }}
         run: |
-          args=(python3 -u bench/desktop/measure.py "${{ matrix.target }}" "$MODE" "$COUNT" "$RIVALS")
+          args=(python3 -u bench/desktop/measure.py "$TARGET" "$MODE" "$COUNT" "$RIVALS")
           if [[ "$RUNNER_OS" == 'macOS' ]]; then
             caffeinate -di "${args[@]}"
           else
