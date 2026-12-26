@@ -85,7 +85,7 @@
       "install": "/S /D={folder}",
       "program": "EcoPaste.exe",
       "keys": "alt+c",
-      "focus": "ctrl+a,backspace",
+      "focus": "x,ctrl+a,backspace",
       "pick": "enter",
       "items": 0,
       "changed": [
