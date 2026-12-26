@@ -1027,14 +1027,10 @@ fn listen(window: AppHandle<History>) {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
         let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
-        #[cfg(windows)]
-        if shows.is_some() { clept::trace::tick("ipc"); }
         let list = window.clone();
         window.update_if(move |s, tx| {
             let changed = s.receive(message, tx);
             if let Some(spot) = shows {
-                #[cfg(windows)]
-                clept::trace::tick("place");
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
                 // Rune's `open` would also give it back the size it had before a drag.
                 if list.is_visible() {
@@ -1043,8 +1039,6 @@ fn listen(window: AppHandle<History>) {
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     list.open();
-                    #[cfg(windows)]
-                    clept::trace::tick("opening");
                 }
             }
             changed
@@ -1120,11 +1114,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
         #[cfg(windows)]
-        let app = app.on_window(windows::disable_transitions)
-          .on_frame_drawn(|rt| clept::trace::tick(if rt.state.open { "frame" } else { "hidden" }))
-          .on_window_focus(|_| clept::trace::tick("focus"))
-          .on_rest(|_, _| {
-            clept::trace::tick("rest");
+        let app = app.on_window(windows::disable_transitions).on_rest(|_, _| {
             windows::release_unused_heap();
             false
         });
