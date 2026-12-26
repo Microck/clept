@@ -63,28 +63,16 @@ pub struct Row {
 }
 
 pub fn row_at(index: [u8], at: u64) -> Row {
-    let search_at = at + ROW + read_uint(index, at + 36, 4)
+    let search_at = at + ROW + std.bytes.load_u32_le(index, at + 36).to_u64()
     Row {
         at
-        end: search_at + read_uint(index, at + 40, 4)
-        time: read_uint(index, at, 8)
-        hash: read_uint(index, at + 8, 8)
-        size: read_uint(index, at + 16, 8)
+        end: search_at + std.bytes.load_u32_le(index, at + 40).to_u64()
+        time: std.bytes.load_u64_le(index, at)
+        hash: std.bytes.load_u64_le(index, at + 8)
+        size: std.bytes.load_u64_le(index, at + 16)
         pinned: index[at + PINNED_AT] == 1
         search_at
     }
-}
-
-/// The rows of an index that is_whole() has checked, newest first.
-fn rows_of(index: [u8]) -> Vec<Row> {
-    let rows: Vec<Row> = []
-    let at = INDEX_HEAD
-    for _ in 0..read_uint(index, 4, 4) {
-        let row = row_at(index, at)
-        rows.push(row)
-        at = row.end
-    }
-    rows
 }
 
 fn hex(value: u64, digits: u64) -> str {
@@ -112,13 +100,6 @@ fn parse_name(name: str) -> Option<u64> {
     .Some(time)
 }
 
-fn has_hash(hashes: [u64], hash: u64) -> bool {
-    for seen in hashes {
-        if seen == hash { return true }
-    }
-    false
-}
-
 // ---- the index ---------------------------------------------------------------
 
 fn push_row(mut rows: std.bytes.Bytes, clip: Clip, time: u64, size: u64, pinned: bool) {
@@ -141,13 +122,13 @@ fn push_row(mut rows: std.bytes.Bytes, clip: Clip, time: u64, size: u64, pinned:
 /// Check the lengths once and, for the window, record the offsets as we go.
 fn check_rows(index: [u8], mut offsets: [u32]) -> bool {
     if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX1") { return false }
-    let count = read_uint(index, 4, 4)
+    let count = std.bytes.load_u32_le(index, 4).to_u64()
     if !offsets.is_empty() && count != offsets.len() { return false }
-    if std.hash.xxh64(index[INDEX_HEAD..], 0) != read_uint(index, 8, 8) { return false }
+    if std.hash.xxh64(index[INDEX_HEAD..], 0) != std.bytes.load_u64_le(index, 8) { return false }
     let at = INDEX_HEAD
     for i in 0..count {
         if index.len() - at < ROW { return false }
-        let texts = read_uint(index, at + 36, 4) + read_uint(index, at + 40, 4)
+        let texts = std.bytes.load_u32_le(index, at + 36).to_u64() + std.bytes.load_u32_le(index, at + 40).to_u64()
         if texts > index.len() - at - ROW { return false }
         if !offsets.is_empty() { offsets[i] = at.to_u32() }
         at += ROW + texts
@@ -160,12 +141,18 @@ fn is_whole(index: [u8]) -> bool {
     check_rows(index, mut none)
 }
 
-fn write_index(count: u64, rows: [u8]) needs { Files } fails { Failed } {
-    let index = std.bytes.Bytes.with_capacity(INDEX_HEAD + rows.len())
+/// Reserve the header before adding rows so the final count and checksum need no second buffer.
+fn new_index(capacity: u64) -> std.bytes.Bytes {
+    let index = std.bytes.Bytes.with_capacity(capacity)
     index.push_bytes(b"CLX1")
-    index.push_u32_le(count.to_u32())
-    index.push_u64_le(std.hash.xxh64(rows, 0))
-    index.push_bytes(rows)
+    index.resize(INDEX_HEAD, 0)
+    index
+}
+
+fn write_index(mut index: std.bytes.Bytes, count: u64) needs { Files } fails { Failed } {
+    let checksum = std.hash.xxh64(index.view_range(INDEX_HEAD, index.len()), 0)
+    index.put_u32_le(4, count.to_u32())
+    index.put_u64_le(8, checksum)
     Files.write("index", index)?
 }
 
@@ -186,33 +173,32 @@ fn clip_files() -> Vec<(u64, bool)> needs { Files } fails { Failed } {
 /// and the newest copy within that wins.
 fn rebuild() -> std.bytes.Bytes needs { Files } fails { Failed } {
     let files = clip_files()?
-    let pinned_hashes: Vec<u64> = []
-    let seen: Vec<u64> = []
+    let pinned_hashes: Set<u64> = Set.new()
+    let seen: Set<u64> = Set.with_capacity(files.len())
     for file in files {
         let (time, pinned) = file
         if !pinned { continue }
         let name = clip_name(true, time)
         let bytes = Files.read(name) ?? continue
         let clip = parse_clip(bytes) ?? continue
-        if !has_hash(pinned_hashes, clip.hash) { pinned_hashes.push(clip.hash) }
+        let _ = pinned_hashes.insert(clip.hash)
     }
-    let rows = std.bytes.Bytes.new()
+    let index = new_index(INDEX_HEAD + files.len() * ROW)
     let count: u64 = 0
     for file in files {
         let (time, pinned) = file
         let name = clip_name(pinned, time)
         let bytes = Files.read(name) ?? continue
         let clip = parse_clip(bytes) ?? continue
-        if (!pinned && has_hash(pinned_hashes, clip.hash)) || has_hash(seen, clip.hash) {
+        if (!pinned && pinned_hashes.contains(clip.hash)) || !seen.insert(clip.hash) {
             let _ = try Files.remove(name)
             continue
         }
-        seen.push(clip.hash)
-        push_row(mut rows, clip, time, bytes.len(), pinned)
+        push_row(mut index, clip, time, bytes.len(), pinned)
         count += 1
     }
-    write_index(count, rows)?
-    Files.read("index")?
+    write_index(mut index, count)?
+    index
 }
 
 fn load() -> std.bytes.Bytes needs { Files } fails { Failed } {
@@ -229,7 +215,7 @@ pub fn open() needs { Files } fails { Failed } {
         return
     }
     let files = clip_files()?
-    let same = read_uint(index, 4, 4) == files.len()
+    let same = std.bytes.load_u32_le(index, 4).to_u64() == files.len()
     let at = INDEX_HEAD
     for i in 0..files.len() {
         if !same { break }
@@ -250,11 +236,12 @@ pub fn list() -> std.bytes.Bytes needs { Files } fails { Failed } { load()? }
 pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
     let clip = parse_clip(bytes)?
     let index = load()?
-    let old_rows = rows_of(index)
-
     let pinned = false
     let newest = time
-    for row in old_rows {
+    let at = INDEX_HEAD
+    while at < index.len() {
+        let row = row_at(index, at)
+        at = row.end
         if row.hash == clip.hash {
             pinned = pinned || row.pinned
             continue
@@ -268,15 +255,22 @@ pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Fail
     let new_name = clip_name(pinned, newest)
     Files.write(new_name, bytes)?
 
-    let rows = std.bytes.Bytes.with_capacity(index.len() + bytes.len() / 8 + 512)
-    push_row(mut rows, clip, newest, bytes.len(), pinned)
+    let next = new_index(index.len() + ROW + PREVIEW_MAX + SEARCH_MAX)
+    push_row(mut next, clip, newest, bytes.len(), pinned)
     let kept: u64 = 1
     let items: u64 = if pinned { 0 } else { 1 }
     let total = if pinned { 0 } else { bytes.len() }
     let evicting = false
-    for row in old_rows {
+    // Copy consecutive rows together. Usually the whole old list is one span.
+    let from = INDEX_HEAD
+    at = INDEX_HEAD
+    while at < index.len() {
+        let row = row_at(index, at)
+        at = row.end
         if row.hash == clip.hash {
             if name_of(row) != new_name { let _ = try Files.remove(name_of(row)) }
+            next.push_bytes(index.view_range(from, row.at))
+            from = row.end
             continue
         }
         let too_big = row.size > limits.bytes || total > limits.bytes - row.size
@@ -286,16 +280,20 @@ pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Fail
             evicting = true
             // The new clip is safe already. A file that will not go keeps its row, and the next
             // save tries again.
-            if (try Files.remove(name_of(row))).is_ok() { continue }
+            if (try Files.remove(name_of(row))).is_ok() {
+                next.push_bytes(index.view_range(from, row.at))
+                from = row.end
+                continue
+            }
         }
         if !row.pinned {
             items += 1
             if total <= U64_MAX - row.size { total += row.size } else { total = U64_MAX }
         }
-        rows.push_bytes(index.view_range(row.at, row.end))
         kept += 1
     }
-    write_index(kept, rows)?
+    next.push_bytes(index.view_range(from, index.len()))
+    write_index(mut next, kept)?
 }
 
 @derive(Copy)
@@ -304,47 +302,53 @@ pub enum Change { Remove, Pin, Unpin }
 /// Changes the clip with this hash.
 pub fn change(hash: u64, what: Change) needs { Files } fails { Failed, Missing } {
     let index = load()?
-    let rows = std.bytes.Bytes.with_capacity(index.len())
-    let kept: u64 = 0
-    let found = false
-    for row in rows_of(index) {
-        let start = rows.len()
-        rows.push_bytes(index.view_range(row.at, row.end))
-        kept += 1
+    let at = INDEX_HEAD
+    while at < index.len() {
+        let row = row_at(index, at)
+        at = row.end
         if row.hash != hash { continue }
-        found = true
+        let count = std.bytes.load_u32_le(index, 4).to_u64()
         if what is .Remove {
             Files.remove(name_of(row))?
-            rows.truncate(start)
-            kept -= 1
-            continue
+            let tail = index.len() - row.end
+            index.copy_within(row.at, row.end, tail)
+            index.truncate(row.at + tail)
+            write_index(mut index, count - 1)?
+            return
         }
         let pin = what is .Pin
         if pin != row.pinned {
             Files.rename(name_of(row), clip_name(pin, row.time))?
-            rows.set(start + PINNED_AT, if pin { 1 } else { 0 })
+            index.set(row.at + PINNED_AT, if pin { 1 } else { 0 })
+            write_index(mut index, count)?
         }
+        return
     }
-    if !found { fail Missing { hash } }
-    write_index(kept, rows)?
+    fail Missing { hash }
 }
 
 /// Removes everything that is not pinned. When a file will not go, the others still do, and it
 /// keeps its row.
 pub fn clear() needs { Files } fails { Failed } {
     let index = load()?
-    let rows = std.bytes.Bytes.new()
+    let end = INDEX_HEAD
     let kept: u64 = 0
     let stuck: Option<Failed> = .None
-    for row in rows_of(index) {
+    let at = INDEX_HEAD
+    while at < index.len() {
+        let row = row_at(index, at)
+        at = row.end
         if !row.pinned {
             let gone = try Files.remove(name_of(row))
             if gone is .Err(why) { stuck = .Some(why) } else { continue }
         }
-        rows.push_bytes(index.view_range(row.at, row.end))
+        let len = row.end - row.at
+        if end != row.at { index.copy_within(end, row.at, len) }
+        end += len
         kept += 1
     }
-    write_index(kept, rows)?
+    index.truncate(end)
+    write_index(mut index, kept)?
     if stuck is .Some(why) { fail why }
 }
 
@@ -369,8 +373,8 @@ fn filter_rows(index: [u8], query: str, mut offsets: [u32]) -> u64 {
     let found: u64 = 0
     for i in 0..offsets.len() {
         let at = offsets[i].to_u64()
-        let from = at + ROW + read_uint(index, at + 36, 4)
-        let end = from + read_uint(index, at + 40, 4)
+        let from = at + ROW + std.bytes.load_u32_le(index, at + 36).to_u64()
+        let end = from + std.bytes.load_u32_le(index, at + 40).to_u64()
         let hit = true
         for word in words {
             if std.bytes.find(index, from, end, word) == end {

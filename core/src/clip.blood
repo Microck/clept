@@ -33,22 +33,14 @@ pub struct Clip {
     hash: u64
 }
 
-pub fn read_uint(bytes: [u8], at: u64, len: u64) -> u64 {
-    let value: u64 = 0
-    for i in 0..len {
-        value = value | (bytes[at + i].to_u64() << (i * 8))
-    }
-    value
-}
-
 /// Checks every length, so that nothing later has to.
 pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
     if bytes.len() < CLIP_HEAD || !std.slice.eq(bytes[0..4], b"CLP1") { fail BadClip { why: "not a clip" } }
     let kind = bytes[4]
     if kind < 1 || kind > 3 { fail BadClip { why: "unknown kind" } }
-    let formats = read_uint(bytes, 6, 2)
+    let formats = std.bytes.load_u16_le(bytes, 6).to_u64()
     if formats == 0 { fail BadClip { why: "no formats" } }
-    let text_len = read_uint(bytes, 16, 4)
+    let text_len = std.bytes.load_u32_le(bytes, 16).to_u64()
     if text_len > bytes.len() - CLIP_HEAD { fail BadClip { why: "text runs past the end" } }
     let text = std.text.from_utf8_lossy(bytes[CLIP_HEAD..CLIP_HEAD + text_len])
 
@@ -56,8 +48,8 @@ pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
     let hash: u64 = 0
     for i in 0..formats {
         if bytes.len() - at < FORMAT_HEAD { fail BadClip { why: "format runs past the end" } }
-        let name_len = read_uint(bytes, at, 2)
-        let data_len = read_uint(bytes, at + 2, 8)
+        let name_len = std.bytes.load_u16_le(bytes, at).to_u64()
+        let data_len = std.bytes.load_u64_le(bytes, at + 2)
         at += FORMAT_HEAD
         if name_len > bytes.len() - at { fail BadClip { why: "format name runs past the end" } }
         at += name_len
@@ -68,8 +60,8 @@ pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
     if at != bytes.len() { fail BadClip { why: "bytes left over" } }
     Clip {
         kind
-        width: read_uint(bytes, 8, 4).to_u32()
-        height: read_uint(bytes, 12, 4).to_u32()
+        width: std.bytes.load_u32_le(bytes, 8)
+        height: std.bytes.load_u32_le(bytes, 12)
         text
         hash
     }

@@ -26,7 +26,7 @@ priv fn push_format(mut out: std.bytes.Bytes, name: str, data: str) {
 }
 
 priv fn search(index: [u8], query: str) -> Vec<u32> {
-    let rows = Vec.filled(read_uint(index, 4, 4), 0u32)
+    let rows = Vec.filled(std.bytes.load_u32_le(index, 4).to_u64(), 0u32)
     assert check_rows(index, mut rows)
     let kept = filter_rows(index, query, mut rows)
     rows.truncate(kept)
@@ -111,6 +111,24 @@ test "pins survive limits, clearing and being copied again" {
         change(hash_of("keep"), .Unpin)?
         clear()?
         assert shown(list()?) == ""
+    }
+}
+
+test "removing and evicting rows preserves both sides of each gap" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        for i in 1..=7 { save(text_clip("row $i", ""), i * 1000, ROOMY)? }
+        change(hash_of("row 1"), .Pin)?
+        change(hash_of("row 3"), .Pin)?
+        change(hash_of("row 6"), .Pin)?
+        change(hash_of("row 5"), .Remove)?
+        assert shown(list()?) == "row 7|*row 6|row 4|*row 3|row 2|*row 1"
+        save(text_clip("row 4", ""), 8000, Limits { items: 2, ..ROOMY })?
+        assert shown(list()?) == "row 4|row 7|*row 6|*row 3|*row 1"
+        clear()?
+        assert shown(list()?) == "*row 6|*row 3|*row 1"
+        assert Files.list("clips")?.is_empty()
+        assert Files.list("pins")?.len() == 3
     }
 }
 
@@ -239,9 +257,10 @@ test "high timestamps round trip and u64 max does not trap" {
         save(clip, high, ROOMY)?
         Files.remove("index")?
         open()?
-        let rows = rows_of(list()?)
+        let index = list()?
+        let rows = search(index, "")
         assert rows.len() == 1
-        assert rows[0].time == high
+        assert row_at(index, rows[0].to_u64()).time == high
         save(clip, high, ROOMY)?
         assert read_clip(hash_of("future"))? == clip
 
