@@ -90,6 +90,13 @@ struct Screen {
     height: usize,
 }
 
+struct Controls<'a> {
+    show: Chord,
+    focus: &'a str,
+    pick: &'a str,
+    dismiss: Chord,
+}
+
 enum Action<'a> {
     Press(&'a Chord, u64),
     Panel { late: bool },
@@ -99,7 +106,10 @@ enum Action<'a> {
 impl Screen {
     fn start(cover: bool) -> Self {
         let (mut width, mut height) = (0, 0);
-        assert!(unsafe { setup(&mut width, &mut height, cover) }, "desktop unavailable");
+        assert!(
+            unsafe { setup(&mut width, &mut height, cover) },
+            "desktop unavailable"
+        );
         let screen = Self { width, height };
         if cover {
             screen.ready();
@@ -189,10 +199,10 @@ impl Screen {
         (before, drawn)
     }
 
-    fn close(&self, empty: &[u8]) -> Option<usize> {
+    fn close(&self, empty: &[u8], dismiss: &Chord) -> Option<usize> {
         let open = difference(empty, &self.shot());
         for attempt in 1..=4 {
-            Chord::parse("escape").press(HOLD);
+            dismiss.press(HOLD);
             for _ in 0..20 {
                 if difference(empty, &self.shot()) <= open / 5 {
                     return Some(attempt);
@@ -220,24 +230,24 @@ impl Screen {
         }
     }
 
-    fn search_field(&self, keys: &Chord, focus: &str) -> Vec<u8> {
+    fn search_field(&self, keys: &Controls) -> Vec<u8> {
         self.ready();
         let empty = self.shot();
-        keys.press(HOLD);
+        keys.show.press(HOLD);
         wait(800);
         self.settle();
-        if focus != "-" {
-            sequence(focus, TYPE, 250);
+        if keys.focus != "-" {
+            sequence(keys.focus, TYPE, 250);
             wait(800);
             self.settle();
         }
         empty
     }
 
-    fn measure(&self, what: &str, keys: &Chord, focus: &str, count: usize, runs: usize) {
+    fn measure(&self, what: &str, keys: &Controls, count: usize, runs: usize) {
         for run in 0..runs {
             let (empty, drawn) = if what == "search" {
-                let empty = self.search_field(keys, focus);
+                let empty = self.search_field(keys);
                 let number = (count / 20 + run * count * 9 / 10 / runs) / 10 * 10 + 3;
                 let query = format!("ref{number:05}");
                 let (start, last) = query.split_at(query.len() - 1);
@@ -245,11 +255,12 @@ impl Screen {
                 self.settle();
                 (
                     empty,
-                    self.watch(Action::Press(&Chord::parse(last), TYPE), Some(what)).1,
+                    self.watch(Action::Press(&Chord::parse(last), TYPE), Some(what))
+                        .1,
                 )
             } else {
                 self.ready();
-                self.watch(Action::Press(keys, HOLD), Some(what))
+                self.watch(Action::Press(&keys.show, HOLD), Some(what))
             };
             if let Some(Drawn {
                 first_ms,
@@ -260,27 +271,29 @@ impl Screen {
             }) = drawn
             {
                 let pid = unsafe { owner(x, y) };
-                let escapes = self.close(&empty).map_or("null".into(), |n| n.to_string());
+                let escapes = self
+                    .close(&empty, &keys.dismiss)
+                    .map_or("null".into(), |n| n.to_string());
                 println!(
                     r#"{{"run":{run},"first_ms":{first_ms:.2},"drawn_ms":{drawn_ms:.2},"changed":{changed},"detail":{detail},"pid":{pid},"escapes":{escapes}}}"#
                 );
             } else {
                 println!(r#"{{"run":{run},"drawn_ms":null,"escapes":null,"pid":0}}"#);
-                self.close(&empty);
+                self.close(&empty, &keys.dismiss);
             }
         }
     }
 
-    fn recall(&self, keys: &Chord, focus: &str, pick: &str, count: usize, runs: usize) {
+    fn recall(&self, keys: &Controls, count: usize, runs: usize) {
         for run in 0..runs {
             let number = run * (count - 1) / (runs - 1);
             let number = if number % 10 == 9 { number - 1 } else { number };
-            let empty = self.search_field(keys, focus);
+            let empty = self.search_field(keys);
             type_text(&format!("ref{number:05}"));
             wait(800);
             self.settle();
             self.save(&format!("pick-{number:05}"), &self.shot());
-            sequence(pick, HOLD, 300);
+            sequence(keys.pick, HOLD, 300);
             let wanted = text(number);
             let start = Instant::now();
             let found = loop {
@@ -294,7 +307,7 @@ impl Screen {
             };
             println!(r#"{{"run":{run},"clip":{number},"found":{found}}}"#);
             if difference(&empty, &self.shot()) > SMALL * 40 {
-                self.close(&empty);
+                self.close(&empty, &keys.dismiss);
             }
         }
     }
@@ -362,13 +375,18 @@ fn main() {
         "selftest" => screen.selftest(),
         "fill" => fill(args[2].parse().unwrap(), args[3].parse().unwrap()),
         "floor" | "open" | "search" | "recall" => {
-            let keys = Chord::parse(&args[2]);
-            let count = args[5].parse().unwrap();
-            let runs = args[6].parse().unwrap();
+            let keys = Controls {
+                show: Chord::parse(&args[2]),
+                focus: &args[3],
+                pick: &args[4],
+                dismiss: Chord::parse(&args[5]),
+            };
+            let count = args[6].parse().unwrap();
+            let runs = args[7].parse().unwrap();
             if cmd == "recall" {
-                screen.recall(&keys, &args[3], &args[4], count, runs);
+                screen.recall(&keys, count, runs);
             } else {
-                screen.measure(cmd, &keys, &args[3], count, runs);
+                screen.measure(cmd, &keys, count, runs);
             }
         }
         _ => panic!("unknown command"),

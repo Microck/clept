@@ -116,4 +116,8 @@ The settings come from `windows/tools.json` with these changes for the native re
 | Ropy | Ctrl+Shift+D | Ctrl+Shift+D |
 | ClipboardX | Alt+V | Cmd+Shift+V |
 
-The worker uses a temporary home for each tool. CopyQ reads the two settings files under `COPYQ_SETTINGS_PATH`. Clept reads its settings in `CLEPT_DIR` and uses an unlocked desktop keyring. ClipboardX starts with `--silent`. On X11 it opens in the centre and hides on blur so that the docked strip does not take the next search out of the list. In a macOS search field Cmd+A selects the text. The timer checks which window would receive a click at the centre of the change, without clicking it. No job changes screen recording or accessibility permissions.
+Each tool gets a temporary home and, on macOS, a fresh unlocked keychain. The Mac stays awake for the run. Clept reads its settings in `CLEPT_DIR` and encrypts the history. CopyQ reads its two files under `COPYQ_SETTINGS_PATH`. On macOS its usual 500 ms polling interval and 5,000 ms tolerance can skip several copies. The worker sets `COPYQ_CLIPBOARD_MONITOR_INTERVAL_MS=100` and `COPYQ_CLIPBOARD_MONITOR_TOLERANCE_MS=0` so it can observe copies 300 ms apart.
+
+ClipboardX starts with `--silent`. On X11 it opens in the centre and hides on blur so that the docked strip does not take the next search out of the list. Its passive panel leaves keyboard focus in the previous app. The timer presses Alt+V again to dismiss it after timing and checks that the original screen returns, just as it does with Escape for other tools.
+
+In a macOS search field Cmd+A selects the text. The timer checks which window would receive a click at the centre of the change, without clicking it. Only processes traced to the installed application during a trial count, including helpers that exit when the window closes. No job changes screen recording or accessibility permissions.

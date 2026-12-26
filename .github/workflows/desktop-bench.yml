@@ -87,7 +87,7 @@ jobs:
         run: |
           args=(python3 -u bench/desktop/measure.py "${{ matrix.target }}" "$MODE" "$COUNT" "$RIVALS")
           if [[ "$RUNNER_OS" == 'macOS' ]]; then
-            "${args[@]}"
+            caffeinate -di "${args[@]}"
           else
             export HOME="$(mktemp -d)" XDG_RUNTIME_DIR="$(mktemp -d)" XDG_SESSION_TYPE=x11
             xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- bash -ec '

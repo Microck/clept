@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import secrets
 import signal
 import subprocess
 import sys
@@ -36,6 +37,7 @@ def settings(name, home, count):
     tool = gate.load(gate.TOOLS)["tools"][name]
     items = max(count, tool["items"])
     keys, focus, pick = tool["keys"], tool["focus"], tool["pick"]
+    dismiss = "escape"
     if name == "clept":
         keys = "ctrl+alt+v" if MAC else "super+v"
     elif MAC and name == "clipboardx":
@@ -45,6 +47,7 @@ def settings(name, home, count):
         tool["changed"][0] = "Show/hide main window uses Cmd+Shift+E."
     elif not MAC and name == "clipboardx":
         tool["changed"].append("Open in the centre and hide on blur instead of docking a strip on the right.")
+        dismiss = keys
     if MAC:
         focus = focus.replace("ctrl+", "cmd+")
 
@@ -64,9 +67,24 @@ def settings(name, home, count):
     env = {key: os.environ[key] for key in ("PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "DISPLAY", "XAUTHORITY",
                                             "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE") if key in os.environ}
     env.update(HOME=str(home), CLEPT_DIR=str(paths["clept"]), COPYQ_SETTINGS_PATH=str(config))
+    if MAC and name == "copyq":
+        env.update(COPYQ_CLIPBOARD_MONITOR_INTERVAL_MS="100", COPYQ_CLIPBOARD_MONITOR_TOLERANCE_MS="0")
+        tool["changed"].append("Poll the pasteboard every 100 ms with zero tolerance to keep up with 300 ms copies.")
     if not MAC:
         env.update(XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data), XDG_CACHE_HOME=str(home / ".cache"))
-    return tool, items, [keys, focus, pick, count], env
+    return tool, items, [keys, focus, pick, dismiss, count], env
+
+
+def keychain(home, env):
+    path = home / "Library/Keychains/login.keychain-db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    password = secrets.token_hex()
+    for args in (["create-keychain", "-p", password], ["set-keychain-settings", "-lut", "21600"],
+                 ["unlock-keychain", "-p", password], ["list-keychains", "-d", "user", "-s"],
+                 ["default-keychain", "-d", "user", "-s"]):
+        if subprocess.call(["security", *args, path], env=env):
+            raise RuntimeError(f"Failed to prepare disposable keychain at {args[0]}")
+    return path
 
 
 def processes(folder):
@@ -117,7 +135,7 @@ def samples(folder, out, name):
             time.sleep(5)
 
 
-def timer(folder, out, command, *args):
+def timer(folder, out, programs, command, *args):
     print(folder.name, command, *args, flush=True)
     exe = Path(os.environ["RUNNER_TEMP"]) / TIMER
     with subprocess.Popen([exe, command, *map(str, args)], cwd=out, text=True, stdout=subprocess.PIPE) as child:
@@ -128,6 +146,8 @@ def timer(folder, out, command, *args):
                 if "pid" in row:
                     owners = {child.pid: TIMER} if command == "floor" else processes(folder)
                     row["top"] = owners.get(row["pid"], "unknown")
+                    if command != "floor":
+                        programs.update(owners.values())
                 print(json.dumps(row), file=stream, flush=True)
                 print(row, flush=True)
                 rows.append(row)
@@ -171,6 +191,7 @@ def exercise(applications, name, count, environment, check):
     command = [exe] + tool.get("arguments", "").split()
     log = (out / "app.log").open("ab")
     children = []
+    programs = set()
 
     def start():
         process = subprocess.Popen(command, cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -199,13 +220,16 @@ def exercise(applications, name, count, environment, check):
         gate.require(not processes(folder), f"{name} is still running")
 
     def run(command, *args):
-        return timer(folder, out, command, *args)
+        return timer(folder, out, programs, command, *args)
 
     if not check or name == "clept":
         tests = run("selftest")
-        floor = run("floor", "ctrl+shift+k", "-", "-", count, PLAN["opens"])
+        floor = run("floor", "ctrl+shift+k", "-", "-", "escape", count, PLAN["opens"])
         gate.require(len(tests) == gate.SELFTESTS and all(row["passed"] for row in tests), "Timer failed its self-test")
         gate.times({"trials": {"floor": floor}}, "floor", PLAN["opens"], {TIMER})
+    if MAC:
+        login = keychain(home, env)
+        subprocess.run(["pbcopy"], input=b"", check=True)
     try:
         start()
         run("fill", count, PLAN["gap_ms"])
@@ -220,13 +244,14 @@ def exercise(applications, name, count, environment, check):
         if not check:
             time.sleep(20)
             samples(folder, out, "used")
-        programs = sorted(set(processes(folder).values()))
         recall = run("recall", *steps, 2 if check else gate.RECALLS)
     finally:
         try:
             stop()
         finally:
             log.close()
+            if MAC:
+                subprocess.run(["security", "delete-keychain", login], env=env, check=True)
 
     if check:
         check_run = {"trials": {"open": opened, "search": searched}}
@@ -236,7 +261,7 @@ def exercise(applications, name, count, environment, check):
         return
     info = gate.load(EVIDENCE / f"{name}.json")
     info.update(schema=1, count=count, plan=PLAN, items=items, keys=steps[0], focus=steps[1], pick=steps[2],
-                processes=programs, changed=tool["changed"])
+                dismiss=steps[3], processes=sorted(programs), changed=tool["changed"])
     (out / "run.json").write_text(json.dumps(info, indent=2))
     print(gate.measure(gate.read_run(out), floor_program=TIMER), flush=True)
 
