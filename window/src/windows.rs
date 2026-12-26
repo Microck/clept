@@ -38,7 +38,7 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
 /// Rune maps system fallback fonts lazily with `MapViewOfFile`. On cold OS disks, first-use
 /// random 4 KiB page faults into `glyf`/`COLR`/`GSUB` tables can stall the UI thread for
 /// seconds; sequential standby prefetching warms those mapped files off-thread after
-/// `Tx::prepare_text` discovers them.
+/// measuring the first page discovers them.
 pub fn prefetch_mapped_fonts() {
     use std::collections::HashSet;
     use std::ffi::c_void;
@@ -84,7 +84,7 @@ pub fn prefetch_mapped_fonts() {
         let mut seen: HashSet<String> = HashSet::new();
         let mut name_buf = [0u16; 512];
 
-        // Rune maps synchronous fallbacks during `prepare_text` and async fallbacks (CJK weights,
+        // Rune maps synchronous fallbacks during measurement and async fallbacks (CJK weights,
         // Segoe UI Emoji) shortly after. Re-scan briefly to catch late cold-disk mappings, then
         // exit so no idle thread stays alive.
         for delay_ms in [250u64, 750, 2000, 5000] {

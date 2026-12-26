@@ -126,7 +126,7 @@ impl List {
     pub fn take(&self, message: ToWindow) -> Option<ToWindow> {
         let rest = match &message {
             ToWindow::Settings(_) => Some(message.clone()),
-            ToWindow::List(_) | ToWindow::Preview { .. } | ToWindow::Show(Page::List(_)) => None,
+            ToWindow::List(_) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List(_)) => None,
             ToWindow::WinV | ToWindow::Show(Page::Settings) => return Some(message),
         };
         let opens = matches!(message, ToWindow::Show(_));
@@ -577,7 +577,6 @@ impl Thread {
 
     /// Ends only with an error.
     fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let mut warm = false;
         loop {
             self.queue.dispatch_pending(&mut self.state)?;
             while let TryRecv::Item(order) = self.orders.try_recv() {
@@ -585,17 +584,15 @@ impl Thread {
                     Order::Hear(message) => (false, message),
                     Order::Open(message) => (true, message),
                 };
-                // Asked for again while it is open, the list stays, as its own text cursor is the one in use.
-                let settings = matches!(message, ToWindow::Settings(_));
-                let first = !warm && matches!(message, ToWindow::List(_));
-                if !self.list.update_if(|list, tx| list.receive(message, tx)) {
-                    continue;
-                }
-                if first {
+                if matches!(message, ToWindow::Prepare) {
                     // Load the fonts before the first key press without allocating a surface.
                     self.list.frame(0.0);
                     self.list.rest();
-                    warm = true;
+                    continue;
+                }
+                let settings = matches!(message, ToWindow::Settings(_));
+                if !self.list.update_if(|list, tx| list.receive(message, tx)) {
+                    continue;
                 }
                 if settings {
                     self.be_method();

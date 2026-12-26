@@ -14,6 +14,8 @@ use crate::store::{Change, ListCursor, Store};
 pub enum ToWindow {
     /// The bytes of an Index.
     List(Vec<u8>),
+    /// The tray has finished loading its initial history and no shortcut is waiting.
+    Prepare,
     /// The answer to ToTray::Preview. None when the clip has none.
     Preview { request: PreviewRequest, preview: Option<Preview> },
     Settings(Panel),
@@ -164,6 +166,7 @@ impl ToWindow {
     pub fn send(&self, out: &mut impl Write) -> Result<(), Error> {
         match self {
             ToWindow::List(index) => send(out, format!("list {}", index.len()), index),
+            ToWindow::Prepare => send(out, "prepare".into(), &[]),
             ToWindow::Preview { request, preview: None } => send(out, format!("no-preview {request}"), &[]),
             ToWindow::Preview { request, preview: Some(Preview { size, rgba }) } => {
                 send(out, format!("preview {request} {} {}", size.0, size.1), rgba)
@@ -188,6 +191,7 @@ impl ToWindow {
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
             Some("list") => ToWindow::List(words.rest(input)?),
+            Some("prepare") => ToWindow::Prepare,
             Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
                 let request = words.preview_request()?;
@@ -371,6 +375,7 @@ mod tests {
         let to_window = [
             ToWindow::List(b"rows\nand rows".to_vec()),
             ToWindow::List(vec![7; 100_000]),
+            ToWindow::Prepare,
             ToWindow::Preview { request, preview: None },
             ToWindow::Preview { request, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
             ToWindow::Settings(panel),

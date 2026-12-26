@@ -117,7 +117,10 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
 pub fn load() -> bool {
     // Before the window's process starts, as that one gets to know whether it worked.
     set_hotkey();
-    let loaded = load_window(&mut lock(&PICKER));
+    let loaded = {
+        let mut picker = lock(&PICKER);
+        load_window(&mut picker).and_then(|_| picker.send(&ToWindow::Prepare))
+    };
     if let Err(why) = &loaded {
         alert(&format!("Clept cannot start its window.\n\n{why}"));
     }

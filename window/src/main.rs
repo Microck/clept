@@ -48,6 +48,10 @@ const PREVIEW: (f32, f32) = (160.0, 56.0);
 const PREVIEW_ROOM: f32 = 560.0;
 const FIELD: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 const TEXT: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
+// Rune ef7675f5d7 reads PingFangUI.ttc (~59 MB) into the heap (anomalyco/rune#10117).
+// Use the same memory-mapped CJK face for the font worker and the list.
+#[cfg(target_os = "macos")]
+const HAN_FONT: &str = "Hiragino Sans GB";
 const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
 /// Every digit as wide as the others, so ages line up.
 const NUMBERS: TextStyle = SMALL.features("'tnum' 1");
@@ -261,8 +265,6 @@ struct History {
     #[cfg(windows)]
     focus_after_paint: Cell<bool>,
     idle: Option<Idle>,
-    /// Whether the initial hidden list has warmed Rune's text layout and fallback fonts.
-    prepared: bool,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
 }
@@ -295,7 +297,6 @@ impl History {
             #[cfg(windows)]
             focus_after_paint: Cell::new(false),
             idle: None,
-            prepared: false,
             close,
         }
     }
@@ -312,6 +313,10 @@ impl History {
                     self.query.clear();
                 }
                 self.search();
+            }
+            ToWindow::Prepare => {
+                self.prepare_fonts();
+                return false;
             }
             ToWindow::Preview { request, preview } => {
                 // The window may have closed since, or shown so many others that this one is gone.
@@ -343,14 +348,9 @@ impl History {
                 self.move_to(0, tx);
                 // Start decoding the visible images while the OS places and focuses
                 // the window. Layout reuses these requests and adjusts for scale.
-                let mut room = self.size.get().1 - FIELD_HEIGHT - 1.0;
-                for &at in self.index.matches() {
-                    if room <= 0.0 { break }
-                    if self.index.kind(at) == Kind::Image {
+                for (at, kind) in self.first_page(self.size.get().1) {
+                    if kind == Kind::Image {
                         self.preview(self.index.row(at), tx.scale());
-                        room -= PICTURE_ROW_HEIGHT;
-                    } else {
-                        room -= ROW_HEIGHT;
                     }
                 }
             }
@@ -398,6 +398,41 @@ impl History {
 
     fn height(&self, at: usize) -> f32 {
         if self.index.kind(self.index.matches()[at]) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
+    }
+
+    /// Include the last row even if only part of it fits.
+    fn first_page(&self, height: f32) -> impl Iterator<Item = (u32, Kind)> {
+        let room = height - FIELD_HEIGHT - 1.0;
+        self.index.matches().iter().scan(room, |left, &at| {
+            if *left <= 0.0 { return None }
+            let kind = self.index.kind(at);
+            *left -= if kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT };
+            Some((at, kind))
+        })
+    }
+
+    /// Rune's idle text preparation waits for a first frame. The hidden window
+    /// has none, so let a worker fault in the fallback fonts the list will use.
+    fn prepare_fonts(&self) {
+        let mut sample = String::new();
+        for (at, kind) in self.first_page(self.panel.settings.size.1.into()) {
+            if kind == Kind::Image { continue }
+            let row = self.index.row(at);
+            let label = describe(&row).0;
+            if !label.is_ascii() {
+                sample.push_str(label);
+                sample.push(' ');
+            }
+        }
+        if sample.is_empty() { return }
+        std::thread::spawn(move || {
+            let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
+            #[cfg(target_os = "macos")]
+            text.set_script_fallback(*b"Hani", HAN_FONT);
+            text.measure(&sample, TEXT, 1.0);
+            #[cfg(windows)]
+            windows::prefetch_mapped_fonts();
+        });
     }
 
     fn move_to(&mut self, at: usize, tx: &mut Tx) {
@@ -1088,15 +1123,6 @@ fn listen(window: AppHandle<History>) {
         let list = window.clone();
         window.update_if(move |s, tx| {
             let changed = s.receive(message, tx);
-            // Shape the first rows while the native window is hidden. The Wayland host
-            // has its own first frame and never passes the list through this loop.
-            if !s.prepared && !s.open && !s.index.matches().is_empty() {
-                s.prepared = true;
-                let (width, height) = s.panel.settings.size;
-                tx.prepare_text(view, Some((f32::from(width), f32::from(height))));
-                #[cfg(windows)]
-                windows::prefetch_mapped_fonts();
-            }
             if let Some(spot) = shows {
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
                 // Rune's `open` would also give it back the size it had before a drag.
@@ -1177,11 +1203,8 @@ fn main() {
             // would follow a pointer that no longer holds it.
             .pointer_dispatch(PointerDispatch::Immediate)
             .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
-        // Rune ef7675f5d7 reads PingFangUI.ttc (~59 MB) from FontServices.framework into heap instead of
-        // mmapping it (anomalyco/rune#10117). Hiragino Sans GB lives in /System/Library/Fonts and mmaps at
-        // zero heap cost. Remove once Rune mmaps FontServices.framework.
         #[cfg(target_os = "macos")]
-        let app = app.script_fallback(*b"Hani", "Hiragino Sans GB");
+        let app = app.script_fallback(*b"Hani", HAN_FONT);
         // Windows starts text services when the picker takes focus. Give
         // DWM the frame first so it can present it while those services start.
         #[cfg(windows)]
@@ -1492,7 +1515,7 @@ mod tests {
             store.save(&image, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
         }
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
-        list.prepare_text(super::view, (560.0, 240.0));
+        assert!(!list.update_if(|s, tx| s.receive(ToWindow::Prepare, tx)));
         list.frame(0.0);
         assert!(!list.state.open);
         assert_eq!(list.state.index.matches().len(), 12);
