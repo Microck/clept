@@ -269,6 +269,9 @@ impl History {
         match message {
             ToWindow::List(index) => {
                 self.index = Index::from_bytes(index);
+                if !self.open {
+                    self.query.clear();
+                }
                 self.search();
                 // Windows creates the window hidden so startup skips Frame 1. Warming the initial
                 // list's text ahead of time moves cold system-font mapping and async fallback
@@ -300,13 +303,16 @@ impl History {
             ToWindow::WinV => {}
             ToWindow::Show(Page::List(_)) => {
                 self.open = true;
+                let filtered = !self.query.text.is_empty();
                 self.query.clear();
                 self.query.focused = true;
                 self.marked.clear();
                 self.pointing = false;
                 self.pointer = None;
                 self.over = None;
-                self.search();
+                if filtered {
+                    self.search();
+                }
                 self.move_to(0, tx);
             }
             ToWindow::Show(Page::Settings) => self.open_settings(tx),
@@ -339,7 +345,7 @@ impl History {
     }
 
     fn height(&self, at: usize) -> f32 {
-        if self.row(at).kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
+        if self.index.kind(self.found[at]) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
     }
 
     fn move_to(&mut self, at: usize, tx: &mut Tx) {
@@ -426,7 +432,7 @@ impl History {
         let at = self.picked - (0..self.picked).filter(gone).count();
         // The marked ones are deleted even when the query hides every row.
         let moves = self.picked < self.found.len() && gone(&self.picked);
-        self.found.retain(|&start| !hashes.contains(&self.index.row(start).hash));
+        self.found.retain(|&start| !hashes.contains(&self.index.hash(start)));
         self.found_version += 1;
         self.marked.retain(|marked| !hashes.contains(marked));
         self.picked = at.min(self.found.len().saturating_sub(1));
@@ -837,7 +843,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .label("History")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.row(at).hash).into(), move |s: &History, at| {
+        .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.index.hash(s.found[at])).into(), move |s: &History, at| {
             clip_row(s, at, &colours(dark), scale, now)
         })
         .virtual_row_heights(|s: &History, at| s.height(at))
@@ -1113,7 +1119,7 @@ fn main() {
 mod tests {
     use std::time::Instant;
 
-    use clept::picker::Spot;
+    use clept::picker::{Page, Spot, ToWindow};
     use clept::store::{Clip, Index, Kind, Limits, Store};
     use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PointerKind, ResizeEdge, Runtime};
 
@@ -1199,6 +1205,41 @@ mod tests {
         let mut list = Runtime::new(History::new(Box::new(|| ())), view, size, Env::default());
         list.frame(0.0);
         list
+    }
+
+    #[test]
+    fn reopening_reuses_the_rows_but_resets_the_query_and_selection() {
+        let mut list = list((560.0, 420.0));
+        let store = Store::memory();
+        let save = |name: &str| {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
+        };
+        save("apple");
+        save("pear");
+        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
+        list.update(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        let version = list.state.found_version;
+        list.update(show);
+        list.update(|s, tx| {
+            s.mark_picked(tx);
+            s.hide();
+        });
+        list.update(show);
+        assert_eq!(list.state.found_version, version);
+        assert!(list.state.marked.is_empty());
+        assert_eq!(list.state.picked, 0);
+        list.state.query.insert("APP");
+        list.state.search();
+        assert_eq!(list.state.found.len(), 1);
+        save("pineapple");
+        list.update(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        assert_eq!(list.state.found.len(), 2);
+        list.state.hide();
+        list.update(show);
+        assert_eq!(list.state.found.len(), 3);
+        assert_eq!(list.state.row(0).preview, "pineapple");
+        assert!(list.state.query.text.is_empty());
     }
 
     #[test]

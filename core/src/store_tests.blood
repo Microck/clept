@@ -25,6 +25,14 @@ priv fn push_format(mut out: std.bytes.Bytes, name: str, data: str) {
     out.push_str(data)
 }
 
+priv fn search(index: [u8], query: str) -> Vec<u32> {
+    let rows = Vec.filled(read_uint(index, 4, 4), 0u32)
+    assert check_rows(index, mut rows)
+    let kept = filter_rows(index, query, mut rows)
+    rows.truncate(kept)
+    rows
+}
+
 /// "newest|next|.." with a star on the pinned ones.
 priv fn shown(index: [u8]) -> str {
     let out: str = ""
@@ -171,6 +179,18 @@ test "bytes that lie about their lengths are refused" {
         // Either refused or read, but never a trap.
         let _ = try parse_clip(bad)
     }
+}
+
+test "a valid checksum does not excuse a row that points outside the index" {
+    let rows = Vec.filled(44, 0u8)
+    rows[40] = 1
+    let index = std.bytes.Bytes.new()
+    index.push_bytes(b"CLX1")
+    index.push_u32_le(1)
+    index.push_u64_le(std.hash.xxh64(rows, 0))
+    index.push_bytes(rows)
+    let offsets = [0u32]
+    assert !check_rows(index, mut offsets)
 }
 
 test "the preview is one line without control characters" {

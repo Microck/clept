@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use chacha20poly1305::aead::{Aead, Generate, KeyInit};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::aead::{AeadInOut, Generate, KeyInit, inout::InOutBuf};
+use chacha20poly1305::{Key, Tag, XChaCha20Poly1305, XNonce};
 
 /// A nonce goes before the encrypted bytes and a tag after them.
 const NONCE: usize = 24;
@@ -36,6 +37,14 @@ pub enum Files {
     Memory(HashMap<String, Vec<u8>>),
 }
 
+/// A hint that the window already has this list. Only a successful authenticated read can
+/// supply a new list. Replacing the file changes its nonce even on coarse filesystem clocks.
+#[derive(PartialEq, Eq)]
+pub(crate) enum Revision {
+    Disk { nonce: XNonce, length: u64, modified: SystemTime },
+    Memory([u8; 16]),
+}
+
 impl Files {
     /// Makes the folder if needed.
     pub fn folder(dir: &Path, secret: &Secret) -> Result<Files, Error> {
@@ -47,6 +56,20 @@ impl Files {
 
     pub fn memory() -> Files {
         Files::Memory(HashMap::new())
+    }
+
+    pub(crate) fn revision(&self) -> Option<Revision> {
+        match self {
+            Files::Folder(folder) => {
+                let mut file = File::open(folder.dir.join("index")).ok()?;
+                let info = file.metadata().ok()?;
+                let mut nonce = XNonce::default();
+                file.read_exact(&mut nonce).ok()?;
+                Some(Revision::Disk { nonce, length: info.len(), modified: info.modified().ok()? })
+            }
+            // The core puts the row count and a checksum of all the rows in this header.
+            Files::Memory(files) => Some(Revision::Memory(*files.get("index")?.first_chunk()?)),
+        }
     }
 
     /// Waits until nobody else reads or writes the folder, and keeps others out until the answer is
@@ -68,15 +91,22 @@ impl Files {
         }
     }
 
-    fn read(&self, name: &str) -> Result<Vec<u8>, Error> {
+    fn read(&self, name: &str, out: &mut [u8]) -> Result<(), Error> {
         match self {
             Files::Folder(folder) => {
-                let sealed = fs::read(folder.dir.join(name))?;
-                let (nonce, sealed) = sealed.split_at_checked(NONCE).ok_or(ErrorKind::InvalidData)?;
-                let nonce = XNonce::try_from(nonce).expect("split at its length");
-                folder.cipher.decrypt(&nonce, sealed).map_err(|_| ErrorKind::InvalidData.into())
+                // Blood sized this buffer under the folder lock. Decrypt into that same buffer.
+                let mut file = File::open(folder.dir.join(name))?;
+                let mut nonce = XNonce::default();
+                let mut tag = Tag::default();
+                file.read_exact(&mut nonce)?;
+                file.read_exact(out)?;
+                file.read_exact(&mut tag)?;
+                folder.cipher.decrypt_inout_detached(&nonce, &[], out.into(), &tag).map_err(|_| ErrorKind::InvalidData.into())
             }
-            Files::Memory(files) => files.get(name).cloned().ok_or(ErrorKind::NotFound.into()),
+            Files::Memory(files) => {
+                out.copy_from_slice(files.get(name).ok_or(ErrorKind::NotFound)?);
+                Ok(())
+            }
         }
     }
 
@@ -84,8 +114,12 @@ impl Files {
         match self {
             Files::Folder(folder) => {
                 let nonce = XNonce::generate();
-                let mut sealed = nonce.to_vec();
-                sealed.extend(folder.cipher.encrypt(&nonce, bytes).map_err(|_| ErrorKind::InvalidInput)?);
+                let mut sealed = vec![0; SEALED + bytes.len()];
+                let (head, rest) = sealed.split_at_mut(NONCE);
+                head.copy_from_slice(&nonce);
+                let (body, tag) = rest.split_at_mut(bytes.len());
+                let buffer = InOutBuf::new(bytes, body).expect("same length as the plaintext");
+                tag.copy_from_slice(&folder.cipher.encrypt_inout_detached(&nonce, &[], buffer).map_err(|_| ErrorKind::InvalidInput)?);
                 // Moved into place once it is all there. One name is enough while the lock is held,
                 // and a crash leaves at most one of them behind.
                 let half = folder.dir.join("half-written");
@@ -186,7 +220,8 @@ unsafe extern "C" fn clept_files_size(files: &mut Files, name: *const u8, name_l
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn clept_files_read(files: &mut Files, name: *const u8, name_len: usize, out: *mut u8, out_len: usize) -> i64 {
-    unsafe { answer(files.read(text(name, name_len)), out, out_len) }
+    let out = if out_len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(out, out_len) } };
+    files.read(unsafe { text(name, name_len) }, out).map_or(-1, |()| out_len as i64)
 }
 
 #[unsafe(no_mangle)]

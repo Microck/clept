@@ -1,7 +1,7 @@
 //! The Blood core through its C interface, on real files.
 
 use clept::files::{self, Secret};
-use clept::store::{Change, Clip, Error, Index, Kind, Limits, Store};
+use clept::store::{Change, Clip, Error, Index, Kind, Limits, ListCursor, Store};
 
 const LIMITS: Limits = Limits { items: 500, bytes: 200_000_000, age_ms: 1 << 40 };
 const SECRET: Secret = Secret([7; 32]);
@@ -24,6 +24,41 @@ fn text(text: &str) -> Clip {
 fn previews(store: &Store, query: &str) -> Vec<String> {
     let index = Index::from_bytes(store.list().unwrap());
     index.search(query).into_iter().map(|at| index.row(at).preview.to_owned()).collect()
+}
+
+#[test]
+fn each_window_receives_only_new_lists_including_changes_from_another_process() {
+    let dir = folder("list updates");
+    let reader = Store::open(&dir, &SECRET).unwrap();
+    let writer = Store::open(&dir, &SECRET).unwrap();
+    let mut window = ListCursor::default();
+    let limits = Limits { items: 1, ..LIMITS };
+    let memory = Store::memory();
+    for (store, changed) in [(&reader, &writer), (&memory, &memory)] {
+        assert_eq!(window.refresh(store).unwrap(), Some(store.list().unwrap()));
+        for word in ["apple", "grape"] {
+            changed.save(&text(word), 1, limits).unwrap();
+            let bytes = window.refresh(store).unwrap().unwrap();
+            assert_eq!(window.refresh(store).unwrap(), None);
+            assert_eq!(ListCursor::default().refresh(store).unwrap(), Some(bytes.clone()));
+            let index = Index::from_bytes(bytes);
+            let row = index.row(index.search("")[0]);
+            assert_eq!(row.preview, word);
+            changed.change(row.hash, Change::Pin).unwrap();
+            assert!(Index::from_bytes(window.refresh(store).unwrap().unwrap()).row(16).pinned);
+            changed.change(row.hash, Change::Unpin).unwrap();
+            assert!(window.refresh(store).unwrap().is_some());
+        }
+        changed.clear().unwrap();
+        assert_eq!(window.refresh(store).unwrap(), Some(store.list().unwrap()));
+        assert!(window.refresh(store).unwrap().is_none());
+    }
+    // Replacing a damaged index must go through the core's normal repair.
+    window.refresh(&reader).unwrap();
+    std::fs::write(dir.join("index"), b"broken").unwrap();
+    assert_eq!(window.refresh(&reader).unwrap(), Some(reader.list().unwrap()));
+    assert!(window.refresh(&reader).unwrap().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -242,7 +277,9 @@ fn ten_thousand_clips() {
     time("open", &mut || drop(Store::open(&dir, &SECRET).unwrap()));
     time("save", &mut || store.save(&text("one more"), 90_000, roomy).unwrap());
     time("list", &mut || drop(Index::from_bytes(store.list().unwrap())));
-    let index = Index::from_bytes(store.list().unwrap());
+    let mut window = ListCursor::default();
+    let index = Index::from_bytes(window.refresh(&store).unwrap().unwrap());
+    time("list, unchanged", &mut || assert!(window.refresh(&store).unwrap().is_none()));
     time("search, no query", &mut || assert_eq!(index.search("").len(), 10_000));
     time("search, one word", &mut || assert_eq!(index.search("9998").len(), 1));
     time("search, no match", &mut || assert_eq!(index.search("ipsum zzz").len(), 0));

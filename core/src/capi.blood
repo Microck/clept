@@ -1,8 +1,7 @@
 /// What Rust calls, and what the core asks of Rust. Names and queries are UTF-8.
 ///
-/// Every call answers a negative number when it fails. Those that fill a buffer answer how
-/// many bytes (or rows, for the search) there are, and write nothing if the buffer is too
-/// small, so the caller can ask again with a bigger one.
+/// Every call answers a negative number when it fails. The files are read once, then Host.answer
+/// copies the result to Rust's vector, whose address Rust passed as `out`.
 ///
 /// `files` is Rust's own pointer to the history's files (src/files.rs). The core only hands it back.
 namespace clept
@@ -11,12 +10,8 @@ const FAILED_IO: i64 = -1
 const FAILED_CLIP: i64 = -2
 const FAILED_MISSING: i64 = -3
 
-fn hand_over(bytes: [u8], mut out: [u8]) -> i64 {
-    if bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, bytes) }
-    bytes.len().to_i64()
-}
-
 extern service Host {
+    fn answer(out: u64, bytes: [u8]) = "clept_answer"
     fn size(files: u64, name: [u8]) -> i64 = "clept_files_size"
     fn read(files: u64, name: [u8], mut out: [u8]) -> i64 = "clept_files_read"
     fn write(files: u64, name: [u8], bytes: [u8]) -> i64 = "clept_files_write"
@@ -78,17 +73,23 @@ pub fn c_save(files: u64, clip: [u8], time: u64, items: u64, bytes: u64, age_ms:
 
 /// Fills `out` with the index.
 @export("clept_list")
-pub fn c_list(files: u64, mut out: [u8]) -> i64 {
+pub fn c_list(files: u64, out: u64) -> i64 {
     provide { Host, Files.Rust(files) } {
-        try { hand_over(list()?, mut out) } catch { Failed { .. } => FAILED_IO }
+        try {
+            Host.answer(out, list()?)
+            0
+        } catch { Failed { .. } => FAILED_IO }
     }
 }
 
 /// Fills `out` with the clip's bytes.
 @export("clept_read")
-pub fn c_read(files: u64, hash: u64, mut out: [u8]) -> i64 {
+pub fn c_read(files: u64, hash: u64, out: u64) -> i64 {
     provide { Host, Files.Rust(files) } {
-        try { hand_over(read_clip(hash)?, mut out) } catch {
+        try {
+            Host.answer(out, read_clip(hash)?)
+            0
+        } catch {
             Failed { .. } => FAILED_IO,
             Missing { .. } => FAILED_MISSING,
         }
@@ -117,12 +118,13 @@ pub fn c_clear(files: u64) -> i64 {
     }
 }
 
-/// Fills `out` with where the matching rows start in `index`, which came from clept_list().
+/// Only offsets from a successful call may be passed to clept_search with this index.
+@export("clept_rows")
+pub fn c_rows(index: [u8], mut offsets: [u32]) -> i64 {
+    if check_rows(index, mut offsets) { offsets.len().to_i64() } else { FAILED_IO }
+}
+
 @export("clept_search")
-pub fn c_search(index: [u8], query: [u8], mut out: [u32]) -> i64 {
-    let found = search(index, std.text.from_utf8_lossy(query))
-    if found.len() <= out.len() {
-        for i in 0..found.len() { out[i] = found[i] }
-    }
-    found.len().to_i64()
+pub fn c_search(index: [u8], query: [u8], mut offsets: [u32]) -> i64 {
+    filter_rows(index, std.text.from_utf8_lossy(query), mut offsets).to_i64()
 }

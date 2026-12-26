@@ -201,13 +201,8 @@ fn tell(picker: &mut Picker, message: fn() -> ToWindow) {
     picker.send(&message()).ok();
 }
 
-/// A list that cannot be read shows as empty rather than out of date.
-fn list() -> ToWindow {
-    ToWindow::List(store().list().unwrap_or_default())
-}
-
 pub fn refresh_list() {
-    tell(&mut lock(&PICKER), list);
+    lock(&PICKER).refresh_list(&store());
 }
 
 fn panel() -> ToWindow {
@@ -244,9 +239,9 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     let (process, is_new) = picker.load()?;
     if is_new {
         tell(picker, panel);
-        // Also gets the window's memory ready, so the first key press waits no longer than others.
-        tell(picker, list);
     }
+    // Load the list while the new window is hidden. Later presses need only check for changes.
+    picker.update_list(&store())?;
     Ok(process)
 }
 
@@ -265,7 +260,6 @@ fn show(page: impl FnOnce() -> Page) {
     let try_show = || {
         let mut picker = lock(&PICKER);
         let process = load_window(&mut picker)?;
-        tell(&mut picker, list);
         let page = page();
         system::hand_over_keyboard(process);
         picker.send(&ToWindow::Show(page))
@@ -293,12 +287,12 @@ fn make_previews(asked: Receiver<(u64, (u32, u32))>) {
 fn change_settings(new: Settings) {
     let old = settings();
     let moves = new.memory_only != old.memory_only;
-    let store = if moves { open_store(new.memory_only) } else { None };
-    if !moves || store.is_some() {
+    let replacement = if moves { open_store(new.memory_only) } else { None };
+    if !moves || replacement.is_some() {
         match new.save(&settings_file()) {
             Ok(()) => {
                 *lock(&SETTINGS) = Some(new);
-                if let Some(store) = store {
+                if let Some(store) = replacement {
                     *lock(&STORE) = Some(store.into());
                 }
                 if !RECORDING.load(Relaxed) {
@@ -312,7 +306,7 @@ fn change_settings(new: Settings) {
     let mut picker = lock(&PICKER);
     tell(&mut picker, panel);
     if moves {
-        tell(&mut picker, list);
+        picker.refresh_list(&store());
     }
 }
 

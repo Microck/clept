@@ -138,18 +138,26 @@ fn push_row(mut rows: std.bytes.Bytes, clip: Clip, time: u64, size: u64, pinned:
     rows.push_str(search)
 }
 
-/// Walks the lengths too, so that row_at() can trust them.
-fn is_whole(index: [u8]) -> bool {
+/// Check the lengths once and, for the window, record the offsets as we go.
+fn check_rows(index: [u8], mut offsets: [u32]) -> bool {
     if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX1") { return false }
+    let count = read_uint(index, 4, 4)
+    if !offsets.is_empty() && count != offsets.len() { return false }
     if std.hash.xxh64(index[INDEX_HEAD..], 0) != read_uint(index, 8, 8) { return false }
     let at = INDEX_HEAD
-    for _ in 0..read_uint(index, 4, 4) {
+    for i in 0..count {
         if index.len() - at < ROW { return false }
         let texts = read_uint(index, at + 36, 4) + read_uint(index, at + 40, 4)
         if texts > index.len() - at - ROW { return false }
+        if !offsets.is_empty() { offsets[i] = at.to_u32() }
         at += ROW + texts
     }
     at == index.len()
+}
+
+fn is_whole(index: [u8]) -> bool {
+    let none: [u32; 0] = []
+    check_rows(index, mut none)
 }
 
 fn write_index(count: u64, rows: [u8]) needs { Files } fails { Failed } {
@@ -220,13 +228,15 @@ pub fn open() needs { Files } fails { Failed } {
         let _ = rebuild()?
         return
     }
-    let rows = rows_of(index)
     let files = clip_files()?
-    let same = rows.len() == files.len()
-    for i in 0..rows.len() {
+    let same = read_uint(index, 4, 4) == files.len()
+    let at = INDEX_HEAD
+    for i in 0..files.len() {
         if !same { break }
         let (time, pinned) = files[i]
-        same = rows[i].time == time && rows[i].pinned == pinned
+        let row = row_at(index, at)
+        same = row.time == time && row.pinned == pinned
+        at = row.end
     }
     if !same { let _ = rebuild()? }
 }
@@ -339,29 +349,39 @@ pub fn clear() needs { Files } fails { Failed } {
 }
 
 pub fn read_clip(hash: u64) -> std.bytes.Bytes needs { Files } fails { Failed, Missing } {
-    for row in rows_of(load()?) {
+    let index = load()?
+    let at = INDEX_HEAD
+    while at < index.len() {
+        let row = row_at(index, at)
         if row.hash == hash { return Files.read(name_of(row))? }
+        at = row.end
     }
     fail Missing { hash }
 }
 
 // ---- search ------------------------------------------------------------------
 
-/// Where the rows that hold every word of the query start, in the index's order. An empty
-/// query finds them all.
-pub fn search(index: [u8], query: str) -> Vec<u32> {
+/// Keep matching offsets in order, in place. The window owns the immutable index and the
+/// offsets returned by check_rows together, so searches need only look at the search texts.
+fn filter_rows(index: [u8], query: str, mut offsets: [u32]) -> u64 {
     let words = [std.bytes.of_str(word) for word in folded(query).split(" ") if !word.is_empty()]
-    let found: Vec<u32> = []
-    if !is_whole(index) { return found }
-    for row in rows_of(index) {
+    if words.is_empty() { return offsets.len() }
+    let found: u64 = 0
+    for i in 0..offsets.len() {
+        let at = offsets[i].to_u64()
+        let from = at + ROW + read_uint(index, at + 36, 4)
+        let end = from + read_uint(index, at + 40, 4)
         let hit = true
         for word in words {
-            if std.bytes.find(index, row.search_at, row.end, word) == row.end {
+            if std.bytes.find(index, from, end, word) == end {
                 hit = false
                 break
             }
         }
-        if hit { found.push(row.at.to_u32()) }
+        if hit {
+            offsets[found] = offsets[i]
+            found += 1
+        }
     }
     found
 }

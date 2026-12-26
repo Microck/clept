@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 
 use crate::preview::Preview;
 use crate::settings::{Program, Settings};
-use crate::store::Change;
+use crate::store::{Change, ListCursor, Store};
 
 /// From the tray to the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,12 +251,13 @@ impl ToTray {
 pub struct Picker {
     on_message: fn(ToTray),
     child: Option<Child>,
+    list: ListCursor,
 }
 
 impl Picker {
     /// `on_message` runs on a thread of its own.
     pub const fn new(on_message: fn(ToTray)) -> Picker {
-        Picker { on_message, child: None }
+        Picker { on_message, child: None, list: ListCursor::new() }
     }
 
     /// Starts the window's process, hidden, unless it is running already. Answers its process id, and
@@ -279,7 +280,25 @@ impl Picker {
         });
         let id = child.id();
         self.child = Some(child);
+        self.list = ListCursor::default();
         Ok((id, true))
+    }
+
+    /// Send only changes on the hotkey. A failed read must clear the old list, and a failed
+    /// send must never cause the next update to be skipped.
+    pub fn update_list(&mut self, store: &Store) -> Result<(), Error> {
+        let bytes = match self.list.refresh(store) {
+            Ok(None) => return Ok(()),
+            Ok(Some(bytes)) => bytes,
+            Err(_) => Vec::new(),
+        };
+        self.send(&ToWindow::List(bytes)).inspect_err(|_| self.list = ListCursor::default())
+    }
+
+    /// A window may have removed a row before the tray tried and failed to delete it.
+    pub fn refresh_list(&mut self, store: &Store) {
+        self.list = ListCursor::default();
+        self.update_list(store).ok();
     }
 
     /// Does nothing when the window's process is not running.

@@ -4,16 +4,17 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use crate::files::{Files, Secret};
+use crate::files::{Files, Revision, Secret};
 
 unsafe extern "C" {
     // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
     fn clept_open(files: u64) -> i64;
     fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
-    fn clept_list(files: u64, out: *mut u8, out_len: usize) -> i64;
-    fn clept_read(files: u64, hash: u64, out: *mut u8, out_len: usize) -> i64;
+    fn clept_list(files: u64, out: u64) -> i64;
+    fn clept_read(files: u64, hash: u64, out: u64) -> i64;
     fn clept_change(files: u64, hash: u64, what: u32) -> i64;
     fn clept_clear(files: u64) -> i64;
+    fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
     fn clept_search(
         index: *const u8, index_len: usize, query: *const u8, query_len: usize,
         out: *mut u32, out_len: usize,
@@ -194,11 +195,12 @@ pub enum Change {
     Unpin = 2,
 }
 
-/// The list as the core wrote it. Rows are read where they lie, so 10,000 of them cost one buffer.
+/// The list as the core wrote it, and four bytes per row to find it again without parsing it.
 /// The default is an empty list.
 #[derive(Default)]
 pub struct Index {
     bytes: Vec<u8>,
+    offsets: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,20 +219,27 @@ pub struct Row<'a> {
 impl Index {
     /// What Store::list answered, here or in another process.
     pub fn from_bytes(bytes: Vec<u8>) -> Index {
-        Index { bytes }
+        const INDEX_HEAD: usize = 16;
+        const ROW_MIN: usize = 44;
+        if bytes.len() < INDEX_HEAD || bytes.len() > u32::MAX as usize {
+            return Index::default();
+        }
+        let count = u32_at(&bytes, 4) as usize;
+        if count == 0 || count > (bytes.len() - INDEX_HEAD) / ROW_MIN {
+            return Index::default();
+        }
+        let mut offsets = vec![0; count];
+        let checked = unsafe { clept_rows(bytes.as_ptr(), bytes.len(), offsets.as_mut_ptr(), count) };
+        if checked == count as i64 { Index { bytes, offsets } } else { Index::default() }
     }
 
     /// Where the rows that hold every word of the query start, newest first. All of them when
     /// the query is empty.
     pub fn search(&self, query: &str) -> Vec<u32> {
-        const INDEX_HEAD: usize = 16;
-        const ROW_MIN: usize = 44;
-        if self.bytes.len() < INDEX_HEAD || &self.bytes[0..4] != b"CLX1" {
-            return Vec::new();
+        let mut found = self.offsets.clone();
+        if query.is_empty() || found.is_empty() {
+            return found;
         }
-        let max_rows = (self.bytes.len() - INDEX_HEAD) / ROW_MIN;
-        let count = (u32_at(&self.bytes, 4) as usize).min(max_rows);
-        let mut found = vec![0; count];
         let count = unsafe {
             clept_search(
                 self.bytes.as_ptr(), self.bytes.len(), query.as_ptr(), query.len(),
@@ -241,13 +250,21 @@ impl Index {
         found
     }
 
+    pub fn kind(&self, at: u32) -> Kind {
+        kind_of(self.bytes[at as usize + 24]).unwrap_or(Kind::Text)
+    }
+
+    pub fn hash(&self, at: u32) -> u64 {
+        u64_at(&self.bytes, at as usize + 8)
+    }
+
     pub fn row(&self, at: u32) -> Row<'_> {
         let row = &self.bytes[at as usize..];
         Row {
             time: u64_at(row, 0),
-            hash: u64_at(row, 8),
+            hash: self.hash(at),
             bytes: u64_at(row, 16),
-            kind: kind_of(row[24]).unwrap_or(Kind::Text),
+            kind: self.kind(at),
             pinned: row[25] == 1,
             size: (u32_at(row, 28), u32_at(row, 32)),
             preview: std::str::from_utf8(&row[44..44 + u32_at(row, 36) as usize]).unwrap_or(""),
@@ -258,6 +275,32 @@ impl Index {
 /// The clips, in a folder or in memory. Any number of threads and processes may use the same folder.
 pub struct Store {
     files: Mutex<Files>,
+}
+
+/// One per window. A replacement window always gets a complete list.
+#[derive(Default)]
+pub struct ListCursor(Option<Revision>);
+
+impl ListCursor {
+    pub(crate) const fn new() -> Self {
+        Self(None)
+    }
+
+    /// None means the previous list still applies. Take the stamp and read the index under
+    /// the same lock so that a concurrent save cannot make a newer list look delivered.
+    pub fn refresh(&mut self, store: &Store) -> Result<Option<Vec<u8>>, Error> {
+        let previous = self.0.take();
+        store.locked(|files| {
+            if previous.is_some() && files.revision() == previous {
+                self.0 = previous;
+                return Ok(None);
+            }
+            let list = list(files)?;
+            // A read may have repaired a damaged index.
+            self.0 = files.revision();
+            Ok(Some(list))
+        })
+    }
 }
 
 impl Store {
@@ -278,10 +321,14 @@ impl Store {
     }
 
     /// One call at a time, here and in other processes.
-    fn call<T>(&self, call: impl FnOnce(u64) -> Result<T, Error>) -> Result<T, Error> {
+    fn locked<T>(&self, call: impl FnOnce(&mut Files) -> Result<T, Error>) -> Result<T, Error> {
         let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
         let _held = files.hold().map_err(|_| Error::Io)?;
-        call(&raw mut *files as u64)
+        call(&mut files)
+    }
+
+    fn call<T>(&self, call: impl FnOnce(u64) -> Result<T, Error>) -> Result<T, Error> {
+        self.locked(|files| call(&raw mut *files as u64))
     }
 
     pub fn save(&self, clip: &Clip, time: u64, limits: Limits) -> Result<(), Error> {
@@ -294,11 +341,11 @@ impl Store {
 
     /// The bytes of an Index.
     pub fn list(&self) -> Result<Vec<u8>, Error> {
-        self.call(|files| filled(256 * 1024, |out, len| unsafe { clept_list(files, out, len) }))
+        self.locked(list)
     }
 
     pub fn read(&self, hash: u64) -> Result<Clip, Error> {
-        let bytes = self.call(|files| filled(64 * 1024, |out, len| unsafe { clept_read(files, hash, out, len) }))?;
+        let bytes = self.call(|files| filled(|out| unsafe { clept_read(files, hash, out) }))?;
         Clip::from_bytes(&bytes).ok_or(Error::BadClip)
     }
 
@@ -312,15 +359,20 @@ impl Store {
     }
 }
 
-/// Asks again with a bigger buffer when the answer does not fit.
-fn filled(guess: usize, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>, Error> {
-    let mut out = vec![0; guess];
-    loop {
-        let len = check(call(out.as_mut_ptr(), out.len()))?;
-        let fits = len <= out.len();
-        out.resize(len, 0);
-        if fits {
-            return Ok(out);
-        }
+fn list(files: &mut Files) -> Result<Vec<u8>, Error> {
+    filled(|out| unsafe { clept_list(&raw mut *files as u64, out) })
+}
+
+fn filled(call: impl FnOnce(u64) -> i64) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    check(call(&raw mut out as u64))?;
+    Ok(out)
+}
+
+/// Blood returns this pointer to the vector in filled() while the bytes are still live.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn clept_answer(out: &mut Vec<u8>, bytes: *const u8, len: usize) {
+    if len != 0 {
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
     }
 }
