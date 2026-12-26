@@ -225,7 +225,6 @@ struct History {
     /// from asking the tray for image previews.
     open: bool,
     /// Whether the initial hidden list has warmed Rune's text layout and fallback fonts.
-    #[cfg(windows)]
     prepared: bool,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
@@ -256,7 +255,6 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
-            #[cfg(windows)]
             prepared: false,
             close,
         }
@@ -271,17 +269,6 @@ impl History {
                     self.query.clear();
                 }
                 self.search();
-                // Windows creates the window hidden so startup skips Frame 1. Warming the initial
-                // list's text ahead of time moves cold system-font mapping and async fallback
-                // registration (CJK/emoji) off the first hotkey press, and prefetching mapped font
-                // files into the standby cache avoids cold page faults on glyph rasterization.
-                #[cfg(windows)]
-                if !self.open && !self.prepared && !self.index.matches().is_empty() {
-                    self.prepared = true;
-                    let (width, height) = self.panel.settings.size;
-                    tx.prepare_text(view, Some((f32::from(width), f32::from(height))));
-                    windows::prefetch_mapped_fonts();
-                }
             }
             ToWindow::Preview { request, preview } => {
                 // The window may have closed since, or shown so many others that this one is gone.
@@ -1030,6 +1017,15 @@ fn listen(window: AppHandle<History>) {
         let list = window.clone();
         window.update_if(move |s, tx| {
             let changed = s.receive(message, tx);
+            // Shape the first rows while the native window is hidden. The Wayland host
+            // has its own first frame and never passes the list through this loop.
+            if !s.prepared && !s.open && !s.index.matches().is_empty() {
+                s.prepared = true;
+                let (width, height) = s.panel.settings.size;
+                tx.prepare_text(view, Some((f32::from(width), f32::from(height))));
+                #[cfg(windows)]
+                windows::prefetch_mapped_fonts();
+            }
             if let Some(spot) = shows {
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
                 // Rune's `open` would also give it back the size it had before a drag.
@@ -1038,6 +1034,8 @@ fn listen(window: AppHandle<History>) {
                 } else {
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                    #[cfg(target_os = "macos")]
+                    tx.request_urgent_frame();
                     list.open();
                 }
             }
@@ -1084,6 +1082,8 @@ fn main() {
             })
             .cpu_first(CpuFirst::Only)
             .keep_running()
+            // Let Rune retire every idle worker between bursts of activity.
+            .task_pool_keep_threads(0)
             // Everything in the settings can be used with keys. macOS by default has that only for text fields.
             .tab_visits_controls(true)
             // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
@@ -1371,9 +1371,11 @@ mod tests {
         let store = Store::memory();
         let clip = Clip { kind: Kind::Image, size: (64, 64), text: String::new(), formats: vec![("png".into(), vec![1, 2, 3])] };
         store.save(&clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
-        list.state.index = Index::from_bytes(store.list().unwrap());
-        list.state.search();
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        list.prepare_text(super::view, (560.0, 420.0));
         list.frame(0.0);
+        assert!(!list.state.open);
+        assert_eq!(list.state.index.matches().len(), 1);
         assert!(list.state.previews.borrow().is_empty());
     }
 
