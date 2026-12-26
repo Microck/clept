@@ -13,12 +13,12 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use block2::RcBlock;
 use clept::palette::CLEPT;
-use clept::picker::ToTray;
+use clept::picker::{ToTray, ToWindow};
 use clept::settings::{Hotkey, HotkeyKey, Program};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -36,8 +36,7 @@ const SHOW: &str = "dev.micr.clept.show";
 
 /// The process of the program that was in front when the user pressed the hotkey, or 0.
 static CAME_FROM: AtomicI32 = AtomicI32::new(0);
-/// The window's process.
-static WINDOW: AtomicU32 = AtomicU32::new(0);
+static TO_TRAY: OnceLock<Sender<ToTray>> = OnceLock::new();
 
 /// What the user calls it.
 pub const COMPUTER: &str = "Mac";
@@ -95,7 +94,7 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
-pub fn run() {
+pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
     if arguments.next().as_deref() == Some(palette::ARGUMENT) {
@@ -107,12 +106,27 @@ pub fn run() {
     if lock.as_ref().is_ok_and(|lock| lock.try_lock().is_err()) {
         return show_running();
     }
-    let app = NSApplication::sharedApplication(main);
-    // No Dock icon. The bundle says so too, but Clept can also run without one.
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let tray = Tray::new(main);
-    app.setDelegate(Some(ProtocolObject::from_ref(&*tray)));
-    app.run();
+    let (to_tray, to_window) = tray::connect();
+    TO_TRAY.set(to_tray).unwrap();
+    // Rune installs its own application delegate. Observe the launch so the menu is
+    // ready even though the picker has no native window until the first shortcut.
+    let center = NSNotificationCenter::defaultCenter();
+    unsafe {
+        center.addObserver_selector_name_object(
+            &*tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
+        );
+    }
+    start(to_window);
+    unsafe { center.removeObserver(&*tray) };
+}
+
+pub fn tell(message: ToTray) {
+    TO_TRAY.get().unwrap().send(message).ok();
+}
+
+pub fn quit() {
+    palette::turn(false);
 }
 
 fn show_running() {
@@ -145,7 +159,7 @@ impl Drop for Activity {
 }
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
-fn open_list() {
+pub fn open_list() {
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
@@ -177,16 +191,6 @@ pub fn record_hotkey() {
     hotkey::release();
 }
 
-/// The window takes the keyboard by itself on macOS.
-pub fn hand_over_keyboard(process: u32) {
-    WINDOW.store(process, Relaxed);
-}
-
-/// A shortcut may already have handed the keyboard to a new picker.
-pub fn window_closed(process: u32) {
-    WINDOW.compare_exchange(process, 0, Relaxed, Relaxed).ok();
-}
-
 pub fn open_file(file: &Path) {
     NSWorkspace::sharedWorkspace().openURL(&url(file));
 }
@@ -202,7 +206,7 @@ fn front() -> Option<Retained<NSRunningApplication>> {
 }
 
 fn is_clept(program: &NSRunningApplication) -> bool {
-    program.processIdentifier() as u32 == WINDOW.load(Relaxed) || program.processIdentifier() as u32 == std::process::id()
+    program.processIdentifier() as u32 == std::process::id()
 }
 
 /// The bundle identifier of a process.
@@ -270,28 +274,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Tray {}
 
-    unsafe impl NSApplicationDelegate for Tray {
-        /// Not sooner, as macOS gives no keys to a question from a program that still starts.
-        #[unsafe(method(applicationDidFinishLaunching:))]
-        fn started(&self, _note: &NSNotification) {
-            if !self.start() {
-                NSApplication::sharedApplication(self.mtm()).terminate(None);
-            }
-        }
-
-        /// The user opened Clept again.
-        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
-        fn reopen(&self, _app: &NSApplication, _has_windows: bool) -> bool {
-            open_list();
-            false
-        }
-
-        #[unsafe(method(applicationWillTerminate:))]
-        fn quits(&self, _note: &NSNotification) {
-            palette::turn(false);
-        }
-    }
-
     unsafe impl NSMenuDelegate for Tray {
         #[unsafe(method(menuNeedsUpdate:))]
         fn fill(&self, menu: &NSMenu) {
@@ -320,6 +302,13 @@ define_class!(
     }
 
     impl Tray {
+        #[unsafe(method(started:))]
+        fn started(&self, _note: &NSNotification) {
+            if !self.start() {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
+        }
+
         #[unsafe(method(open:))]
         fn open(&self, _sender: &NSObject) {
             open_list();

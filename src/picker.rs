@@ -2,8 +2,11 @@
 //! carry more give its length in the line and send it right after. Both programs use this file, so the
 //! two ends cannot drift apart.
 
-use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, Error, ErrorKind, Read, Write};
+#[cfg(not(target_os = "macos"))]
+use std::{io::BufReader, process::{Child, Command, Stdio}};
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::{Sender, Receiver, channel};
 
 use crate::preview::Preview;
 use crate::settings::{Program, Settings};
@@ -16,6 +19,8 @@ pub enum ToWindow {
     List(Vec<u8>),
     /// The tray has finished loading its initial history and no shortcut is waiting.
     Prepare,
+    #[cfg(target_os = "macos")]
+    Retire,
     /// The answer to ToTray::Preview. None when the clip has none.
     Preview { request: PreviewRequest, preview: Option<Preview> },
     Settings(Panel),
@@ -167,6 +172,8 @@ impl ToWindow {
         match self {
             ToWindow::List(index) => send(out, format!("list {}", index.len()), index),
             ToWindow::Prepare => send(out, "prepare".into(), &[]),
+            #[cfg(target_os = "macos")]
+            ToWindow::Retire => send(out, "retire".into(), &[]),
             ToWindow::Preview { request, preview: None } => send(out, format!("no-preview {request}"), &[]),
             ToWindow::Preview { request, preview: Some(Preview { size, rgba }) } => {
                 send(out, format!("preview {request} {} {}", size.0, size.1), rgba)
@@ -192,6 +199,8 @@ impl ToWindow {
         Ok(match words.0.next() {
             Some("list") => ToWindow::List(words.rest(input)?),
             Some("prepare") => ToWindow::Prepare,
+            #[cfg(target_os = "macos")]
+            Some("retire") => ToWindow::Retire,
             Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
                 let request = words.preview_request()?;
@@ -284,7 +293,12 @@ impl ToTray {
 /// The tray's end.
 pub struct Picker {
     on_message: fn(u32, ToTray),
+    #[cfg(not(target_os = "macos"))]
     child: Option<Child>,
+    #[cfg(target_os = "macos")]
+    window: Option<Sender<ToWindow>>,
+    #[cfg(target_os = "macos")]
+    attached: bool,
     shows: u64,
     list: ListCursor,
 }
@@ -292,11 +306,20 @@ pub struct Picker {
 impl Picker {
     /// `on_message` runs on a thread of its own.
     pub const fn new(on_message: fn(u32, ToTray)) -> Picker {
-        Picker { on_message, child: None, shows: 0, list: ListCursor::new() }
+        Picker {
+            on_message, shows: 0, list: ListCursor::new(),
+            #[cfg(not(target_os = "macos"))]
+            child: None,
+            #[cfg(target_os = "macos")]
+            window: None,
+            #[cfg(target_os = "macos")]
+            attached: false,
+        }
     }
 
     /// Starts the window's process, hidden, unless it is running already. Answers its process id, and
     /// whether it is a new one, which knows nothing yet.
+    #[cfg(not(target_os = "macos"))]
     pub fn load(&mut self) -> Result<(u32, bool), Error> {
         if let Some(child) = &mut self.child
             && child.try_wait()?.is_none()
@@ -322,6 +345,7 @@ impl Picker {
 
     /// A shortcut may have crossed the idle message in the pipe. Detach the
     /// child under the same lock as Show so a new press always has a window.
+    #[cfg(not(target_os = "macos"))]
     pub fn retire(&mut self, process: u32, shows: u64) -> Option<Child> {
         if self.child.as_ref()?.id() != process || self.shows != shows {
             return None;
@@ -348,6 +372,14 @@ impl Picker {
 
     /// Does nothing when the window's process is not running.
     pub fn send(&mut self, message: &ToWindow) -> Result<(), Error> {
+        #[cfg(target_os = "macos")]
+        if self.attached {
+            self.window.as_ref().unwrap().send(message.clone()).map_err(|_| ErrorKind::BrokenPipe)?;
+            if matches!(message, ToWindow::Show(_)) {
+                self.shows += 1;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Some(child) = &mut self.child {
             message.send(child.stdin.as_mut().expect("stdin is piped"))?;
             if matches!(message, ToWindow::Show(_)) {
@@ -355,6 +387,35 @@ impl Picker {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Picker {
+    pub fn connect(&mut self) -> (Sender<ToTray>, Receiver<ToWindow>) {
+        let (send, receive) = channel();
+        let (give, listen) = channel();
+        self.window = Some(send);
+        let on_message = self.on_message;
+        std::thread::spawn(move || {
+            for message in listen {
+                on_message(std::process::id(), message);
+            }
+        });
+        (give, receive)
+    }
+
+    pub fn load(&mut self) -> Result<(u32, bool), Error> {
+        let new = !std::mem::replace(&mut self.attached, true);
+        Ok((std::process::id(), new))
+    }
+
+    pub fn retire(&mut self, shows: u64) {
+        if self.shows == shows {
+            self.send(&ToWindow::Retire).ok();
+            self.list = ListCursor::default();
+            self.attached = false;
+        }
     }
 }
 

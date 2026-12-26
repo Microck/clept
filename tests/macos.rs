@@ -66,7 +66,6 @@ struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        // The window ends by itself when the tray's end of the pipe closes.
         self.clept.kill().ok();
         self.clept.wait().ok();
         std::fs::remove_dir_all(&self.dir).ok();
@@ -126,8 +125,10 @@ impl Running {
         until("the Clept before this one to end", || window_process().is_none().then_some(()));
         let clept = clept().env("CLEPT_DIR", &dir).spawn().unwrap();
         until("the window's process", window_process);
-        // The hotkey comes before that process, and what was on the clipboard counts as old until now.
-        wait(500);
+        // The menu bar item is created only after the history and its shortcut are ready.
+        until("the menu bar item", || windows().into_iter().find(|window| {
+            window.process == clept.id() as i32 && window.layer != 0 && window.place.size.height < 100.0
+        }));
         Running { _turn: turn, clept, pasteboard: NSPasteboard::generalPasteboard(), dir }
     }
 
@@ -222,6 +223,7 @@ fn press(keys: &[u16]) {
 
 struct Window {
     process: i32,
+    number: i64,
     /// Of the program.
     name: String,
     /// 0 for ordinary windows, and more for those that lie over all others.
@@ -231,7 +233,11 @@ struct Window {
 
 /// The visible ones, from the front to the back.
 fn windows() -> Vec<Window> {
-    let which = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    window_list(CGWindowListOption::OptionOnScreenOnly)
+}
+
+fn window_list(which: CGWindowListOption) -> Vec<Window> {
+    let which = which | CGWindowListOption::ExcludeDesktopElements;
     let windows = CGWindowListCopyWindowInfo(which, kCGNullWindowID).unwrap();
     // What Apple says is in it.
     let windows = unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(windows) };
@@ -241,20 +247,29 @@ fn windows() -> Vec<Window> {
         unsafe {
             CGRectMakeWithDictionaryRepresentation(window.get(kCGWindowBounds)?.downcast_ref(), &mut place);
             let name = window.get(kCGWindowOwnerName)?.downcast_ref::<CFString>()?.to_string();
-            Some(Window { process: number(kCGWindowOwnerPID)? as i32, name, layer: number(kCGWindowLayer)?, place })
+            Some(Window {
+                process: number(kCGWindowOwnerPID)? as i32, number: number(kCGWindowNumber)?,
+                name, layer: number(kCGWindowLayer)?, place,
+            })
         }
     };
     windows.iter().filter_map(read).collect()
 }
 
 fn window_process() -> Option<i32> {
-    let found = Command::new("pgrep").args(["-x", "clept-window"]).output().unwrap();
+    let found = Command::new("pgrep").args(["-x", "clept"]).output().unwrap();
     String::from_utf8(found.stdout).unwrap().lines().next().map(|id| id.parse().unwrap())
 }
 
-fn list() -> Option<CGRect> {
+fn panel() -> Option<Window> {
     let process = window_process()?;
-    windows().into_iter().find(|window| window.process == process && window.layer != 0).map(|window| window.place)
+    windows().into_iter().find(|window| {
+        window.process == process && window.layer != 0 && window.place.size.height >= f64::from(SIZE_MIN.1)
+    })
+}
+
+fn list() -> Option<CGRect> {
+    Some(panel()?.place)
 }
 
 /// The ordinary window in front of the others.
@@ -376,14 +391,18 @@ fn the_shortcut_reopens_after_the_hidden_window_exits() {
     run.copy_text("first");
     run.newest(1);
     let before = hotkey();
+    let number = panel().unwrap().number;
     press(&[ESCAPE]);
     until_closed();
     wait(3_000);
-    until("the idle window to exit", || window_process().is_none().then_some(()));
+    until("the idle panel to be destroyed", || {
+        window_list(CGWindowListOption::OptionAll).iter().all(|w| w.number != number).then_some(())
+    });
 
     run.copy_text("second");
     run.newest(2);
     let after = hotkey();
+    assert_ne!(panel().unwrap().number, number);
     assert_eq!(after, before);
     press(&[DOWN, RETURN]);
     until_closed();

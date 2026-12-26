@@ -7,27 +7,23 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "macos")]
-mod mac;
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux"))]
 mod tray;
 #[cfg(windows)]
 mod win;
 
 #[cfg(target_os = "linux")]
 use linux as system;
-#[cfg(target_os = "macos")]
-use mac as system;
 #[cfg(windows)]
 use win as system;
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() {
     system::run();
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
-    eprintln!("Clept only runs on Windows, macOS and Linux.");
+    eprintln!("This tray executable is for Windows and Linux. Build Clept.app on macOS with scripts/bundle-macos.sh.");
     std::process::exit(1);
 }

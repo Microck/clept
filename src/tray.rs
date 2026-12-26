@@ -112,11 +112,19 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
     Some(first_run)
 }
 
+#[cfg(target_os = "macos")]
+pub fn connect() -> (std::sync::mpsc::Sender<ToTray>, std::sync::mpsc::Receiver<ToWindow>) {
+    lock(&PICKER).connect()
+}
+
 /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
 /// told. Only from the tray's thread, like all below that say so: the hotkey belongs to it.
 pub fn load() -> bool {
     // Before the window's process starts, as that one gets to know whether it worked.
     set_hotkey();
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     let loaded = {
         let mut picker = lock(&PICKER);
         load_window(&mut picker).and_then(|_| picker.send(&ToWindow::Prepare))
@@ -170,12 +178,18 @@ fn open_store(memory_only: bool) -> Option<Store> {
 fn from_window(process: u32, message: ToTray) {
     match message {
         ToTray::Idle(shows) => {
-            let retired = lock(&PICKER).retire(process, shows);
-            if let Some(mut child) = retired {
-                // wait closes stdin. The tray can already start the next window.
-                child.wait().ok();
-                #[cfg(target_os = "macos")]
-                system::window_closed(process);
+            #[cfg(target_os = "macos")]
+            {
+                let _ = process;
+                lock(&PICKER).retire(shows);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let retired = lock(&PICKER).retire(process, shows);
+                if let Some(mut child) = retired {
+                    // wait closes stdin. The tray can already start the next window.
+                    child.wait().ok();
+                }
             }
         }
         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
@@ -294,6 +308,7 @@ fn show(page: impl FnOnce(u32) -> Page) {
         if page == Page::Settings {
             picker.send(&panel())?;
         }
+        #[cfg(not(target_os = "macos"))]
         system::hand_over_keyboard(process);
         picker.send(&ToWindow::Show(page))
     };

@@ -314,6 +314,13 @@ impl History {
                 }
                 self.search();
             }
+            #[cfg(target_os = "macos")]
+            ToWindow::Retire => {
+                self.index = Index::default();
+                self.programs = Vec::new();
+                self.query.clear();
+                return false;
+            }
             ToWindow::Prepare => {
                 self.prepare_fonts();
                 return false;
@@ -651,6 +658,9 @@ impl History {
 
 /// When this fails the tray is gone, and the closed pipe ends this process too.
 fn tell(message: ToTray) {
+    #[cfg(target_os = "macos")]
+    clept::mac::tell(message);
+    #[cfg(not(target_os = "macos"))]
     message.send(&mut std::io::stdout().lock()).ok();
 }
 
@@ -1112,17 +1122,24 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 
 }
 
 /// Follows the tray until its pipe closes.
-fn listen(window: AppHandle<History>) {
+fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
     #[cfg(target_os = "linux")]
     let hosted = linux::List::start();
-    let mut input = std::io::stdin().lock();
-    while let Ok(message) = ToWindow::receive(&mut input) {
+    #[cfg(not(target_os = "macos"))]
+    let mut pipe = std::io::stdin().lock();
+    #[cfg(not(target_os = "macos"))]
+    let input = std::iter::from_fn(|| ToWindow::receive(&mut pipe).ok());
+    for message in input {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
         let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
         let list = window.clone();
         window.update_if(move |s, tx| {
+            #[cfg(target_os = "macos")]
+            if matches!(message, ToWindow::Retire) {
+                list.close();
+            }
             let changed = s.receive(message, tx);
             if let Some(spot) = shows {
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
@@ -1158,6 +1175,13 @@ pub(crate) const FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    clept::mac::run(run);
+    #[cfg(not(target_os = "macos"))]
+    run();
+}
+
+fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]
@@ -1205,7 +1229,11 @@ fn main() {
             .pointer_dispatch(PointerDispatch::Immediate)
             .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
         #[cfg(target_os = "macos")]
-        let app = app.script_fallback(*b"Hani", HAN_FONT);
+        let app = app.script_fallback(*b"Hani", HAN_FONT)
+            .windowless()
+            .release_gpu_when_closed()
+            .on_reopen(|_, _, _| { clept::mac::open_list(); true })
+            .on_quit(|_, _| clept::mac::quit());
         // Windows starts text services when the picker takes focus. Give
         // DWM the frame first so it can present it while those services start.
         #[cfg(windows)]
@@ -1217,6 +1245,9 @@ fn main() {
                 }
             }
         });
+        #[cfg(target_os = "macos")]
+        std::thread::spawn(move || listen(me, input));
+        #[cfg(not(target_os = "macos"))]
         std::thread::spawn(move || listen(me));
         // Keep the nonactivating panel and its active Space, including full screen.
         // A relaunched picker can already have a shortcut in the pipe. Draw that
