@@ -2,3 +2,4 @@
 // second one, by its number, for the tray.
 1 ICON "assets/icon.ico"
 2 ICON "assets/tray.ico"
+1 24 "assets/clept.manifest"

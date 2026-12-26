@@ -161,6 +161,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "windows-sys",
  "x11rb",
 ]
 

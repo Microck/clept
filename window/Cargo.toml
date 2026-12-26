@@ -24,6 +24,11 @@ default-features = false
 [build-dependencies]
 embed-resource = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Dwm", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_System_Threading",
+] }
+
 # macOS (sbix) and Linux (CBDT) system emoji fonts hold PNG strikes; Windows Segoe UI Emoji uses COLR vectors.
 [target.'cfg(not(windows))'.dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"

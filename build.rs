@@ -18,6 +18,8 @@ fn main() {
             println!("cargo:rustc-link-lib={lib}");
         }
         println!("cargo:rerun-if-changed=assets/icon.ico");
+        println!("cargo:rerun-if-changed=assets.rc");
+        println!("cargo:rerun-if-changed=assets/clept.manifest");
         println!("cargo:rerun-if-changed=assets/tray.ico");
         // For the programs only, as each build of a library or a test would carry them too.
         embed_resource::compile_for("assets.rc", ["clept"], embed_resource::NONE).manifest_optional().unwrap();

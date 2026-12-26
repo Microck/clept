@@ -11,6 +11,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
 mod settings;
 
 use std::cell::{Cell, RefCell};
@@ -282,7 +284,7 @@ impl History {
                     self.prepared = true;
                     let (width, height) = self.panel.settings.size;
                     tx.prepare_text(view, Some((f32::from(width), f32::from(height))));
-                    clept::prefetch_mapped_fonts();
+                    windows::prefetch_mapped_fonts();
                 }
             }
             ToWindow::Preview { hash, preview } => {
@@ -1111,6 +1113,11 @@ fn main() {
         // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
         #[cfg(target_os = "linux")]
         let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
+        #[cfg(windows)]
+        let app = app.on_window(windows::disable_transitions).on_rest(|_, _| {
+            windows::release_unused_heap();
+            false
+        });
         [WindowSpec::from_app("clept", app).options(options)]
     });
 }
