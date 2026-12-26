@@ -34,7 +34,7 @@ function Write-CleptMemory([string]$Phase) {
 }
 
 function Start-CleptProfile {
-    Start-Process -FilePath "$work\clept.exe" -WorkingDirectory $work
+    Start-Process -FilePath "$work\clept.exe" -WorkingDirectory $work -RedirectStandardError "$work\phases.log"
     Start-Sleep 20
 }
 
@@ -80,4 +80,5 @@ try {
     Write-CleptMemory 'relaunched'
 } finally {
     Stop-CleptProfile
+    Get-Content "$work\phases.log" | Where-Object { $_ -match '^(stamp|marks) ' }
 }
