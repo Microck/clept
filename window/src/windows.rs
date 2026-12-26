@@ -3,8 +3,6 @@
 use std::mem::size_of_val;
 
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
-use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
-use windows_sys::Win32::System::SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
@@ -32,15 +30,6 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
             }
         }
     });
-}
-
-/// Rune has dropped the frame buffers and scratch storage by now. Return free heap pages
-/// to the system without evicting code, fonts, or anything else that is still in use.
-pub fn release_unused_heap() {
-    let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
-    unsafe {
-        HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, (&raw const info).cast(), size_of_val(&info));
-    }
 }
 
 /// Prefetches read-only system font files mapped into this process into the Windows standby

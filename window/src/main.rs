@@ -1121,7 +1121,9 @@ pub(crate) const FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
-    // Let Rune find fallback families while the native window starts.
+    // On Linux a full fontconfig warm-up competes with the first layout.
+    // Windows can warm just the system locale's CJK face.
+    #[cfg(windows)]
     rune::text::prewarm_system_fonts();
     // Number 1 in assets.rc. The title bar and the taskbar show it for the settings.
     #[cfg(windows)]
@@ -1201,10 +1203,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
         #[cfg(windows)]
-        let app = app.on_window(windows::prepare_picker).on_rest(|_, _| {
-            windows::release_unused_heap();
-            false
-        });
+        let app = app.on_window(windows::prepare_picker);
         [WindowSpec::from_app("clept", app).options(options)]
     });
 }
