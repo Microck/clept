@@ -71,6 +71,26 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# The picker paints every frame on the CPU. Keep vectorization there and in
+# text and layout. The platform and GPU machinery can optimize for size.
+[profile.release.package]
+rune-cpu-boot = { opt-level = 3 }
+rune-a11y = { opt-level = "z" }
+rune-dbus = { opt-level = "z" }
+rune-edit = { opt-level = "z" }
+rune-gpu = { opt-level = "z" }
+rune-host = { opt-level = "z" }
+rune-image = { opt-level = "z" }
+rune-kit-core = { opt-level = "z" }
+rune-motion = { opt-level = "z" }
+rune-render-core = { opt-level = "z" }
+rune-runtime-a11y = { opt-level = "z" }
+rune-shell = { opt-level = "z" }
+rune-staging = { opt-level = "z" }
+rune-transfer = { opt-level = "z" }
+rune-vk-ffi = { opt-level = "z" }
+rune-window = { opt-level = "z" }
+
 # The tray program never compiles Rune, so the window is a package of its own.
 [workspace]
 members = ["palette", "window"]
