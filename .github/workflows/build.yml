@@ -213,9 +213,10 @@ jobs:
       - name: Install the package and validate its desktop file and glibc floor
         run: |
           tmp=$(mktemp -d)
-          tar xf target/clept-*-linux-${{ matrix.arch }}.tar.xz -C "$tmp"
-          "$tmp"/clept-*/install.sh "$tmp/installed"
-          desktop-file-validate "$tmp"/{clept-*,installed}/share/applications/io.github.microck.clept.desktop
+          mkdir "$tmp/unpacked"
+          tar xf target/clept-*-linux-${{ matrix.arch }}.tar.xz --strip-components=1 -C "$tmp/unpacked"
+          "$tmp/unpacked/install.sh" "$tmp/installed"
+          desktop-file-validate "$tmp"/{unpacked,installed}/share/applications/io.github.microck.clept.desktop
           for bin in "$tmp"/installed/bin/clept "$tmp"/installed/bin/clept-window; do
             test -x "$bin"
             cmp "$bin" "target/release/$(basename "$bin")"

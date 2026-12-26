@@ -26,9 +26,11 @@ jobs:
       - name: Download release-linux-x86_64 artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.build_run_id }}
         run: |
+          [[ "$BUILD" =~ ^[0-9]+$ ]]
           mkdir -p pkg
-          gh run download "${{ inputs.build_run_id }}" -n release-linux-x86_64 -D pkg
+          gh run download "$BUILD" -n release-linux-x86_64 -D pkg
           ls -la pkg
       - name: Install desktop compositors and test tools
         run: |
@@ -48,15 +50,14 @@ jobs:
           apt-cache policy hyprland niri cosmic-comp plasma-desktop 2>&1 || true
       - name: Run x86_64 multi-compositor, multi-monitor and scaling checks
         run: |
-          mkdir -p desktop-results
-          tarball=$(ls pkg/clept-*-linux-x86_64.tar.xz | head -1)
-          python3 - "$tarball" desktop-results <<'PY'
+          python3 - <<'PY'
           import os, shutil, subprocess, sys, tempfile, time
           from pathlib import Path
           from PIL import Image, ImageChops
 
-          tarball = Path(sys.argv[1]).resolve()
-          out_dir = Path(sys.argv[2]).resolve()
+          tarball, = Path("pkg").resolve().glob("clept-*-linux-x86_64.tar.xz")
+          out_dir = Path("desktop-results").resolve()
+          out_dir.mkdir(exist_ok=True)
           results = []
 
           def record(name, ok, detail=""):
