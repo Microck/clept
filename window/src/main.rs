@@ -334,7 +334,6 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
-                stamp("open");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -361,18 +360,6 @@ impl History {
     }
 
     fn hide(&mut self) {
-        stamp("close");
-        static DRAWN: std::sync::Once = std::sync::Once::new();
-        if self.open {
-            DRAWN.call_once(|| {
-                let marks = rune::marks::marks();
-                if let Some(&(_, start)) = marks.iter().find(|(k, _)| *k == "clept.main") {
-                    for (k, t) in marks {
-                        eprintln!("marks {} {k} {}", std::process::id(), t.saturating_duration_since(start).as_micros());
-                    }
-                }
-            });
-        }
         self.open = false;
         (self.close)();
         // Drop the pixels and stop decoding rows that will never use them.
@@ -1145,7 +1132,6 @@ fn listen(window: AppHandle<History>) {
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     tx.request_urgent_frame();
-                    stamp("placed");
                     #[cfg(windows)]
                     if list.is_minimized() != Some(true) {
                         s.focus_after_paint.set(true);
@@ -1170,16 +1156,7 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
-fn stamp(point: &str) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
-    eprintln!("stamp {} {} {}", std::process::id(), now, point);
-}
-
 fn main() {
-    stamp("begin");
-    rune::marks::mark("clept.main");
-    #[cfg(target_os = "macos")]
-    clept::launch::begin();
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]
@@ -1202,20 +1179,12 @@ fn main() {
         // Until the settings come, and then it need not change for most.
         let mut spec = AppSpec::new("Clept", points(Settings::default().size), || unreachable!("App::init makes the state"), view);
         spec.fonts = FONTS;
-        stamp("new");
         let app = App::new(spec);
-        #[cfg(not(windows))]
-        let app = app.on_frame_drawn(|rt| {
-            stamp(if rt.state.open { "frame" } else { "hidden" });
-            #[cfg(target_os = "macos")]
-            clept::launch::end();
-        });
         let me = app.handle();
         let app = app
             .init({
                 let me = me.clone();
                 move || {
-                    stamp("init");
                     let mut history = History::new(Box::new(move || me.hide()));
                     history.idle = Idle::start();
                     history
@@ -1233,10 +1202,7 @@ fn main() {
             // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
             // would follow a pointer that no longer holds it.
             .pointer_dispatch(PointerDispatch::Immediate)
-            .on_focus(|s, focused, _| {
-                stamp(if focused { "focus" } else { "blur" });
-                if !focused { s.lost_keyboard() }
-            });
+            .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
         #[cfg(target_os = "macos")]
         let app = app.script_fallback(*b"Hani", HAN_FONT);
         // Windows starts text services when the picker takes focus. Give
@@ -1245,7 +1211,6 @@ fn main() {
         let app = app.on_frame_drawn({
             let list = me.clone();
             move |rt| {
-                stamp(if rt.state.open { "frame" } else { "hidden" });
                 if rt.state.focus_after_paint.take() && rt.state.open {
                     list.focus();
                 }

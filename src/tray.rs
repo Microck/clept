@@ -287,20 +287,13 @@ pub fn show_settings() {
 }
 
 fn show(page: impl FnOnce(u32) -> Page) {
-    let stamp = |point: &str| {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
-        eprintln!("stamp {} {} {}", std::process::id(), now, point);
-    };
-    stamp("shortcut");
     let try_show = || {
         let mut picker = lock(&PICKER);
         let process = load_window(&mut picker)?;
-        stamp("loaded");
         let page = page(process);
         if page == Page::Settings {
             picker.send(&panel())?;
         }
-        stamp("sending");
         system::hand_over_keyboard(process);
         picker.send(&ToWindow::Show(page))
     };
