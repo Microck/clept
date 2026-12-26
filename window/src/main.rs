@@ -320,8 +320,6 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
-                #[cfg(windows)]
-                clept::selection_probe("reset", self.picked);
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -425,8 +423,6 @@ impl History {
 
     /// The marked clips, or the highlighted one when none is marked.
     fn pick_chosen(&mut self, plain: bool) {
-        #[cfg(windows)]
-        clept::selection_probe("choose", self.picked);
         if !self.marked.is_empty() {
             self.pick(self.marked.clone(), plain);
         } else if !self.index.matches().is_empty() {
@@ -561,11 +557,7 @@ impl History {
     fn key(&mut self, press: &KeyEvent, tx: &mut Tx) -> bool {
         self.pointing = false;
         match press.key {
-            Key::Down => {
-                #[cfg(windows)]
-                clept::selection_probe("down", self.picked);
-                self.move_to(self.picked + 1, tx);
-            }
+            Key::Down => self.move_to(self.picked + 1, tx),
             Key::Up => self.move_to(self.picked.saturating_sub(1), tx),
             Key::PageDown if !self.index.matches().is_empty() => self.move_to(self.page_from(self.picked + 1..self.index.matches().len()), tx),
             Key::PageUp if !self.index.matches().is_empty() => self.move_to(self.page_from((0..self.picked).rev()), tx),

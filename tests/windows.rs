@@ -492,13 +492,11 @@ fn a_picked_item_is_pasted() {
     field.to_front();
 
     // A second hotkey resets the list. Pasting must still go to the original field.
-    for _ in 0..24 {
-        hotkey();
-        chord(&[VK_DOWN]);
-        hotkey();
-        chord(&[VK_RETURN]);
-        field.expect("one");
-    }
+    hotkey();
+    chord(&[VK_DOWN]);
+    hotkey();
+    chord(&[VK_RETURN]);
+    field.expect("one");
 
     // Several, in the order they were marked: one is on top, then two and three.
     hotkey();

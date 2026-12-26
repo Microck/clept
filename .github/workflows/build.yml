@@ -49,13 +49,6 @@ jobs:
       - run: scripts/build-core.sh
       - run: cargo build --release --locked -p clept-window
       - run: cargo build --release --locked
-      - name: Trace selection order in the Windows desktop test
-        if: ${{ inputs.package_only && github.ref == 'refs/heads/perf/desktop' }}
-        env:
-          CLEPT_PROBE: ${{ runner.temp }}
-        run: |
-          trap 'cat "$(cygpath -u "$CLEPT_PROBE")"/order-*.txt | sort -n' EXIT
-          cargo test --release --locked --test windows -- --ignored --exact a_picked_item_is_pasted --nocapture
       - name: Installer and portable zip
         shell: pwsh
         run: |
