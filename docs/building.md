@@ -115,7 +115,7 @@ The tests are the same as on Windows, except that `tests/macos.rs` takes the pla
 
 ## Linux
 
-These steps build Clept on a computer with Linux. On a Debian or an Ubuntu, `sudo apt install build-essential curl git` brings the C compiler, which only links. The build needs no other library and no `-dev` package.
+These steps build Clept on a computer with Linux. On a Debian or an Ubuntu, `sudo apt install build-essential curl git xz-utils` installs the build and packaging tools. The build needs no other library and no `-dev` package.
 
 | Tool | Version | Where from |
 |---|---|---|
@@ -142,9 +142,9 @@ scripts/build-core.sh
 scripts/package-linux.sh
 ```
 
-The second command makes `target/clept-<version>-linux-<processor>.tar.gz`. The last step of the window takes up to 6 GB of memory. With less, put `CARGO_PROFILE_RELEASE_LTO=thin` before the command: the program is then a little larger.
+The second command makes `target/clept-<version>-linux-<processor>.tar.xz`. The last step of the window takes up to 6 GB of memory. With less, put `CARGO_PROFILE_RELEASE_LTO=thin` before the command: the program is then a little larger.
 
-To install the package, unpack it anywhere and run `install.sh`, which is in it. It copies Clept into `~/.local`, or into the folder you name. On KDE, Clept cannot paste without it, as KDE goes by the full path in the desktop file.
+Unpack the Linux archive with `tar xf` and run `./install.sh` in the extracted folder. It copies Clept into `~/.local`, or into the folder you name. On KDE, Clept cannot paste without it, as KDE goes by the full path in the desktop file.
 
 What you build runs on distributions whose glibc is as new as yours, or newer. The window also loads `libxkbcommon`, which every desktop has, and on X11 `libxkbcommon-x11` (`sudo apt install libxkbcommon-x11-0`).
 

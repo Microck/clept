@@ -33,7 +33,7 @@ brew install --cask Microck/tap/clept
 | --- | --- | --- |
 | windows 10 and 11 (x64) | per-user installer (`-Setup.exe`) or portable `.zip` | `Win+V` |
 | macos 14+ (apple silicon) | `.dmg` (drag `Clept.app` to Applications) | `Ctrl+Option+V` |
-| linux (x86-64 and arm64) | `.tar.gz` with `install.sh` (glibc 2.35+) | `Super+V` |
+| linux (x86-64 and arm64) | `.tar.xz` with `install.sh` (glibc 2.35+) | `Super+V` |
 
 - **macos.** on first start, clept asks you to allow its small input method so the list can open where you type. single-line text pastes without extra permissions; allow clept in Accessibility to paste multi-line text, pictures and files.
 - **linux.** unpack the archive and run `./install.sh` (installs into `~/.local`, or a folder you pass). on GNOME, turn on the bundled Clept extension in the Extensions app. on compositors that let no program take a global shortcut (such as niri and COSMIC), bind `Super+V` to run `clept` in desktop settings.

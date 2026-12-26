@@ -37,7 +37,7 @@ jobs:
             sway grim wl-clipboard wtype \
             kwin-wayland \
             gnome-shell xwayland \
-            xvfb openbox xclip xdotool x11-xserver-utils x11-utils imagemagick \
+            xz-utils xvfb openbox xclip xdotool x11-xserver-utils x11-utils imagemagick \
             dbus-x11 gnome-keyring libglib2.0-bin mousepad \
             libxkbcommon0 libxkbcommon-x11-0 python3-pil
       - name: Probe DRM and Hyprland / niri / COSMIC availability
@@ -49,7 +49,7 @@ jobs:
       - name: Run x86_64 multi-compositor, multi-monitor and scaling checks
         run: |
           mkdir -p desktop-results
-          tarball=$(ls pkg/clept-*-linux-x86_64.tar.gz | head -1)
+          tarball=$(ls pkg/clept-*-linux-x86_64.tar.xz | head -1)
           python3 - "$tarball" desktop-results <<'PY'
           import os, shutil, subprocess, sys, tempfile, time
           from pathlib import Path
@@ -67,7 +67,7 @@ jobs:
           def install_into(home: Path) -> Path:
               stage = home / "unpack"
               stage.mkdir(parents=True, exist_ok=True)
-              subprocess.run(["tar", "xzf", str(tarball), "-C", str(stage)], check=True)
+              subprocess.run(["tar", "xf", str(tarball), "-C", str(stage)], check=True)
               root = next(stage.glob("clept-*"))
               prefix = home / ".local"
               subprocess.run(["sh", str(root / "install.sh"), str(prefix)], check=True, env={**os.environ, "HOME": str(home)})

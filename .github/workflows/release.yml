@@ -3,7 +3,7 @@
 #   windows   clept-<v>-windows-x64-Setup.exe (unsigned per-user installer),
 #             clept-<v>-windows-x64-portable.zip
 #   macos     clept-<v>-macos-arm64.dmg (signed and notarised when secrets exist)
-#   linux     clept-<v>-linux-{x86_64,aarch64}.tar.gz
+#   linux     clept-<v>-linux-{x86_64,aarch64}.tar.xz
 #   all       clept-<v>-source.tar.gz, SHA256SUMS.txt, Scoop (clept.json) and Homebrew (clept.rb) manifests
 #
 # macOS signing and notarisation run when these repository secrets exist:

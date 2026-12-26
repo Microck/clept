@@ -187,7 +187,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ca-certificates curl gnupg desktop-file-utils xvfb openbox dbus-x11 \
+            ca-certificates curl gnupg xz-utils desktop-file-utils xvfb openbox dbus-x11 \
             gnome-keyring libglib2.0-bin mousepad libxkbcommon0 libxkbcommon-x11-0
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" \
@@ -209,12 +209,15 @@ jobs:
           dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
       - run: scripts/build-core.sh
       - run: scripts/package-linux.sh
-      - name: Validate desktop file and glibc floor
+      - name: Install the package and validate its desktop file and glibc floor
         run: |
           tmp=$(mktemp -d)
-          tar xzf target/clept-*-linux-${{ matrix.arch }}.tar.gz -C "$tmp"
-          desktop-file-validate "$tmp"/clept-*/share/applications/io.github.microck.clept.desktop
-          for bin in "$tmp"/clept-*/bin/clept "$tmp"/clept-*/bin/clept-window; do
+          tar xf target/clept-*-linux-${{ matrix.arch }}.tar.xz -C "$tmp"
+          "$tmp"/clept-*/install.sh "$tmp/installed"
+          desktop-file-validate "$tmp"/{clept-*,installed}/share/applications/io.github.microck.clept.desktop
+          for bin in "$tmp"/installed/bin/clept "$tmp"/installed/bin/clept-window; do
+            test -x "$bin"
+            cmp "$bin" "target/release/$(basename "$bin")"
             max=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)
             echo "$(basename "$bin"): max $max"
             python3 -c 'import sys; got = tuple(map(int, sys.argv[1].split("_")[1].split("."))); assert got <= (2, 35), f"{sys.argv[2]} requires {sys.argv[1]} > GLIBC_2.35"' "$max" "$bin"
@@ -223,7 +226,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-linux-${{ matrix.arch }}
-          path: target/clept-*-linux-${{ matrix.arch }}.tar.gz
+          path: target/clept-*-linux-${{ matrix.arch }}.tar.xz
           if-no-files-found: error
           retention-days: 7
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
