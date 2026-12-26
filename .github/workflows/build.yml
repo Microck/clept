@@ -157,7 +157,8 @@ jobs:
           security list-keychains -d user -s "$chain"
           security default-keychain -d user -s "$chain"
           cargo test --release --locked --test macos -- --ignored --test-threads=1 \
-            quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row
+            quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row \
+            copies_are_kept_and_put_back a_history_in_memory_leaves_no_file
 
   linux:
     if: ${{ !inputs.package_only }}

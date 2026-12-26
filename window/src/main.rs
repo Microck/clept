@@ -318,6 +318,8 @@ impl History {
     }
 
     fn hide(&mut self) {
+        #[cfg(target_os = "macos")]
+        eprintln!("{:?} dismiss len={} rows={}", Instant::now(), self.query.text.len(), self.index.matches().len());
         self.open = false;
         (self.close)();
         // So no picture stays in memory while the window is hidden.
@@ -814,6 +816,8 @@ fn field(s: &History, colours: &Colours) -> El {
         .on_input_key(|s: &mut History, press: &KeyEvent, tx: &mut Tx| s.key(press, tx))
         .on_input_change(|s: &mut History, tx: &mut Tx| {
             s.search();
+            #[cfg(target_os = "macos")]
+            eprintln!("{:?} input len={} rows={}", Instant::now(), s.query.text.len(), s.index.matches().len());
             s.move_to(0, tx);
         })
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
@@ -1094,10 +1098,11 @@ fn main() {
         // mmapping it (anomalyco/rune#10117). Hiragino Sans GB lives in /System/Library/Fonts and mmaps at
         // zero heap cost. Remove once Rune mmaps FontServices.framework.
         #[cfg(target_os = "macos")]
-        let app = app.script_fallback(*b"Hani", "Hiragino Sans GB")
-            // Rune redraws at the end of the run-loop turn. Submit the CPU layer now so that
-            // the last keystroke or thumbnail doesn't wait for the next input event.
-            .on_frame_drawn(|_| rune_objc::quartz_core::CATransaction::flush());
+        // Temporary perf/desktop trace. Remove after the paused Mac desktop controls
+        // distinguish missed input from a missing frame. No clipboard or key contents.
+        let app = app.script_fallback(*b"Hani", "Hiragino Sans GB").on_frame_drawn(|rt| {
+            eprintln!("{:?} drawn len={} rows={}", Instant::now(), rt.state.query.text.len(), rt.state.index.matches().len());
+        });
         std::thread::spawn(move || listen(me));
         let options = if cfg!(target_os = "macos") {
             // Its edges can be dragged, which macOS does by itself.

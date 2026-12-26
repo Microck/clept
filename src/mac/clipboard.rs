@@ -119,6 +119,9 @@ impl Clipboard {
         if self.pasteboard.changeCount() == self.seen.get() {
             return false;
         }
+        // Temporary perf/desktop trace for the disposable mixed-format copy test.
+        // Remove once the missing generation is located.
+        eprintln!("{:?} change {} to {}", Instant::now(), self.seen.get(), self.pasteboard.changeCount());
         // Now, as the user may go to another program while this one still writes.
         let sources = self.sources();
         let mut tries = RETRIES;
@@ -131,6 +134,7 @@ impl Clipboard {
             let read_now = self.read();
             // Something else came while this one was read, or it is still empty.
             let whole = self.pasteboard.changeCount() == self.seen.get() && read_now.is_ok();
+            eprintln!("{:?} read {} whole={whole} {:?}", Instant::now(), self.seen.get(), read_now.as_ref().map(|value| value.as_ref().map(|clip| clip.kind)));
             tries -= 1;
             if whole || tries == 0 {
                 break read_now.ok().flatten();

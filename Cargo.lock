@@ -156,7 +156,6 @@ dependencies = [
  "rune-dbus",
  "rune-host",
  "rune-kit-core",
- "rune-objc",
  "rune-window",
  "wayland-client",
  "wayland-protocols",
