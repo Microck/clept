@@ -100,11 +100,39 @@ fn a_clip_comes_back_as_it_went_in() {
     assert_eq!(rows[0].preview, "Añadir más café");
     assert_eq!((rows[1].kind, rows[1].size), (Kind::Image, (640, 480)));
     assert_eq!(store.read(rows[1].hash).unwrap(), picture);
+    assert_eq!(store.image(rows[1].hash, rows[1].time, false).unwrap(), picture.formats[0].1);
+    assert_eq!(store.image(rows[0].hash, rows[0].time, false), Err(Error::Missing));
 
     store.change(rows[0].hash, Change::Pin).unwrap();
     store.clear().unwrap();
     assert_eq!(previews(&store, ""), ["Añadir más café"]);
     assert_eq!(store.read(rows[1].hash), Err(Error::Missing));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_stale_preview_never_shows_a_different_image() {
+    let dir = folder("image positions");
+    let reader = Store::open(&dir, &SECRET).unwrap();
+    let writer = Store::open(&dir, &SECRET).unwrap();
+    let picture = |pixel| Clip {
+        kind: Kind::Image, size: (1, 1), text: String::new(), formats: vec![("png".into(), vec![pixel])],
+    };
+    writer.save(&picture(1), 1000, LIMITS).unwrap();
+    let hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
+    writer.change(hash, Change::Pin).unwrap();
+    assert!(reader.image(hash, 1000, false).is_err());
+    assert_eq!(reader.image(hash, 1000, true).unwrap(), [1]);
+    writer.change(hash, Change::Remove).unwrap();
+    writer.save(&picture(2), 1000, LIMITS).unwrap();
+    assert_eq!(reader.image(hash, 1000, false), Err(Error::Missing));
+    let new_hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
+    assert_eq!(reader.image(new_hash, 1000, false).unwrap(), [2]);
+    let file = dir.join("clips").join(format!("{:012x}.clip", 1000));
+    let mut bad = std::fs::read(&file).unwrap();
+    bad[25] ^= 1;
+    std::fs::write(file, bad).unwrap();
+    assert_eq!(reader.image(new_hash, 1000, false), Err(Error::Io));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -308,5 +336,12 @@ fn ten_thousand_clips() {
         index.filter("9998");
         assert_eq!(index.matches().len(), 1);
     });
+    let image = Clip {
+        kind: Kind::Image, size: (640, 360), text: String::new(), formats: vec![("png".into(), vec![23; 30_000])],
+    };
+    store.save(&image, 100_000, roomy).unwrap();
+    let hash = Index::from_bytes(store.list().unwrap()).row(16).hash;
+    time("read image by hash", &mut || assert_eq!(store.read(hash).unwrap(), image));
+    time("read image by row", &mut || assert_eq!(store.image(hash, 100_000, false).unwrap(), image.formats[0].1));
     std::fs::remove_dir_all(dir).unwrap();
 }

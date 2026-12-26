@@ -96,6 +96,21 @@ pub fn c_read(files: u64, hash: u64, out: u64) -> i64 {
     }
 }
 
+/// A row already gives the file name. Check its contents in case a stale request
+/// names a different clip, and only send the image bytes across the boundary.
+@export("clept_image")
+pub fn c_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try {
+            let bytes = Files.read(clip_name(pinned != 0, time))?
+            let clip = parse_clip(bytes)?
+            if clip.kind != 2 || clip.hash != hash { return FAILED_MISSING }
+            Host.answer(out, bytes.view_range(clip.first.0, clip.first.1))
+            0
+        } catch { Failed { .. } => FAILED_IO, BadClip { .. } => FAILED_CLIP }
+    }
+}
+
 /// `code` is 0 to remove, 1 to pin and 2 to unpin.
 @export("clept_change")
 pub fn c_change(files: u64, hash: u64, code: u32) -> i64 {

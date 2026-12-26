@@ -15,7 +15,7 @@ pub enum ToWindow {
     /// The bytes of an Index.
     List(Vec<u8>),
     /// The answer to ToTray::Preview. None when the clip has none.
-    Preview { hash: u64, preview: Option<Preview> },
+    Preview { request: PreviewRequest, preview: Option<Preview> },
     Settings(Panel),
     /// The user pressed Win+V as the new hotkey. Windows tells no window about that.
     WinV,
@@ -53,14 +53,29 @@ pub struct Panel {
     pub hotkey_by_desktop: bool,
 }
 
+/// A reply belongs to one clip in the list and one preview size. A later request
+/// can supersede it while the tray is still decoding the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewRequest {
+    pub hash: u64,
+    pub time: u64,
+    pub pinned: bool,
+    pub fit: (u32, u32),
+}
+
+impl std::fmt::Display for PreviewRequest {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{:x} {} {} {} {}", self.hash, self.time, self.pinned, self.fit.0, self.fit.1)
+    }
+}
+
 /// From the window to the tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToTray {
     /// The clips the user picked, in order. `plain` leaves out their HTML and RTF.
     Pick { hashes: Vec<u64>, plain: bool },
     Change { hashes: Vec<u64>, change: Change },
-    /// Asks for a small picture of a clip, no larger than `fit` pixels.
-    Preview { hash: u64, fit: (u32, u32) },
+    Preview(PreviewRequest),
     /// Asks for ToWindow::Show(Page::Settings), with a new Panel before it.
     OpenSettings,
     Settings(Settings),
@@ -101,6 +116,12 @@ impl Words<'_> {
         self.0.next().and_then(|word| u64::from_str_radix(word, 16).ok()).ok_or(ErrorKind::InvalidData.into())
     }
 
+    fn preview_request(&mut self) -> Result<PreviewRequest, Error> {
+        Ok(PreviewRequest {
+            hash: self.hash()?, time: self.number()?, pinned: self.number()?, fit: (self.number()?, self.number()?),
+        })
+    }
+
     /// All that are left.
     fn hashes(self) -> Result<Vec<u64>, Error> {
         self.0.map(|word| u64::from_str_radix(word, 16).map_err(|_| ErrorKind::InvalidData.into())).collect()
@@ -139,9 +160,9 @@ impl ToWindow {
     pub fn send(&self, out: &mut impl Write) -> Result<(), Error> {
         match self {
             ToWindow::List(index) => send(out, format!("list {}", index.len()), index),
-            ToWindow::Preview { hash, preview: None } => send(out, format!("no-preview {hash:x}"), &[]),
-            ToWindow::Preview { hash, preview: Some(Preview { size, rgba }) } => {
-                send(out, format!("preview {hash:x} {} {}", size.0, size.1), rgba)
+            ToWindow::Preview { request, preview: None } => send(out, format!("no-preview {request}"), &[]),
+            ToWindow::Preview { request, preview: Some(Preview { size, rgba }) } => {
+                send(out, format!("preview {request} {} {}", size.0, size.1), rgba)
             }
             ToWindow::Settings(panel) => {
                 let settings = panel.settings.to_string();
@@ -163,15 +184,16 @@ impl ToWindow {
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
             Some("list") => ToWindow::List(words.rest(input)?),
-            Some("no-preview") => ToWindow::Preview { hash: words.hash()?, preview: None },
+            Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
-                let (hash, size) = (words.hash()?, (words.number::<u32>()?, words.number::<u32>()?));
+                let request = words.preview_request()?;
+                let size = (words.number::<u32>()?, words.number::<u32>()?);
                 let length = usize::try_from(size.0)
                     .ok()
                     .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
                     .ok_or(ErrorKind::InvalidData)?;
                 let rgba = read(input, length)?;
-                ToWindow::Preview { hash, preview: Some(Preview { size, rgba }) }
+                ToWindow::Preview { request, preview: Some(Preview { size, rgba }) }
             }
             Some("settings") => {
                 let left_on_disk = words.number()?;
@@ -213,7 +235,7 @@ impl ToTray {
                 };
                 send(out, about(change, hashes), &[])
             }
-            ToTray::Preview { hash, fit } => send(out, format!("preview {hash:x} {} {}", fit.0, fit.1), &[]),
+            ToTray::Preview(request) => send(out, format!("preview {request}"), &[]),
             ToTray::OpenSettings => send(out, "open-settings".into(), &[]),
             ToTray::Settings(settings) => {
                 let settings = settings.to_string();
@@ -235,7 +257,7 @@ impl ToTray {
             Some("remove") => ToTray::Change { hashes: words.hashes()?, change: Change::Remove },
             Some("pin") => ToTray::Change { hashes: words.hashes()?, change: Change::Pin },
             Some("unpin") => ToTray::Change { hashes: words.hashes()?, change: Change::Unpin },
-            Some("preview") => ToTray::Preview { hash: words.hash()?, fit: (words.number()?, words.number()?) },
+            Some("preview") => ToTray::Preview(words.preview_request()?),
             Some("open-settings") => ToTray::OpenSettings,
             Some("settings") => ToTray::Settings(words.settings(input)?),
             Some("recording") => ToTray::Recording(true),
@@ -320,11 +342,12 @@ mod tests {
             hotkey_taken: true,
             hotkey_by_desktop: false,
         };
+        let request = PreviewRequest { hash: u64::MAX, time: 1 << 49, pinned: true, fit: (240, 84) };
         let to_window = [
             ToWindow::List(b"rows\nand rows".to_vec()),
             ToWindow::List(vec![7; 100_000]),
-            ToWindow::Preview { hash: 0xab, preview: None },
-            ToWindow::Preview { hash: u64::MAX, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
+            ToWindow::Preview { request, preview: None },
+            ToWindow::Preview { request, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
             ToWindow::Settings(panel),
             ToWindow::Settings(Panel { hotkey_by_desktop: true, ..Panel::default() }),
             ToWindow::WinV,
@@ -344,7 +367,7 @@ mod tests {
             ToTray::Change { hashes: vec![1, 5], change: Change::Remove },
             ToTray::Change { hashes: vec![2], change: Change::Pin },
             ToTray::Change { hashes: vec![3], change: Change::Unpin },
-            ToTray::Preview { hash: 4, fit: (240, 84) },
+            ToTray::Preview(request),
             ToTray::OpenSettings,
             ToTray::Settings(Settings::default()),
             ToTray::Recording(true),
@@ -366,9 +389,9 @@ mod tests {
         for line in [
             "list 4\nabc",
             "list 9999999999999\n",
-            "preview 1 99999999 99999999\n",
-            "preview 0 4294967295 4294967295\n",
-            "preview 0 1073741824 4\n",
+            "preview 1 1000 false 240 84 99999999 99999999\n",
+            "preview 0 1000 true 240 84 4294967295 4294967295\n",
+            "preview 0 1000 false 240 84 1073741824 4\n",
         ] {
             assert!(ToWindow::receive(&mut line.as_bytes()).is_err(), "{line}");
         }

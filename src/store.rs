@@ -12,6 +12,7 @@ unsafe extern "C" {
     fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_list(files: u64, out: u64) -> i64;
     fn clept_read(files: u64, hash: u64, out: u64) -> i64;
+    fn clept_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64;
     fn clept_change(files: u64, hash: u64, what: u32) -> i64;
     fn clept_clear(files: u64) -> i64;
     fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
@@ -378,6 +379,11 @@ impl Store {
     pub fn read(&self, hash: u64) -> Result<Clip, Error> {
         let bytes = self.call(|files| filled(|out| unsafe { clept_read(files, hash, out) }))?;
         Clip::from_bytes(&bytes).ok_or(Error::BadClip)
+    }
+
+    /// The PNG for a preview, without reading the whole index for each picture.
+    pub fn image(&self, hash: u64, time: u64, pinned: bool) -> Result<Vec<u8>, Error> {
+        self.call(|files| filled(|out| unsafe { clept_image(files, hash, time, pinned.into(), out) }))
     }
 
     pub fn change(&self, hash: u64, what: Change) -> Result<(), Error> {

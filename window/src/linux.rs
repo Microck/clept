@@ -578,7 +578,9 @@ impl Thread {
                 // Asked for again while it is open, the list stays, as its own text cursor is the one in use.
                 let settings = matches!(message, ToWindow::Settings(_));
                 let first = !warm && matches!(message, ToWindow::List(_));
-                self.list.update(|list, tx| list.receive(message, tx));
+                if !self.list.update_if(|list, tx| list.receive(message, tx)) {
+                    continue;
+                }
                 if first {
                     // Load the fonts before the first key press without allocating a surface.
                     self.list.frame(0.0);

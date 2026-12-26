@@ -15,9 +15,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clept::picker::{Page, Panel, Picker, Spot, ToTray, ToWindow};
+use clept::picker::{Page, Panel, Picker, PreviewRequest, Spot, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
-use clept::store::{Clip, Kind, Store};
+use clept::store::{Clip, Store};
 use clept::{files, key, preview};
 
 use crate::system::{self, COMPUTER, alert, ask, clipboard};
@@ -29,7 +29,7 @@ static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
 static STORE: Mutex<Option<Arc<Store>>> = Mutex::new(None);
 /// Whoever holds this may then wait for the store, and never the other way round.
 static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
-static PREVIEWS: OnceLock<Sender<(u64, (u32, u32))>> = OnceLock::new();
+static PREVIEWS: OnceLock<Sender<PreviewRequest>> = OnceLock::new();
 static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
 /// The settings wait for a new hotkey.
 static RECORDING: AtomicBool = AtomicBool::new(false);
@@ -174,7 +174,7 @@ fn from_window(message: ToTray) {
             hashes.into_iter().for_each(|hash| _ = store().change(hash, change));
             refresh_list();
         }
-        ToTray::Preview { hash, fit } => _ = PREVIEWS.get().expect("start makes it first").send((hash, fit)),
+        ToTray::Preview(request) => _ = PREVIEWS.get().expect("start makes it first").send(request),
         ToTray::OpenSettings => show_settings(),
         ToTray::OpenSettingsFile => system::open_file(&settings_file()),
         for_tray => system::pass_on(for_tray),
@@ -289,14 +289,13 @@ fn show(page: impl FnOnce(u32) -> Page) {
 }
 
 /// The newest wish first, as it is for a row the user is looking at now.
-fn make_previews(asked: Receiver<(u64, (u32, u32))>) {
+fn make_previews(asked: Receiver<PreviewRequest>) {
     let mut waiting = Vec::new();
-    while let Some((hash, fit)) = waiting.pop().or_else(|| asked.recv().ok()) {
-        let clip = store().read(hash).ok().filter(|clip| clip.kind == Kind::Image);
-        let preview = clip.and_then(|clip| clip.formats.first().and_then(|(_, bytes)| preview::preview(bytes, fit)));
-        lock(&PICKER).send(&ToWindow::Preview { hash, preview }).ok();
-        // An older wish for the same clip was for another size, and would come last and stay.
-        waiting.retain(|&(other, _)| other != hash);
+    while let Some(request) = waiting.pop().or_else(|| asked.recv().ok()) {
+        let png = store().image(request.hash, request.time, request.pinned);
+        let preview = png.ok().and_then(|bytes| preview::preview(&bytes, request.fit));
+        lock(&PICKER).send(&ToWindow::Preview { request, preview }).ok();
+        waiting.retain(|other| other.hash != request.hash);
         waiting.extend(asked.try_iter());
     }
 }

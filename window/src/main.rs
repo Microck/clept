@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clept::picker::{Page, Panel, Spot, ToTray, ToWindow};
+use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::preview::Preview;
 use clept::store::{Change, Index, Kind, Row};
@@ -154,9 +154,7 @@ fn colours(dark: bool) -> Colours {
 
 /// A preview the tray was asked for. It has no picture until the tray answers, or when it has none.
 struct Asked {
-    hash: u64,
-    /// The most pixels it may have.
-    fit: (u32, u32),
+    request: PreviewRequest,
     picture: Option<(Pixels, (u32, u32))>,
 }
 
@@ -264,7 +262,8 @@ impl History {
         }
     }
 
-    fn receive(&mut self, message: ToWindow, tx: &mut Tx) {
+    /// False when a late reply no longer affects anything on screen.
+    fn receive(&mut self, message: ToWindow, tx: &mut Tx) -> bool {
         match message {
             ToWindow::List(index) => {
                 self.index = Index::from_bytes(index);
@@ -284,11 +283,10 @@ impl History {
                     windows::prefetch_mapped_fonts();
                 }
             }
-            ToWindow::Preview { hash, preview } => {
+            ToWindow::Preview { request, preview } => {
                 // The window may have closed since, or shown so many others that this one is gone.
-                if let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.hash == hash) {
-                    asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
-                }
+                let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.request == request) else { return false };
+                asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
             }
             ToWindow::Settings(panel) => {
                 for program in &panel.programs {
@@ -299,7 +297,7 @@ impl History {
                 self.panel = panel;
             }
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
-            ToWindow::WinV => {}
+            ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
@@ -316,6 +314,7 @@ impl History {
             }
             ToWindow::Show(Page::Settings) => self.open_settings(tx),
         }
+        true
     }
 
     fn hide(&mut self) {
@@ -536,15 +535,16 @@ impl History {
 
     /// The preview of a clip if it is here. If not, this asks the tray for it, once for each scaling and
     /// each width a preview can have. Until the answer comes, the one there was stays.
-    fn preview(&self, hash: u64, scale: f32) -> Option<(Pixels, (u32, u32))> {
+    fn preview(&self, clip: Row<'_>, scale: f32) -> Option<(Pixels, (u32, u32))> {
         let (width, height) = self.size.get();
         // In steps, as a drag would ask for each preview hundreds of times.
         let side_by_side = (width / PREVIEW_ROOM).floor().max(1.0);
         let fit = ((PREVIEW.0 * side_by_side * scale) as u32, (PREVIEW.1 * scale) as u32);
+        let request = PreviewRequest { hash: clip.hash, time: clip.time, pinned: clip.pinned, fit };
         let mut previews = self.previews.borrow_mut();
-        let before = previews.iter().position(|asked| asked.hash == hash);
+        let before = previews.iter().position(|asked| asked.request.hash == clip.hash);
         if let Some(asked) = before.map(|at| &previews[at])
-            && asked.fit == fit
+            && asked.request == request
         {
             return asked.picture.clone();
         }
@@ -552,8 +552,8 @@ impl History {
         if previews.len() >= previews_max(height) {
             previews.remove(0);
         }
-        previews.push(Asked { hash, fit, picture: picture.clone() });
-        tell(ToTray::Preview { hash, fit });
+        previews.push(Asked { request, picture: picture.clone() });
+        tell(ToTray::Preview(request));
         picture
     }
 }
@@ -907,7 +907,7 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         .on_press_with(Mods::CMD, move |s: &mut History| s.mark(hash));
     if clip.kind == Kind::Image
         && s.open
-        && let Some((pixels, size)) = s.preview(hash, scale)
+        && let Some((pixels, size)) = s.preview(clip, scale)
     {
         line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
     }
@@ -1028,8 +1028,8 @@ fn listen(window: AppHandle<History>) {
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
         let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
         let list = window.clone();
-        window.update(move |s, tx| {
-            s.receive(message, tx);
+        window.update_if(move |s, tx| {
+            let changed = s.receive(message, tx);
             if let Some(spot) = shows {
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
                 // Rune's `open` would also give it back the size it had before a drag.
@@ -1041,6 +1041,7 @@ fn listen(window: AppHandle<History>) {
                     list.open();
                 }
             }
+            changed
         });
     }
     window.quit();
@@ -1227,14 +1228,14 @@ mod tests {
         save("apple");
         save("pear");
         let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
-        list.update(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         let version = list.state.found_version;
-        list.update(show);
+        list.update_if(show);
         list.update(|s, tx| {
             s.mark_picked(tx);
             s.hide();
         });
-        list.update(show);
+        list.update_if(show);
         assert_eq!(list.state.found_version, version);
         assert!(list.state.marked.is_empty());
         assert_eq!(list.state.picked, 0);
@@ -1242,10 +1243,10 @@ mod tests {
         list.state.search();
         assert_eq!(list.state.index.matches().len(), 1);
         save("pineapple");
-        list.update(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         assert_eq!(list.state.index.matches().len(), 2);
         list.state.hide();
-        list.update(show);
+        list.update_if(show);
         assert_eq!(list.state.index.matches().len(), 3);
         assert_eq!(list.state.row(0).preview, "pineapple");
         assert!(list.state.query.text.is_empty());
@@ -1348,6 +1349,23 @@ mod tests {
             let made = (height - super::FIELD_HEIGHT) * 2.5 / super::PICTURE_ROW_HEIGHT + 2.0;
             assert!(super::previews_max(height) as f32 > made, "{height}");
         }
+    }
+
+    #[test]
+    fn an_old_preview_cannot_replace_the_new_size_or_survive_dismissal() {
+        let mut list = list((560.0, 420.0));
+        let request = super::PreviewRequest { hash: 7, time: 12, pinned: true, fit: (120, 56) };
+        list.state.previews.get_mut().push(super::Asked { request, picture: None });
+        let answer = |request| ToWindow::Preview {
+            request, preview: Some(super::Preview { size: (1, 1), rgba: vec![0, 0, 0, 255] }),
+        };
+        assert!(list.update_if(|s, tx| s.receive(answer(request), tx)));
+        let old = super::PreviewRequest { fit: (60, 28), ..request };
+        assert!(!list.update_if(|s, tx| s.receive(ToWindow::Preview { request: old, preview: None }, tx)));
+        assert!(list.state.previews.borrow()[0].picture.is_some());
+        list.state.hide();
+        assert!(!list.update_if(|s, tx| s.receive(answer(request), tx)));
+        assert!(list.state.previews.borrow().is_empty());
     }
 
     #[test]

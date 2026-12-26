@@ -31,6 +31,8 @@ pub struct Clip {
     height: u32
     text: str
     hash: u64
+    /// Bounds of the first format's payload in the clip file.
+    first: (u64, u64)
 }
 
 /// Checks every length, so that nothing later has to.
@@ -45,7 +47,7 @@ pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
     let text = std.text.from_utf8_lossy(bytes[CLIP_HEAD..CLIP_HEAD + text_len])
 
     let at = CLIP_HEAD + text_len
-    let hash: u64 = 0
+    let first = (0u64, 0u64)
     for i in 0..formats {
         if bytes.len() - at < FORMAT_HEAD { fail BadClip { why: "format runs past the end" } }
         let name_len = std.bytes.load_u16_le(bytes, at).to_u64()
@@ -54,7 +56,7 @@ pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
         if name_len > bytes.len() - at { fail BadClip { why: "format name runs past the end" } }
         at += name_len
         if data_len > bytes.len() - at { fail BadClip { why: "format data runs past the end" } }
-        if i == 0 { hash = std.hash.xxh64(bytes[at..at + data_len], kind.to_u64()) }
+        if i == 0 { first = (at, at + data_len) }
         at += data_len
     }
     if at != bytes.len() { fail BadClip { why: "bytes left over" } }
@@ -63,7 +65,8 @@ pub fn parse_clip(bytes: [u8]) -> Clip fails { BadClip } {
         width: std.bytes.load_u32_le(bytes, 8)
         height: std.bytes.load_u32_le(bytes, 12)
         text
-        hash
+        hash: std.hash.xxh64(bytes[first.0..first.1], kind.to_u64())
+        first
     }
 }
 
