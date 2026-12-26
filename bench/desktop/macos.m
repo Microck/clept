@@ -5,50 +5,38 @@
 
 static NSWindow *cover, *list;
 static NSTextField *field, *rows;
-static SCStream *stream;
+static SCContentFilter *filter;
+static SCStreamConfiguration *config;
 static CGEventSourceRef keyboard;
 static size_t width, height;
 static CGRect bounds;
-static unsigned char *latest;
-static bool received;
 
-@interface Frames : NSObject <SCStreamOutput, SCStreamDelegate>
-@end
-
-@implementation Frames
-- (void)stream:(SCStream *)sender didStopWithError:(NSError *)error {
-    NSLog(@"Lost screen capture: %@", error);
-    exit(2);
-}
-
-- (void)stream:(SCStream *)sender didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
-    if (!CMSampleBufferIsValid(sample)) return;
-    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
-    NSNumber *status = [attachments.firstObject objectForKey:SCStreamFrameInfoStatus];
-    if (!status || status.integerValue != SCFrameStatusComplete) return;
-    CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
-    if (!image) return;
-    if (CVPixelBufferGetWidth(image) != width || CVPixelBufferGetHeight(image) != height ||
-        CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_32BGRA) abort();
-    if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) abort();
-    @synchronized (self) {
-        const unsigned char *base = CVPixelBufferGetBaseAddress(image);
-        for (size_t y = 0; y < height; ++y) {
-            const unsigned char *p = base + y * CVPixelBufferGetBytesPerRow(image);
-            for (size_t x = 0; x < width; ++x) latest[y * width + x] = p[x * 4 + 1];
-        }
-        received = true;
-    }
-    CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
-}
-@end
-
-static Frames *frames;
-
+// A display stream can keep returning the old frame after an isolated keystroke.
+// Ask WindowServer for the current pixels on every observation, including quiet ones.
 bool capture(unsigned char *gray) {
-    @synchronized (frames) {
-        if (!received) return false;
-        memcpy(gray, latest, width * height);
+    @autoreleasepool {
+        __block CVPixelBufferRef image = NULL;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        [SCScreenshotManager captureSampleBufferWithFilter:filter configuration:config
+            completionHandler:^(CMSampleBufferRef sample, NSError *error) {
+                if (error) NSLog(@"Cannot capture display: %@", error);
+                if (sample && CMSampleBufferIsValid(sample) && CMSampleBufferDataIsReady(sample)) {
+                    image = CVPixelBufferRetain(CMSampleBufferGetImageBuffer(sample));
+                }
+                dispatch_semaphore_signal(done);
+            }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) || !image) return false;
+        if (CVPixelBufferGetWidth(image) != width || CVPixelBufferGetHeight(image) != height ||
+            CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_32BGRA) abort();
+        if (CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) abort();
+        const unsigned char *base = CVPixelBufferGetBaseAddress(image);
+        size_t stride = CVPixelBufferGetBytesPerRow(image);
+        for (size_t y = 0; y < height; ++y) {
+            const unsigned char *p = base + y * stride;
+            for (size_t x = 0; x < width; ++x) gray[y * width + x] = p[x * 4 + 1];
+        }
+        CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+        CVPixelBufferRelease(image);
         return true;
     }
 }
@@ -74,31 +62,13 @@ static bool observe(void) {
             dispatch_semaphore_signal(done);
         }];
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) || !display) return false;
-    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config = [SCStreamConfiguration new];
     config.width = width;
     config.height = height;
-    config.minimumFrameInterval = kCMTimeZero;
     config.pixelFormat = kCVPixelFormatType_32BGRA;
     config.showsCursor = NO;
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
-    frames = [Frames new];
-    latest = malloc(width * height);
-    stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:frames];
-    dispatch_queue_t queue = dispatch_queue_create("clept.screen", DISPATCH_QUEUE_SERIAL);
-    NSError *error;
-    if (![stream addStreamOutput:frames type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error]) {
-        NSLog(@"Cannot add screen output: %@", error);
-        return false;
-    }
-    [stream startCaptureWithCompletionHandler:^(NSError *err) {
-        if (err) NSLog(@"Cannot start screen capture: %@", err);
-    }];
-    for (int i = 0; i < 500; ++i) {
-        @synchronized (frames) { if (received) return true; }
-        pump();
-        usleep(10000);
-    }
-    return false;
+    filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    return filter != nil;
 }
 
 @interface FieldWindow : NSWindow
