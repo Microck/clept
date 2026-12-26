@@ -48,9 +48,11 @@ def extract(package, folder):
     elif package.suffix == ".deb":
         run(["dpkg-deb", "--extract", package, folder])
     elif package.suffix == ".AppImage":
-        # Read the filesystem without executing the AppImage's launcher or needing FUSE.
-        offset = package.read_bytes().index(b"hsqs")
-        run(["unsquashfs", "-no-progress", "-offset", str(offset), "-dest", folder, package])
+        # The launcher itself contains the SquashFS signature. Let the pinned
+        # AppImage locate its filesystem without mounting it or starting CopyQ.
+        package.chmod(0o700)
+        run([package, "--appimage-extract"], cwd=folder.parent, stdout=subprocess.DEVNULL)
+        (folder.parent / "squashfs-root").rename(folder)
     else:
         with tarfile.open(package) as archive:
             archive.extractall(folder, filter="data")
