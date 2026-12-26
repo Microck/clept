@@ -52,33 +52,49 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
 
     let gray = reader.output_color_type().0 == png::ColorType::GrayscaleAlpha;
     let mut rgba = Vec::with_capacity((small_width * small_height * 4) as usize);
-    // For each pixel of the small row: the colours times their alpha, the alpha, and how many.
-    let mut sums = vec![[0u64; 5]; small_width as usize];
-    for y in 0..height {
-        let row = reader.next_row().ok()??;
-        let mut add = |x: usize, [red, green, blue, alpha]: [u8; 4]| {
-            let sum = &mut sums[(x as u64 * small_width / width) as usize];
-            for (total, colour) in sum.iter_mut().zip([red, green, blue]) {
-                *total += colour as u64 * alpha as u64;
-            }
-            sum[3] += alpha as u64;
-            sum[4] += 1;
-        };
-        if gray {
-            row.data().as_chunks::<2>().0.iter().enumerate().for_each(|(x, &[gray, alpha])| add(x, [gray, gray, gray, alpha]));
-        } else {
-            row.data().as_chunks::<4>().0.iter().enumerate().for_each(|(x, &pixel)| add(x, pixel));
-        }
-        // The next row belongs to the next small one.
-        if (y + 1) * small_height / height != y * small_height / height {
-            for sum in &mut sums {
-                let [colours @ .., alpha, count] = std::mem::take(sum);
-                rgba.extend(colours.map(|colour| (colour / alpha.max(1)) as u8));
-                rgba.push((alpha / count.max(1)) as u8);
+    // Each column ends at the first pixel that belongs to the next one.
+    // These boundaries are the same for every row, even when the ratio is fractional.
+    let mut columns: Vec<_> = (1..=small_width)
+        .map(|column| ((column * width).div_ceil(small_width) as usize, [0u64; 4]))
+        .collect();
+    let mut y = 0;
+    for line in 1..=small_height {
+        let bottom = (line * height).div_ceil(small_height);
+        for _ in y..bottom {
+            let row = reader.next_row().ok()??;
+            if gray {
+                add_row(&mut columns, row.data().as_chunks::<2>().0, |[g, a]| [g, g, g, a]);
+            } else {
+                add_row(&mut columns, row.data().as_chunks::<4>().0, |rgba| rgba);
             }
         }
+        let mut left = 0;
+        for (right, sum) in &mut columns {
+            let count = (*right - left) as u64 * (bottom - y);
+            let [colours @ .., alpha] = std::mem::take(sum);
+            rgba.extend(colours.map(|colour| (colour / alpha.max(1)) as u8));
+            rgba.push((alpha / count) as u8);
+            left = *right;
+        }
+        y = bottom;
     }
     Some(Preview { size: (small_width as u32, small_height as u32), rgba })
+}
+
+fn add_row<const N: usize>(columns: &mut [(usize, [u64; 4])], row: &[[u8; N]], rgba: impl Fn([u8; N]) -> [u8; 4]) {
+    let mut left = 0;
+    for (right, sum) in columns {
+        let [mut red, mut green, mut blue, mut alpha] = *sum;
+        for &pixel in &row[left..*right] {
+            let [r, g, b, a] = rgba(pixel);
+            red += r as u64 * a as u64;
+            green += g as u64 * a as u64;
+            blue += b as u64 * a as u64;
+            alpha += a as u64;
+        }
+        *sum = [red, green, blue, alpha];
+        left = *right;
+    }
 }
 
 #[cfg(test)]
@@ -105,6 +121,33 @@ mod tests {
         assert_eq!(same, Preview { size: (2, 2), rgba: shown });
         let gray = preview(&png((2, 1), png::ColorType::Grayscale, &[10, 30]), (1, 1)).unwrap();
         assert_eq!(gray, Preview { size: (1, 1), rgba: vec![20, 20, 20, 255] });
+    }
+
+    #[test]
+    fn uneven_columns_keep_their_pixels_and_alpha() {
+        let (width, height) = (37, 19);
+        let pixels: Vec<_> = (0..width * height)
+            .flat_map(|i| [i as u8, (i * 3) as u8, (i / 5) as u8, (i * 19) as u8])
+            .collect();
+        let image = png((width, height), png::ColorType::Rgba, &pixels);
+        for fit in [(13, 9), (31, 7), (1, 1), (37, 19)] {
+            let shown = preview(&image, fit).unwrap();
+            let (w, h) = shown.size;
+            let mut cells = vec![[0u64; 5]; (w * h) as usize];
+            for (at, p) in pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (at as u32 % width, at as u32 / width);
+                let cell = &mut cells[((y * h / height) * w + x * w / width) as usize];
+                for c in 0..3 {
+                    cell[c] += u64::from(p[c]) * u64::from(p[3]);
+                }
+                cell[3] += u64::from(p[3]);
+                cell[4] += 1;
+            }
+            for (pixel, [r, g, b, alpha, count]) in shown.rgba.chunks_exact(4).zip(cells) {
+                let colour = |sum| (sum / alpha.max(1)) as u8;
+                assert_eq!(pixel, [colour(r), colour(g), colour(b), (alpha / count) as u8]);
+            }
+        }
     }
 
     #[test]

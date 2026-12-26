@@ -27,6 +27,26 @@ fn previews(store: &Store, query: &str) -> Vec<String> {
 }
 
 #[test]
+fn editing_a_search_matches_a_fresh_search() {
+    let store = Store::memory();
+    for word in ["yellow apple", "green pineapple", "apricot", "green tea", "ΟΔΟΣ Α", "日本語"] {
+        store.save(&text(word), 1, LIMITS).unwrap();
+    }
+    let mut index = Index::from_bytes(store.list().unwrap());
+    for query in ["a", "ap", "app", "app ", "app g", "app gre", "app greens", "app gre", "gr", "GR", "", "ΟΔΟΣ", "ΟΔΟΣ Α", "日", "日本", "  ", ""] {
+        index.filter(query);
+        assert_eq!(index.matches(), index.search(query), "{query:?}");
+    }
+    index.filter("app");
+    let gone = index.hash(index.matches()[0]);
+    index.omit(&[gone]);
+    for query in ["apple", "a", ""] {
+        index.filter(query);
+        assert!(index.matches().iter().all(|&at| index.hash(at) != gone));
+    }
+}
+
+#[test]
 fn each_window_receives_only_new_lists_including_changes_from_another_process() {
     let dir = folder("list updates");
     let reader = Store::open(&dir, &SECRET).unwrap();
@@ -278,10 +298,15 @@ fn ten_thousand_clips() {
     time("save", &mut || store.save(&text("one more"), 90_000, roomy).unwrap());
     time("list", &mut || drop(Index::from_bytes(store.list().unwrap())));
     let mut window = ListCursor::default();
-    let index = Index::from_bytes(window.refresh(&store).unwrap().unwrap());
+    let mut index = Index::from_bytes(window.refresh(&store).unwrap().unwrap());
     time("list, unchanged", &mut || assert!(window.refresh(&store).unwrap().is_none()));
     time("search, no query", &mut || assert_eq!(index.search("").len(), 10_000));
     time("search, one word", &mut || assert_eq!(index.search("9998").len(), 1));
     time("search, no match", &mut || assert_eq!(index.search("ipsum zzz").len(), 0));
+    index.filter("999");
+    time("search, last digit", &mut || {
+        index.filter("9998");
+        assert_eq!(index.matches().len(), 1);
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

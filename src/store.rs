@@ -201,6 +201,8 @@ pub enum Change {
 pub struct Index {
     bytes: Vec<u8>,
     offsets: Vec<u32>,
+    query: String,
+    filtered: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,24 +232,53 @@ impl Index {
         }
         let mut offsets = vec![0; count];
         let checked = unsafe { clept_rows(bytes.as_ptr(), bytes.len(), offsets.as_mut_ptr(), count) };
-        if checked == count as i64 { Index { bytes, offsets } } else { Index::default() }
+        if checked == count as i64 { Index { bytes, offsets, ..Index::default() } } else { Index::default() }
     }
 
     /// Where the rows that hold every word of the query start, newest first. All of them when
     /// the query is empty.
     pub fn search(&self, query: &str) -> Vec<u32> {
         let mut found = self.offsets.clone();
+        Self::filter_rows(&self.bytes, query, &mut found);
+        found
+    }
+
+    fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>) {
         if query.is_empty() || found.is_empty() {
-            return found;
+            return;
         }
         let count = unsafe {
             clept_search(
-                self.bytes.as_ptr(), self.bytes.len(), query.as_ptr(), query.len(),
+                bytes.as_ptr(), bytes.len(), query.as_ptr(), query.len(),
                 found.as_mut_ptr(), found.len(),
             )
         };
         found.truncate(count.max(0) as usize);
-        found
+    }
+
+    /// Appending to an ASCII query can only exclude rows. For other edits start
+    /// from the whole list, since lowercasing can depend on the following letter.
+    pub fn filter(&mut self, query: &str) {
+        if !query.is_empty() {
+            if self.query.is_empty() || !self.query.is_ascii() || !query.starts_with(&self.query) {
+                self.filtered.clone_from(&self.offsets);
+            }
+            Self::filter_rows(&self.bytes, query, &mut self.filtered);
+        } else {
+            self.filtered.clear();
+        }
+        query.clone_into(&mut self.query);
+    }
+
+    pub fn matches(&self) -> &[u32] {
+        if self.query.is_empty() { &self.offsets } else { &self.filtered }
+    }
+
+    /// Keep a deletion visible even if the user edits the search before the new list arrives.
+    pub fn omit(&mut self, hashes: &[u64]) {
+        let keep = |&at: &u32| !hashes.contains(&u64_at(&self.bytes, at as usize + 8));
+        self.offsets.retain(keep);
+        self.filtered.retain(keep);
     }
 
     pub fn kind(&self, at: u32) -> Kind {

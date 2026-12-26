@@ -192,9 +192,7 @@ impl Pause {
 struct History {
     index: Index,
     query: TextEdit,
-    /// Where the rows that match the query start in the index.
-    found: Vec<u32>,
-    /// Goes up whenever `found` changes.
+    /// Goes up whenever the set of matching rows changes.
     found_version: u64,
     /// The highlighted one of them.
     picked: usize,
@@ -242,7 +240,6 @@ impl History {
         History {
             index: Index::default(),
             query,
-            found: Vec::new(),
             found_version: 0,
             picked: 0,
             marked: Vec::new(),
@@ -280,7 +277,7 @@ impl History {
                 // registration (CJK/emoji) off the first hotkey press, and prefetching mapped font
                 // files into the standby cache avoids cold page faults on glyph rasterization.
                 #[cfg(windows)]
-                if !self.open && !self.prepared && !self.found.is_empty() {
+                if !self.open && !self.prepared && !self.index.matches().is_empty() {
                     self.prepared = true;
                     let (width, height) = self.panel.settings.size;
                     tx.prepare_text(view, Some((f32::from(width), f32::from(height))));
@@ -337,24 +334,24 @@ impl History {
     }
 
     fn search(&mut self) {
-        self.found = self.index.search(&self.query.text);
+        self.index.filter(&self.query.text);
         self.found_version += 1;
-        self.picked = self.picked.min(self.found.len().saturating_sub(1));
+        self.picked = self.picked.min(self.index.matches().len().saturating_sub(1));
     }
 
     fn row(&self, at: usize) -> Row<'_> {
-        self.index.row(self.found[at])
+        self.index.row(self.index.matches()[at])
     }
 
     fn height(&self, at: usize) -> f32 {
-        if self.index.kind(self.found[at]) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
+        if self.index.kind(self.index.matches()[at]) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
     }
 
     fn move_to(&mut self, at: usize, tx: &mut Tx) {
-        if self.found.is_empty() {
+        if self.index.matches().is_empty() {
             return;
         }
-        self.picked = at.min(self.found.len() - 1);
+        self.picked = at.min(self.index.matches().len() - 1);
         tx.instant();
         tx.scroll_into_view(row_key(self.row(self.picked).hash));
     }
@@ -384,7 +381,7 @@ impl History {
     fn pick_chosen(&mut self, plain: bool) {
         if !self.marked.is_empty() {
             self.pick(self.marked.clone(), plain);
-        } else if !self.found.is_empty() {
+        } else if !self.index.matches().is_empty() {
             self.pick(vec![self.row(self.picked).hash], plain);
         }
     }
@@ -397,7 +394,7 @@ impl History {
     }
 
     fn mark_picked(&mut self, tx: &mut Tx) {
-        if !self.found.is_empty() {
+        if !self.index.matches().is_empty() {
             self.mark(self.row(self.picked).hash);
             self.move_to(self.picked + 1, tx);
         }
@@ -411,7 +408,7 @@ impl History {
         if !self.panel.settings.ask_delete || self.pause.runs(Instant::now()) {
             return self.remove(&hashes, tx);
         }
-        let only = (0..self.found.len()).map(|at| self.row(at)).find(|row| hashes == [row.hash]);
+        let only = (0..self.index.matches().len()).map(|at| self.row(at)).find(|row| hashes == [row.hash]);
         let preview = only.map(|row| {
             let (label, detail) = describe(&row);
             if row.kind == Kind::Image { format!("{label}, {detail}") } else { label.to_owned() }
@@ -421,7 +418,7 @@ impl History {
 
     /// The marked clips, or the highlighted one when none is marked.
     fn delete_chosen(&mut self, tx: &mut Tx) {
-        let picked = (self.picked..self.found.len()).take(1).map(|at| self.row(at).hash);
+        let picked = (self.picked..self.index.matches().len()).take(1).map(|at| self.row(at).hash);
         let hashes = if self.marked.is_empty() { picked.collect() } else { self.marked.clone() };
         self.delete(hashes, tx);
     }
@@ -433,11 +430,11 @@ impl History {
         // What is highlighted stays so. When it is gone itself, the row that takes its place is.
         let at = self.picked - (0..self.picked).filter(gone).count();
         // The marked ones are deleted even when the query hides every row.
-        let moves = self.picked < self.found.len() && gone(&self.picked);
-        self.found.retain(|&start| !hashes.contains(&self.index.hash(start)));
+        let moves = self.picked < self.index.matches().len() && gone(&self.picked);
+        self.index.omit(hashes);
         self.found_version += 1;
         self.marked.retain(|marked| !hashes.contains(marked));
-        self.picked = at.min(self.found.len().saturating_sub(1));
+        self.picked = at.min(self.index.matches().len().saturating_sub(1));
         if moves {
             self.move_to(self.picked, tx);
         }
@@ -466,7 +463,7 @@ impl History {
     }
 
     fn pin_picked(&mut self) {
-        if !self.found.is_empty() {
+        if !self.index.matches().is_empty() {
             let Row { hash, pinned, .. } = self.row(self.picked);
             pin(hash, pinned);
         }
@@ -518,8 +515,8 @@ impl History {
         match press.key {
             Key::Down => self.move_to(self.picked + 1, tx),
             Key::Up => self.move_to(self.picked.saturating_sub(1), tx),
-            Key::PageDown if !self.found.is_empty() => self.move_to(self.page_from(self.picked + 1..self.found.len()), tx),
-            Key::PageUp if !self.found.is_empty() => self.move_to(self.page_from((0..self.picked).rev()), tx),
+            Key::PageDown if !self.index.matches().is_empty() => self.move_to(self.page_from(self.picked + 1..self.index.matches().len()), tx),
+            Key::PageUp if !self.index.matches().is_empty() => self.move_to(self.page_from((0..self.picked).rev()), tx),
             Key::Escape => self.hide(),
             // It may still be held from the question before a delete, and would paste the next row.
             Key::Enter if tx.key_repeat() => {}
@@ -822,12 +819,12 @@ fn field(s: &History, colours: &Colours) -> El {
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
     // The keyboard stays in the field while the arrows move in the list. This tells a screen reader
     // which row that is.
-    if s.found.is_empty() { field } else { field.active_descendant(row_key(s.row(s.picked).hash)) }
+    if s.index.matches().is_empty() { field } else { field.active_descendant(row_key(s.row(s.picked).hash)) }
 }
 
 fn list(s: &History, cx: &mut Cx<History>) -> El {
     let (dark, scale) = (cx.system_dark(), cx.env().scale);
-    if s.found.is_empty() {
+    if s.index.matches().is_empty() {
         let quiet = |line: &str| text(line).font(TEXT).color(colours(dark).quiet);
         let empty = col().grow(1.0).w_full().center().gap(4.0);
         return if s.query.text.is_empty() {
@@ -837,7 +834,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
             empty.child(quiet("No matches"))
         };
     }
-    let count = s.found.len();
+    let count = s.index.matches().len();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
     let rows = col()
         .key("rows")
@@ -845,7 +842,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .label("History")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.index.hash(s.found[at])).into(), move |s: &History, at| {
+        .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.index.hash(s.index.matches()[at])).into(), move |s: &History, at| {
             clip_row(s, at, &colours(dark), scale, now)
         })
         .virtual_row_heights(|s: &History, at| s.height(at))
@@ -1238,13 +1235,13 @@ mod tests {
         assert_eq!(list.state.picked, 0);
         list.state.query.insert("APP");
         list.state.search();
-        assert_eq!(list.state.found.len(), 1);
+        assert_eq!(list.state.index.matches().len(), 1);
         save("pineapple");
         list.update(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
-        assert_eq!(list.state.found.len(), 2);
+        assert_eq!(list.state.index.matches().len(), 2);
         list.state.hide();
         list.update(show);
-        assert_eq!(list.state.found.len(), 3);
+        assert_eq!(list.state.index.matches().len(), 3);
         assert_eq!(list.state.row(0).preview, "pineapple");
         assert!(list.state.query.text.is_empty());
     }
