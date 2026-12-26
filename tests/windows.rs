@@ -715,6 +715,7 @@ fn win_v_can_be_the_hotkey_or_not() {
     open_with(&[VK_MENU, b'V' as u16]);
     let style = |window| unsafe { GetWindowLongW(window, GWL_EXSTYLE) as u32 };
     assert_eq!(style(history_window().unwrap()) & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), WS_EX_TOOLWINDOW);
+    assert_ne!(style(history_window().unwrap()) & WS_EX_LAYERED, 0);
 
     // The settings hear Win+V, though Windows keeps it from every window.
     open_settings();

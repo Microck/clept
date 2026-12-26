@@ -1201,7 +1201,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
         #[cfg(windows)]
-        let app = app.on_window(windows::disable_transitions).on_rest(|_, _| {
+        let app = app.on_window(windows::prepare_picker).on_rest(|_, _| {
             windows::release_unused_heap();
             false
         });

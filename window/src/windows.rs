@@ -5,19 +5,30 @@ use std::mem::size_of_val;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
 use windows_sys::Win32::System::SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+};
 
 /// Rune keeps the list concealed until it has painted it. Let that first frame appear at once.
-pub fn disable_transitions(window: &rune::WindowHandle) {
+pub fn prepare_picker(window: &rune::WindowHandle) {
     let _ = window.with_raw_handle(|handle| {
         if let rune::raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw() {
+            let hwnd = raw.hwnd.get() as _;
             let disabled = 1i32;
             unsafe {
                 DwmSetWindowAttribute(
-                    raw.hwnd.get() as _,
+                    hwnd,
                     DWMWA_TRANSITIONS_FORCEDISABLED as u32,
                     (&raw const disabled).cast(),
                     size_of_val(&disabled) as u32,
                 );
+                // Give the CPU painter a retained GDI surface. The list is opaque.
+                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+                if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
+                    // A layered window with no alpha set would stay invisible.
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+                }
             }
         }
     });
