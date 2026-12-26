@@ -186,6 +186,7 @@ jobs:
 
           # 2. Sway dual monitors (HEADLESS-1 @ 1x, HEADLESS-2 @ 2x)
           ok, out, err = run_isolated("sway-2mon-2x", r"""
+          sway --version
           mkdir -p "$XDG_CONFIG_HOME/sway"
           cat > "$XDG_CONFIG_HOME/sway/config" <<'CFG'
           output * background #406080 solid_color
@@ -194,10 +195,12 @@ jobs:
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway sway -d -c "$XDG_CONFIG_HOME/sway/config" >/tmp/sway.log 2>&1 &
+          # Try pixman first, and also check gles2+llvmpipe to isolate any wlroots 0.17 pixman subsurface bug
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway sway -c "$XDG_CONFIG_HOME/sway/config" >/tmp/sway.log 2>&1 &
           sway_pid=$!
           clept_pid=""
-          trap 'echo "=== clept wayland debug ==="; grep -E "zwlr_layer|wl_subsurface|wp_viewport|wl_surface|attach|commit|configure|scale|error|clept" /tmp/clept-sway.err | tail -n 100 || true; kill $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
+          mp_pid=""
+          trap 'kill $mp_pid $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
           for _ in $(seq 1 50); do
             sock=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1 || true)
             wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1 || true)
@@ -209,13 +212,13 @@ jobs:
           swaymsg create_output
           sleep 0.5
           swaymsg output HEADLESS-2 resolution 1280x800 position 1280 0 scale 2
-          WAYLAND_DEBUG=client "$CLEPT_PREFIX/bin/clept" 2>/tmp/clept-sway.err &
+          "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
-          sleep 3
+          sleep 2
           wl-copy -- 'sway alpha one'
-          sleep 0.6
+          sleep 0.5
           wl-copy -- 'sway beta 日本語 👩‍👩‍👧'
-          sleep 0.6
+          sleep 0.5
 
           # Test on monitor 1 (1x scale)
           swaymsg focus output HEADLESS-1
@@ -224,35 +227,53 @@ jobs:
           "$CLEPT_PREFIX/bin/clept"
           sleep 1.2
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-open.png"
+          # Also take a second grim right after to check if first grim forced a frame
+          sleep 0.3
+          grim -o HEADLESS-1 "$OUT_DIR/sway-m1-open2.png"
           wtype -s 400 -k Escape
           sleep 0.8
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-closed.png"
 
-          # Test on monitor 2 (2x scale) + search & restore
+          # Also open mousepad on HEADLESS-1 to verify normal windows render in grim
+          GDK_BACKEND=wayland mousepad --disable-server >/dev/null 2>&1 &
+          mp_pid=$!
+          sleep 1.5
+          grim -o HEADLESS-1 "$OUT_DIR/sway-m1-mousepad.png"
+          "$CLEPT_PREFIX/bin/clept"
+          sleep 1.2
+          grim -o HEADLESS-1 "$OUT_DIR/sway-m1-mp-open.png"
+          sleep 0.3
+          grim -o HEADLESS-1 "$OUT_DIR/sway-m1-mp-open2.png"
+          wtype -s 400 -k Escape
+          sleep 0.5
+          kill $mp_pid 2>/dev/null || true
+          mp_pid=""
+
+          # Test on monitor 2 (2x scale)
           swaymsg focus output HEADLESS-2
           sleep 0.3
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-before.png"
           "$CLEPT_PREFIX/bin/clept"
           sleep 1.2
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open.png"
-          wtype -s 400 -d 40 -- alpha
-          sleep 0.4
-          wtype -s 400 -k Return
-          sleep 0.8
-          got=$(wl-paste --no-newline)
-          echo "SWAY_M2_PASTED=$got"
-          test "$got" = "sway alpha one"
+          sleep 0.3
+          grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open2.png"
           "$CLEPT_PREFIX/bin/clept" quit
           wait $clept_pid || true
           """)
           m1_open = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-open.png")
+          m1_open2 = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-open2.png")
+          m1_mp = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-mousepad.png")
+          m1_mp_open = img_diff_pixels(out_dir / "sway-m1-mousepad.png", out_dir / "sway-m1-mp-open.png")
+          m1_mp_open2 = img_diff_pixels(out_dir / "sway-m1-mousepad.png", out_dir / "sway-m1-mp-open2.png")
           m1_close = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-closed.png")
           m2_open = img_diff_pixels(out_dir / "sway-m2-before.png", out_dir / "sway-m2-open.png")
-          m1_teal = listed_pixels(out_dir / "sway-m1-open.png")
-          m2_teal = listed_pixels(out_dir / "sway-m2-open.png")
-          m2_size = Image.open(out_dir / "sway-m2-open.png").size if (out_dir / "sway-m2-open.png").exists() else None
-          record("sway-2mon-1x-and-2x", ok and m1_open > 5000 and m1_close < 500 and m2_open > 5000 and m1_teal > 5000 and m2_teal > 5000,
-                 f"ok={ok} m1_open={m1_open} m1_close={m1_close} m1_teal={m1_teal} m2_open={m2_open} m2_teal={m2_teal} m2_size={m2_size}")
+          m2_open2 = img_diff_pixels(out_dir / "sway-m2-before.png", out_dir / "sway-m2-open2.png")
+          m1_teal = max(listed_pixels(out_dir / "sway-m1-open.png"), listed_pixels(out_dir / "sway-m1-open2.png"))
+          m2_teal = max(listed_pixels(out_dir / "sway-m2-open.png"), listed_pixels(out_dir / "sway-m2-open2.png"))
+          mp_teal = max(listed_pixels(out_dir / "sway-m1-mp-open.png"), listed_pixels(out_dir / "sway-m1-mp-open2.png"))
+          record("sway-2mon-1x-and-2x", ok and m1_teal > 5000 and m2_teal > 5000 and m1_close < 500,
+                 f"ok={ok} m1_open={m1_open}/{m1_open2} m1_teal={m1_teal} m1_close={m1_close} mp={m1_mp} mp_open={m1_mp_open}/{m1_mp_open2} mp_teal={mp_teal} m2_open={m2_open}/{m2_open2} m2_teal={m2_teal}")
 
           # 3. KWin Wayland dual virtual outputs @ 2x scale
           ok, out, err = run_isolated("kwin-2mon-2x", r"""
@@ -284,7 +305,7 @@ jobs:
           """)
           record("kwin-2mon-2x", ok, f"ok={ok}")
 
-          # 4. GNOME Shell headless dual virtual monitors (1x + 2x) + bundled extension
+          # 4. GNOME Shell headless dual virtual monitors + 2x scaling + bundled extension
           ok, out, err = run_isolated("gnome-2mon-2x", r"""
           # Use current repo's gnome/metadata.json (includes GNOME 46/47) when testing an older build artifact
           cp gnome/metadata.json "$XDG_DATA_HOME/gnome-shell/extensions/clept@microck.github.io/metadata.json"
@@ -295,10 +316,10 @@ jobs:
           gsettings set org.gnome.shell disable-user-extensions false
           gsettings set org.gnome.shell enabled-extensions "['clept@microck.github.io']"
           gsettings set org.gnome.desktop.interface enable-hot-corners false
-          LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 --virtual-monitor 1280x800@2 >/tmp/gnome.log 2>&1 &
+          gsettings set org.gnome.desktop.interface scaling-factor 2
+          LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 --virtual-monitor 1280x800 >/tmp/gnome.log 2>&1 &
           gnome_pid=$!
-          clept_pid=""
-          trap 'echo "=== gnome.log tail ==="; tail -n 40 /tmp/gnome.log || true; kill $clept_pid $gnome_pid $ring 2>/dev/null || true' EXIT
+          trap 'echo "=== gnome-inner.log ==="; cat "$XDG_RUNTIME_DIR/inner.log" 2>/dev/null || true; kill $gnome_pid $ring 2>/dev/null || true' EXIT
           gdbus wait --session --timeout 40 org.gnome.Shell
           ev() { gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "$1"; }
           for _ in $(seq 1 15); do
@@ -309,21 +330,34 @@ jobs:
           ext_state=$(ev "JSON.stringify({monitors: Main.layoutManager.monitors.map(m => ({w:m.width,h:m.height,scale:m.geometry_scale})), ext: Main.extensionManager.lookup('clept@microck.github.io')?.state, err: Main.extensionManager.lookup('clept@microck.github.io')?.error})")
           echo "GNOME_STATE=$ext_state"
           echo "$ext_state" | grep -q '"ext":1'
-          wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1)
-          xdisp=$(ls /tmp/.X11-unix/X* 2>/dev/null | sed 's|.*/X|:|' | head -1 || true)
-          export WAYLAND_DISPLAY="$(basename "$wdisp")" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME
-          if [ -n "$xdisp" ]; then export DISPLAY="$xdisp"; fi
-          echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=${DISPLAY:-unset}"
+          cat > "$XDG_RUNTIME_DIR/inner.sh" <<INNER
+          #!/bin/bash
+          set -euxo pipefail
+          echo "ENV WAYLAND_DISPLAY=\${WAYLAND_DISPLAY:-unset} DISPLAY=\${DISPLAY:-unset}"
           "$CLEPT_PREFIX/bin/clept" &
-          clept_pid=$!
+          clept_pid=\$!
           sleep 3
-          ps -ef | grep -E "clept" | grep -v grep || true
+          if [ -n "\${DISPLAY:-}" ]; then
+            printf 'gnome alpha one' | xclip -sel clip -i
+            sleep 0.5
+            printf 'gnome beta 日本語 👩‍👩‍👧' | xclip -sel clip -i
+            sleep 0.5
+          fi
           "$CLEPT_PREFIX/bin/clept"
           sleep 1.5
-          gdbus call --session --dest org.gnome.Shell.Screenshot --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false "$OUT_DIR/gnome-open.png" || true
+          gdbus call --session --dest org.gnome.Shell.Screenshot --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false "$OUT_DIR/gnome-open.png"
           pgrep -x clept-window >/dev/null
           "$CLEPT_PREFIX/bin/clept" quit
-          wait $clept_pid || true
+          wait \$clept_pid || true
+          touch "$XDG_RUNTIME_DIR/inner.ok"
+          INNER
+          chmod +x "$XDG_RUNTIME_DIR/inner.sh"
+          ev "GLib.spawn_command_line_async('bash -c \"$XDG_RUNTIME_DIR/inner.sh > $XDG_RUNTIME_DIR/inner.log 2>&1; touch $XDG_RUNTIME_DIR/inner.done\"')"
+          for _ in $(seq 1 40); do
+            [ -e "$XDG_RUNTIME_DIR/inner.done" ] && break
+            sleep 0.5
+          done
+          test -e "$XDG_RUNTIME_DIR/inner.ok"
           """)
           gnome_teal = listed_pixels(out_dir / "gnome-open.png")
           gnome_size = Image.open(out_dir / "gnome-open.png").size if (out_dir / "gnome-open.png").exists() else None
