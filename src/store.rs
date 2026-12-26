@@ -89,10 +89,24 @@ impl Clip {
                 Kind::Image => "",
             };
             match out.last_mut() {
-                Some(last) if last.kind == clip.kind && clip.kind != Kind::Image => {
+                Some(last)
+                    if last.kind == clip.kind
+                        && clip.kind != Kind::Image
+                        && !last.formats.is_empty()
+                        && !clip.formats.is_empty() =>
+                {
                     last.formats.truncate(1);
                     last.formats[0].1.extend(between.as_bytes());
                     last.formats[0].1.extend(&clip.formats[0].1);
+                    if clip.kind == Kind::Files {
+                        last.size.0 = last.size.0.saturating_add(clip.size.0);
+                    }
+                    if !clip.text.is_empty() {
+                        if !last.text.is_empty() {
+                            last.text.push_str(between);
+                        }
+                        last.text.push_str(&clip.text);
+                    }
                 }
                 _ => out.push(clip),
             }
@@ -100,25 +114,27 @@ impl Clip {
         out
     }
 
-    fn to_bytes(&self) -> Vec<u8> {
+    fn to_bytes(&self) -> Option<Vec<u8>> {
+        let format_count = u16::try_from(self.formats.len()).ok()?;
         let text = &self.text[..self.text.floor_char_boundary(Self::TEXT_MAX)];
         let mut out = Vec::with_capacity(
             20 + text.len() + self.formats.iter().map(|(n, d)| 10 + n.len() + d.len()).sum::<usize>(),
         );
         out.extend(b"CLP1");
         out.extend([self.kind as u8, 0]);
-        out.extend((self.formats.len() as u16).to_le_bytes());
+        out.extend(format_count.to_le_bytes());
         out.extend(self.size.0.to_le_bytes());
         out.extend(self.size.1.to_le_bytes());
         out.extend((text.len() as u32).to_le_bytes());
         out.extend(text.as_bytes());
         for (name, data) in &self.formats {
-            out.extend((name.len() as u16).to_le_bytes());
+            let name_len = u16::try_from(name.len()).ok()?;
+            out.extend(name_len.to_le_bytes());
             out.extend((data.len() as u64).to_le_bytes());
             out.extend(name.as_bytes());
             out.extend(data);
         }
-        out
+        Some(out)
     }
 
     /// The core checked these bytes when it saved them. A file damaged since then is `None`.
@@ -130,19 +146,25 @@ impl Clip {
             Some(part)
         };
         let head = take(20)?;
+        if &head[0..4] != b"CLP1" {
+            return None;
+        }
         let kind = kind_of(head[4])?;
         let formats = u16::from_le_bytes([head[6], head[7]]);
+        if formats == 0 {
+            return None;
+        }
         let text = String::from_utf8_lossy(take(u32_at(head, 16) as usize)?).into_owned();
         let size = (u32_at(head, 8), u32_at(head, 12));
         let formats = (0..formats)
             .map(|_| {
                 let lens = take(10)?;
                 let name = take(u16::from_le_bytes([lens[0], lens[1]]) as usize)?;
-                let data = take(u64_at(lens, 2) as usize)?;
+                let data = take(usize::try_from(u64_at(lens, 2)).ok()?)?;
                 Some((String::from_utf8_lossy(name).into_owned(), data.to_vec()))
             })
             .collect::<Option<_>>()?;
-        Some(Clip { kind, size, text, formats })
+        (at == bytes.len()).then_some(Clip { kind, size, text, formats })
     }
 }
 
@@ -201,8 +223,14 @@ impl Index {
     /// Where the rows that hold every word of the query start, newest first. All of them when
     /// the query is empty.
     pub fn search(&self, query: &str) -> Vec<u32> {
-        let count = if self.bytes.is_empty() { 0 } else { u32_at(&self.bytes, 4) };
-        let mut found = vec![0; count as usize];
+        const INDEX_HEAD: usize = 16;
+        const ROW_MIN: usize = 44;
+        if self.bytes.len() < INDEX_HEAD || &self.bytes[0..4] != b"CLX1" {
+            return Vec::new();
+        }
+        let max_rows = (self.bytes.len() - INDEX_HEAD) / ROW_MIN;
+        let count = (u32_at(&self.bytes, 4) as usize).min(max_rows);
+        let mut found = vec![0; count];
         let count = unsafe {
             clept_search(
                 self.bytes.as_ptr(), self.bytes.len(), query.as_ptr(), query.len(),
@@ -257,7 +285,7 @@ impl Store {
     }
 
     pub fn save(&self, clip: &Clip, time: u64, limits: Limits) -> Result<(), Error> {
-        let bytes = clip.to_bytes();
+        let bytes = clip.to_bytes().ok_or(Error::BadClip)?;
         let save = |files| unsafe {
             clept_save(files, bytes.as_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
         };

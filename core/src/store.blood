@@ -22,6 +22,8 @@ const INDEX_HEAD: u64 = 16
 /// time 8, hash 8, size 8, kind 1, pinned 1, zero 2, width 4, height 4, preview length 4, search length 4
 const ROW: u64 = 44
 const PINNED_AT: u64 = 25
+const TIME_48_MAX: u64 = 0xffff_ffff_ffff
+const U64_MAX: u64 = 0xffff_ffff_ffff_ffff
 
 /// A file could not be read or written.
 pub struct Failed {}
@@ -96,16 +98,25 @@ fn hex(value: u64, digits: u64) -> str {
 
 fn clip_name(pinned: bool, time: u64) -> str {
     let folder = if pinned { "pins" } else { "clips" }
-    "$folder/${hex(time, 12)}.clip"
+    let digits: u64 = if time > TIME_48_MAX { 16 } else { 12 }
+    "$folder/${hex(time, digits)}.clip"
 }
 
 fn name_of(row: Row) -> str { clip_name(row.pinned, row.time) }
 
 /// The time in a clip's file name, or nothing if it is not one.
 fn parse_name(name: str) -> Option<u64> {
-    if name.len() != 17 || !name.ends_with(".clip") { return .None }
-    let time = std.num.parse_u64_radix(name[0..12], 16) ?? return .None
+    if (name.len() != 17 && name.len() != 21) || !name.ends_with(".clip") { return .None }
+    let hex_len = name.len() - 5
+    let time = std.num.parse_u64_radix(name[0..hex_len], 16) ?? return .None
     .Some(time)
+}
+
+fn has_hash(hashes: [u64], hash: u64) -> bool {
+    for seen in hashes {
+        if seen == hash { return true }
+    }
+    false
 }
 
 // ---- the index ---------------------------------------------------------------
@@ -163,13 +174,32 @@ fn clip_files() -> Vec<(u64, bool)> needs { Files } fails { Failed } {
 }
 
 /// Makes the index again from the clip files. A file that cannot be read stays where it is.
+/// When a crash leaves duplicate files for the same hash, pinned copies win over unpinned ones,
+/// and the newest copy within that wins.
 fn rebuild() -> std.bytes.Bytes needs { Files } fails { Failed } {
+    let files = clip_files()?
+    let pinned_hashes: Vec<u64> = []
+    let seen: Vec<u64> = []
+    for file in files {
+        let (time, pinned) = file
+        if !pinned { continue }
+        let name = clip_name(true, time)
+        let bytes = Files.read(name) ?? continue
+        let clip = parse_clip(bytes) ?? continue
+        if !has_hash(pinned_hashes, clip.hash) { pinned_hashes.push(clip.hash) }
+    }
     let rows = std.bytes.Bytes.new()
     let count: u64 = 0
-    for file in clip_files()? {
+    for file in files {
         let (time, pinned) = file
-        let bytes = Files.read(clip_name(pinned, time)) ?? continue
+        let name = clip_name(pinned, time)
+        let bytes = Files.read(name) ?? continue
         let clip = parse_clip(bytes) ?? continue
+        if (!pinned && has_hash(pinned_hashes, clip.hash)) || has_hash(seen, clip.hash) {
+            let _ = try Files.remove(name)
+            continue
+        }
+        seen.push(clip.hash)
         push_row(mut rows, clip, time, bytes.len(), pinned)
         count += 1
     }
@@ -185,7 +215,12 @@ fn load() -> std.bytes.Bytes needs { Files } fails { Failed } {
 
 /// Makes the index again if a crash left it different from the files.
 pub fn open() needs { Files } fails { Failed } {
-    let rows = rows_of(load()?)
+    let index = Files.read("index") ?? std.bytes.Bytes.new()
+    if !is_whole(index) {
+        let _ = rebuild()?
+        return
+    }
+    let rows = rows_of(index)
     let files = clip_files()?
     let same = rows.len() == files.len()
     for i in 0..rows.len() {
@@ -210,28 +245,42 @@ pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Fail
     let pinned = false
     let newest = time
     for row in old_rows {
-        if row.hash == clip.hash { pinned = row.pinned }
+        if row.hash == clip.hash {
+            pinned = pinned || row.pinned
+            continue
+        }
         // The clock can go back. The new clip still belongs on top.
-        if row.time >= newest { newest = row.time + 1 }
+        if row.time >= newest {
+            if row.time == U64_MAX { fail Failed {} }
+            newest = row.time + 1
+        }
     }
-    Files.write(clip_name(pinned, newest), bytes)?
+    let new_name = clip_name(pinned, newest)
+    Files.write(new_name, bytes)?
 
     let rows = std.bytes.Bytes.with_capacity(index.len() + bytes.len() / 8 + 512)
     push_row(mut rows, clip, newest, bytes.len(), pinned)
     let kept: u64 = 1
     let items: u64 = if pinned { 0 } else { 1 }
     let total = if pinned { 0 } else { bytes.len() }
+    let evicting = false
     for row in old_rows {
-        let over = !row.pinned && (items >= limits.items || total + row.size > limits.bytes
-            || (newest > row.time && newest - row.time > limits.age_ms))
-        if row.hash == clip.hash || over {
+        if row.hash == clip.hash {
+            if name_of(row) != new_name { let _ = try Files.remove(name_of(row)) }
+            continue
+        }
+        let too_big = row.size > limits.bytes || total > limits.bytes - row.size
+        let too_old = newest > row.time && newest - row.time > limits.age_ms
+        let over = !row.pinned && (evicting || items >= limits.items || too_big || too_old)
+        if over {
+            evicting = true
             // The new clip is safe already. A file that will not go keeps its row, and the next
             // save tries again.
             if (try Files.remove(name_of(row))).is_ok() { continue }
         }
         if !row.pinned {
             items += 1
-            total += row.size
+            if total <= U64_MAX - row.size { total += row.size } else { total = U64_MAX }
         }
         rows.push_bytes(index.view_range(row.at, row.end))
         kept += 1
