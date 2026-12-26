@@ -83,6 +83,13 @@ jobs:
               diff = ImageChops.difference(a, b)
               return sum(1 for px in diff.getdata() if max(px) > 15)
 
+          def listed_pixels(p: Path) -> int:
+              """Count pixels in Clept's selected-row teal (#02787d) to verify the list really rendered."""
+              if not p.exists():
+                  return -1
+              im = Image.open(p).convert("RGB")
+              return sum(1 for r, g, b in im.getdata() if abs(r - 2) < 15 and abs(g - 120) < 15 and abs(b - 125) < 15)
+
           def run_isolated(name: str, script: str):
               home = Path(tempfile.mkdtemp(prefix=f"clept-{name}-"))
               rt = Path(tempfile.mkdtemp(prefix=f"clept-rt-{name}-"))
@@ -94,13 +101,14 @@ jobs:
                       "HOME": str(home),
                       "XDG_CONFIG_HOME": str(home / ".config"),
                       "XDG_DATA_HOME": str(home / ".local/share"),
+                      "XDG_DATA_DIRS": f"{home / '.local/share'}:/usr/local/share:/usr/share",
                       "XDG_CACHE_HOME": str(home / ".cache"),
                       "XDG_RUNTIME_DIR": str(rt),
                       "PATH": f"{prefix / 'bin'}:{os.environ.get('PATH', '')}",
                       "CLEPT_PREFIX": str(prefix),
                       "OUT_DIR": str(out_dir),
                   }
-                  for k in ("DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP"):
+                  for k in ("DISPLAY", "WAYLAND_DISPLAY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"):
                       env.pop(k, None)
                   (home / ".config").mkdir(parents=True, exist_ok=True)
                   (home / ".local/share").mkdir(parents=True, exist_ok=True)
@@ -108,7 +116,7 @@ jobs:
                   p = subprocess.run(["dbus-run-session", "--", "bash", "-euo", "pipefail", "-c", script], env=env, text=True, capture_output=True, timeout=180)
                   print(f"--- {name} stdout ---\n{p.stdout}", flush=True)
                   if p.stderr:
-                      print(f"--- {name} stderr ---\n{p.stderr[-1500:]}", flush=True)
+                      print(f"--- {name} stderr ---\n{p.stderr[-2500:]}", flush=True)
                   return p.returncode == 0, p.stdout, p.stderr
               finally:
                   shutil.rmtree(home, ignore_errors=True)
@@ -122,15 +130,19 @@ jobs:
           wm=""
           clept_pid=""
           trap 'kill $clept_pid $wm $ring $xvfb 2>/dev/null || true' EXIT
-          export DISPLAY=:95
+          export DISPLAY=:95 XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=Openbox
           sleep 1
           printf 'Xft.dpi: 192\n' | xrdb -merge
+          xsetroot -solid "#406080"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
           openbox >/dev/null 2>&1 &
           wm=$!
           sleep 1
+          # Pre-create settings.txt so first-start does not leave the list open during x11-before.png
+          mkdir -p "$XDG_DATA_HOME/Clept"
+          : > "$XDG_DATA_HOME/Clept/settings.txt"
           "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
           sleep 2
@@ -151,49 +163,53 @@ jobs:
           """)
           d_open = img_diff_pixels(out_dir / "x11-before.png", out_dir / "x11-open.png")
           d_close = img_diff_pixels(out_dir / "x11-before.png", out_dir / "x11-closed.png")
-          record("x11-hidpi-2x", ok and d_open > 5000 and d_close < 500, f"ok={ok} diff_open={d_open} diff_close={d_close}")
+          teal_x11 = listed_pixels(out_dir / "x11-open.png")
+          record("x11-hidpi-2x", ok and d_open > 5000 and d_close < 500 and teal_x11 > 5000, f"ok={ok} diff_open={d_open} diff_close={d_close} teal={teal_x11}")
 
           # 2. Sway dual monitors (HEADLESS-1 @ 1x, HEADLESS-2 @ 2x)
           ok, out, err = run_isolated("sway-2mon-2x", r"""
-          mkdir -p "$XDG_CONFIG_HOME/sway"
+          mkdir -p "$XDG_CONFIG_HOME/sway" "$XDG_DATA_HOME/Clept"
+          : > "$XDG_DATA_HOME/Clept/settings.txt"
           cat > "$XDG_CONFIG_HOME/sway/config" <<'CFG'
+          output * background #406080 solid_color
           default_border pixel 1
           CFG
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_CURRENT_DESKTOP=sway sway -c "$XDG_CONFIG_HOME/sway/config" >/tmp/sway.log 2>&1 &
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway sway -d -c "$XDG_CONFIG_HOME/sway/config" >/tmp/sway.log 2>&1 &
           sway_pid=$!
           clept_pid=""
-          trap 'kill $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
+          trap 'echo "=== sway.log tail ==="; tail -n 60 /tmp/sway.log || true; kill $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
           for _ in $(seq 1 50); do
             sock=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1 || true)
             wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1 || true)
             if [ -n "$sock" ] && [ -n "$wdisp" ]; then break; fi
             sleep 0.2
           done
-          export SWAYSOCK="$sock" WAYLAND_DISPLAY="$(basename "$wdisp")" XDG_CURRENT_DESKTOP=sway
+          export SWAYSOCK="$sock" WAYLAND_DISPLAY="$(basename "$wdisp")" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
           swaymsg output HEADLESS-1 resolution 1280x800 position 0 0 scale 1
           swaymsg create_output
           sleep 0.5
           swaymsg output HEADLESS-2 resolution 1280x800 position 1280 0 scale 2
-          swaymsg -t get_outputs | head -n 40
+          swaymsg -t get_outputs
           "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
-          sleep 2
+          sleep 3
+          ps -ef | grep -E "clept" | grep -v grep || true
           wl-copy -- 'sway alpha one'
-          sleep 0.5
+          sleep 0.6
           wl-copy -- 'sway beta 日本語 👩‍👩‍👧'
-          sleep 0.5
+          sleep 0.6
 
           # Test on monitor 1 (1x scale)
           swaymsg focus output HEADLESS-1
           sleep 0.3
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-before.png"
           "$CLEPT_PREFIX/bin/clept"
-          sleep 1
+          sleep 1.2
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-open.png"
-          wtype -k Escape
+          wtype -s 400 -k Escape
           sleep 0.8
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-closed.png"
 
@@ -202,11 +218,9 @@ jobs:
           sleep 0.3
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-before.png"
           "$CLEPT_PREFIX/bin/clept"
-          sleep 1
+          sleep 1.2
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open.png"
-          wtype alpha
-          sleep 0.4
-          wtype -k Return
+          wtype -s 400 -d 40 alpha -s 200 -k Return
           sleep 0.8
           got=$(wl-paste --no-newline)
           echo "SWAY_M2_PASTED=$got"
@@ -217,11 +231,16 @@ jobs:
           m1_open = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-open.png")
           m1_close = img_diff_pixels(out_dir / "sway-m1-before.png", out_dir / "sway-m1-closed.png")
           m2_open = img_diff_pixels(out_dir / "sway-m2-before.png", out_dir / "sway-m2-open.png")
+          m1_teal = listed_pixels(out_dir / "sway-m1-open.png")
+          m2_teal = listed_pixels(out_dir / "sway-m2-open.png")
           m2_size = Image.open(out_dir / "sway-m2-open.png").size if (out_dir / "sway-m2-open.png").exists() else None
-          record("sway-2mon-1x-and-2x", ok and m1_open > 5000 and m1_close < 500 and m2_open > 5000, f"ok={ok} m1_open={m1_open} m1_close={m1_close} m2_open={m2_open} m2_size={m2_size}")
+          record("sway-2mon-1x-and-2x", ok and m1_open > 5000 and m1_close < 500 and m2_open > 5000 and m1_teal > 5000 and m2_teal > 5000,
+                 f"ok={ok} m1_open={m1_open} m1_close={m1_close} m1_teal={m1_teal} m2_open={m2_open} m2_teal={m2_teal} m2_size={m2_size}")
 
           # 3. KWin Wayland dual virtual outputs @ 2x scale
           ok, out, err = run_isolated("kwin-2mon-2x", r"""
+          mkdir -p "$XDG_DATA_HOME/Clept"
+          : > "$XDG_DATA_HOME/Clept/settings.txt"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
@@ -233,7 +252,7 @@ jobs:
             [ -S "$XDG_RUNTIME_DIR/wayland-kwin" ] && break
             sleep 0.2
           done
-          export WAYLAND_DISPLAY=wayland-kwin XDG_CURRENT_DESKTOP=KDE
+          export WAYLAND_DISPLAY=wayland-kwin XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE
           "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
           sleep 2
@@ -252,32 +271,47 @@ jobs:
 
           # 4. GNOME Shell headless dual virtual monitors (1x + 2x) + bundled extension
           ok, out, err = run_isolated("gnome-2mon-2x", r"""
+          mkdir -p "$XDG_DATA_HOME/Clept"
+          : > "$XDG_DATA_HOME/Clept/settings.txt"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
-          LIBGL_ALWAYS_SOFTWARE=1 MUTTER_DEBUG_DUMMY_MODE_SPECS=1280x800 gnome-shell --headless --wayland --virtual-monitor 1280x800 --virtual-monitor 1280x800@2 >/tmp/gnome.log 2>&1 &
+          gsettings set org.gnome.shell disable-user-extensions false
+          gsettings set org.gnome.shell enabled-extensions "['clept@microck.github.io']"
+          gsettings set org.gnome.desktop.interface enable-hot-corners false
+          LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 --virtual-monitor 1280x800@2 >/tmp/gnome.log 2>&1 &
           gnome_pid=$!
           clept_pid=""
-          trap 'kill $clept_pid $gnome_pid $ring 2>/dev/null || true' EXIT
+          trap 'echo "=== gnome.log tail ==="; tail -n 40 /tmp/gnome.log || true; kill $clept_pid $gnome_pid $ring 2>/dev/null || true' EXIT
           gdbus wait --session --timeout 40 org.gnome.Shell
-          sleep 2
+          ev() { gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "$1"; }
+          for _ in $(seq 1 15); do
+            ev "Main.overview.hide()" >/dev/null 2>&1 || true
+            sleep 1
+            if ev "Main.layoutManager._startingUp || Main.overview.visible" 2>/dev/null | grep -q "true, 'false'"; then break; fi
+          done
+          ext_state=$(ev "JSON.stringify({monitors: Main.layoutManager.monitors.map(m => ({w:m.width,h:m.height,scale:m.geometry_scale})), ext: Main.extensionManager.lookup('clept@microck.github.io')?.state, err: Main.extensionManager.lookup('clept@microck.github.io')?.error})")
+          echo "GNOME_STATE=$ext_state"
+          echo "$ext_state" | grep -q '"ext":1'
           wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1)
-          export WAYLAND_DISPLAY="$(basename "$wdisp")" XDG_CURRENT_DESKTOP=GNOME
-          gnome-extensions enable clept@microck.github.io
-          sleep 1
-          info=$(gnome-extensions info clept@microck.github.io)
-          echo "$info"
-          echo "$info" | grep -E "State: (ENABLED|ACTIVE)"
+          xdisp=$(ls /tmp/.X11-unix/X* 2>/dev/null | sed 's|.*/X|:|' | head -1 || true)
+          export WAYLAND_DISPLAY="$(basename "$wdisp")" XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME
+          if [ -n "$xdisp" ]; then export DISPLAY="$xdisp"; fi
+          echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY DISPLAY=${DISPLAY:-unset}"
           "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
-          sleep 2
+          sleep 3
+          ps -ef | grep -E "clept" | grep -v grep || true
           "$CLEPT_PREFIX/bin/clept"
-          sleep 1
+          sleep 1.5
+          gdbus call --session --dest org.gnome.Shell.Screenshot --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false "$OUT_DIR/gnome-open.png" || true
           pgrep -x clept-window >/dev/null
           "$CLEPT_PREFIX/bin/clept" quit
           wait $clept_pid || true
           """)
-          record("gnome-2mon-2x-ext", ok, f"ok={ok}")
+          gnome_teal = listed_pixels(out_dir / "gnome-open.png")
+          gnome_size = Image.open(out_dir / "gnome-open.png").size if (out_dir / "gnome-open.png").exists() else None
+          record("gnome-2mon-2x-ext", ok and gnome_teal > 5000, f"ok={ok} teal={gnome_teal} size={gnome_size}")
 
           print("\n=== SUMMARY ===")
           for name, ok, detail in results:
