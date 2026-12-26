@@ -119,7 +119,11 @@ impl History {
             // Before the controls get a key, as they would take Space, and a new hotkey can be any.
             .on_key_capture(|s: &mut History, press, tx| s.settings_key(press, tx))
             .on_focus(|s: &mut History, focused, _| if !focused { s.let_go() })
-            .on_close(|s: &mut History, _| s.let_go());
+            .on_close(|s: &mut History, _| {
+                s.let_go();
+                s.settings_window = None;
+                s.rest();
+            });
         self.settings_window = Some(tx.open_shared_window(window));
     }
 

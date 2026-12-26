@@ -30,7 +30,7 @@ One run is one tool with one number of clips. `windows/measure.ps1` does it:
 2. It measures the floor: a window that is ready and only has to be shown. No tool can be faster than this.
 3. It installs the tool from its pinned file, writes the settings in `windows/tools.json` and starts it.
 4. It copies the clips, one every 300 ms, through the real clipboard. Every tenth is a picture, the others are texts.
-5. It restarts the tool and leaves it alone for 180 seconds. Then come the memory samples, the presses, the searches and the memory again.
+5. It restarts the tool and leaves it alone for 180 seconds. Then come the memory samples, the presses, the searches and the memory again. Windows records the program names in the installation folder as soon as the searches end, while a helper that draws the list may still be running. This check is part of the 20 seconds before the first memory sample.
 6. It searches for ten clips from the oldest to the newest, picks each one and reads the clipboard. All ten have to come back, or the run does not count.
 7. It stops the tool and checks that it is gone.
 

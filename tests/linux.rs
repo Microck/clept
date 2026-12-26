@@ -424,6 +424,26 @@ impl Drop for Field<'_> {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn settings_keep_the_picker_alive_until_both_windows_close() {
+    let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
+    run.copy_text("first");
+    run.newest(1);
+    run.desktop.hotkey();
+    run.desktop.open_settings();
+    wait(16_000);
+    assert!(run.desktop.settings_open());
+    run.desktop.close_settings();
+    wait(3_000);
+    until("the idle window to exit", || (!window_process()).then_some(()));
+
+    run.copy_text("second");
+    run.newest(2);
+    run.pick(&[DOWN, ENTER]);
+    run.until_text("first");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn copies_are_kept_and_put_back() {
     let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
     let text = "Mañana, 👩‍👩‍👧";

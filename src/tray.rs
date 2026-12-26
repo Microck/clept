@@ -164,8 +164,15 @@ fn open_store(memory_only: bool) -> Option<Store> {
 // ---- the window ------------------------------------------------------------------
 
 /// Runs on the thread that hears the window.
-fn from_window(message: ToTray) {
+fn from_window(process: u32, message: ToTray) {
     match message {
+        ToTray::Idle(shows) => {
+            let retired = lock(&PICKER).retire(process, shows);
+            if let Some(mut child) = retired {
+                // wait closes stdin. The tray can already start the next window.
+                child.wait().ok();
+            }
+        }
         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
         ToTray::Change { hashes, change } => {
             // A clip that is already gone is what a delete wanted, and the list shows the truth next.

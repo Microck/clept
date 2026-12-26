@@ -379,6 +379,26 @@ fn history_window() -> Option<HWND> {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn the_shortcut_reopens_after_the_hidden_window_exits() {
+    let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
+    run.copy(&[(CF_TEXT16, bytes16("first"))]);
+    run.newest(1);
+    hotkey();
+    let window = history_window().unwrap();
+    close_list();
+    wait(3_000);
+    until("the idle window to exit", || (unsafe { IsWindow(window) } == 0).then_some(()));
+
+    run.copy(&[(CF_TEXT16, bytes16("second"))]);
+    run.newest(2);
+    hotkey();
+    chord(&[VK_DOWN]);
+    chord(&[VK_RETURN]);
+    until("the earlier clip", || (read(run.owner, CF_TEXT16)? == bytes16("first")).then_some(()));
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn copies_are_kept_and_put_back() {
     let run = Running::start(None);
     until("the window on the first run", history_window);

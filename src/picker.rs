@@ -72,6 +72,8 @@ impl std::fmt::Display for PreviewRequest {
 /// From the window to the tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToTray {
+    /// Both windows have been closed since this many Show messages.
+    Idle(u64),
     /// The clips the user picked, in order. `plain` leaves out their HTML and RTF.
     Pick { hashes: Vec<u64>, plain: bool },
     Change { hashes: Vec<u64>, change: Change },
@@ -226,6 +228,7 @@ impl ToTray {
             what.to_owned() + &hashes.iter().map(|hash| format!(" {hash:x}")).collect::<String>()
         };
         match self {
+            ToTray::Idle(shows) => send(out, format!("idle {shows}"), &[]),
             ToTray::Pick { hashes, plain } => {
                 send(out, about(if *plain { "pick-plain" } else { "pick" }, hashes), &[])
             }
@@ -255,6 +258,7 @@ impl ToTray {
         let line = line(input)?;
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
+            Some("idle") => ToTray::Idle(words.number()?),
             Some("pick") => ToTray::Pick { hashes: words.hashes()?, plain: false },
             Some("pick-plain") => ToTray::Pick { hashes: words.hashes()?, plain: true },
             Some("remove") => ToTray::Change { hashes: words.hashes()?, change: Change::Remove },
@@ -275,15 +279,16 @@ impl ToTray {
 
 /// The tray's end.
 pub struct Picker {
-    on_message: fn(ToTray),
+    on_message: fn(u32, ToTray),
     child: Option<Child>,
+    shows: u64,
     list: ListCursor,
 }
 
 impl Picker {
     /// `on_message` runs on a thread of its own.
-    pub const fn new(on_message: fn(ToTray)) -> Picker {
-        Picker { on_message, child: None, list: ListCursor::new() }
+    pub const fn new(on_message: fn(u32, ToTray)) -> Picker {
+        Picker { on_message, child: None, shows: 0, list: ListCursor::new() }
     }
 
     /// Starts the window's process, hidden, unless it is running already. Answers its process id, and
@@ -298,16 +303,26 @@ impl Picker {
         let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
         let on_message = self.on_message;
+        let id = child.id();
         // Ends when the window's process does.
         std::thread::spawn(move || {
             while let Ok(message) = ToTray::receive(&mut messages) {
-                on_message(message);
+                on_message(id, message);
             }
         });
-        let id = child.id();
         self.child = Some(child);
+        self.shows = 0;
         self.list = ListCursor::default();
         Ok((id, true))
+    }
+
+    /// A shortcut may have crossed the idle message in the pipe. Detach the
+    /// child under the same lock as Show so a new press always has a window.
+    pub fn retire(&mut self, process: u32, shows: u64) -> Option<Child> {
+        if self.child.as_ref()?.id() != process || self.shows != shows {
+            return None;
+        }
+        self.child.take()
     }
 
     /// Send only changes on the hotkey. A failed read must clear the old list, and a failed
@@ -329,7 +344,13 @@ impl Picker {
 
     /// Does nothing when the window's process is not running.
     pub fn send(&mut self, message: &ToWindow) -> Result<(), Error> {
-        self.child.as_mut().map_or(Ok(()), |child| message.send(child.stdin.as_mut().expect("stdin is piped")))
+        if let Some(child) = &mut self.child {
+            message.send(child.stdin.as_mut().expect("stdin is piped"))?;
+            if matches!(message, ToWindow::Show(_)) {
+                self.shows += 1;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -366,6 +387,7 @@ mod tests {
         assert_eq!(ToWindow::receive(&mut pipe).unwrap_err().kind(), ErrorKind::UnexpectedEof);
 
         let to_tray = [
+            ToTray::Idle(4),
             ToTray::Pick { hashes: vec![0xab, u64::MAX], plain: false },
             ToTray::Pick { hashes: vec![1], plain: true },
             ToTray::Change { hashes: vec![1, 5], change: Change::Remove },

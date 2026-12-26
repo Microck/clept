@@ -4,8 +4,7 @@
 //! what the tray sends. The tray has the history, and it alone touches the clipboard: on Linux a copy
 //! lives only as long as the program that made it.
 //!
-//! The process stays loaded and hidden between uses, because starting it takes longer than the
-//! 50 ms a key press may take (docs/build-record.md). It ends when the tray's pipe closes.
+//! The process stays ready between nearby uses. It ends when the tray's pipe closes.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -17,6 +16,7 @@ mod settings;
 
 use std::cell::{Cell, RefCell};
 use std::sync::LazyLock;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
@@ -186,6 +186,35 @@ impl Pause {
     }
 }
 
+/// One sleeping timer covers a burst of opens. The tray checks the count
+/// against the requests it has sent, including any still in the pipe.
+struct Idle {
+    shows: u64,
+    timer: Sender<(u64, Duration)>,
+}
+
+impl Idle {
+    const KEEP: Duration = Duration::from_secs(15);
+
+    fn start() -> Idle {
+        let (timer, ticks) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut next = ticks.recv();
+            while let Ok((shows, delay)) = next {
+                next = match ticks.recv_timeout(delay) {
+                    Ok(reset) => Ok(reset),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {
+                        tell(ToTray::Idle(shows));
+                        ticks.recv()
+                    }
+                };
+            }
+        });
+        Idle { shows: 0, timer }
+    }
+}
+
 /// What both windows show.
 struct History {
     index: Index,
@@ -224,6 +253,7 @@ struct History {
     /// Whether the list window is currently open. Keeps hidden frames and startup text preparation
     /// from asking the tray for image previews.
     open: bool,
+    idle: Option<Idle>,
     /// Whether the initial hidden list has warmed Rune's text layout and fallback fonts.
     prepared: bool,
     /// Takes the list off the screen.
@@ -255,6 +285,7 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
+            idle: None,
             prepared: false,
             close,
         }
@@ -262,6 +293,9 @@ impl History {
 
     /// False when a late reply no longer affects anything on screen.
     fn receive(&mut self, message: ToWindow, tx: &mut Tx) -> bool {
+        if matches!(message, ToWindow::Show(_)) && let Some(idle) = &mut self.idle {
+            idle.shows += 1;
+        }
         match message {
             ToWindow::List(index) => {
                 self.index = Index::from_bytes(index);
@@ -331,6 +365,15 @@ impl History {
                 self.panel.settings.size = size;
                 tell(ToTray::Settings(self.panel.settings.clone()));
             }
+        }
+        self.rest();
+    }
+
+    fn rest(&self) {
+        if !self.open && self.settings_window.is_none() && let Some(idle) = &self.idle {
+            // Only this process knows how long the user suspended delete prompts.
+            let paused = self.pause.0.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
+            idle.timer.send((idle.shows, Idle::KEEP.max(paused))).ok();
         }
     }
 
@@ -1096,7 +1139,17 @@ fn main() {
         let app = app
             .init({
                 let me = me.clone();
-                move || History::new(Box::new(move || me.hide()))
+                move || {
+                    let mut history = History::new(Box::new(move || me.hide()));
+                    // The Wayland input method must stay connected. Launching a
+                    // fresh macOS panel costs more than a shortcut should take.
+                    if cfg!(windows) || (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
+                        && std::env::var_os("WAYLAND_SOCKET").is_none()) {
+                        history.idle = Some(Idle::start());
+                        history.rest();
+                    }
+                    history
+                }
             })
             .cpu_first(CpuFirst::Only)
             .keep_running()

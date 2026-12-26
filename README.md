@@ -67,7 +67,7 @@ from the key press until the list is drawn, half of the presses were faster than
 | ryzen 5 5600x, windows 10 | 33 ms | 46 ms | 14.7 MB |
 | core i7-1355u laptop, windows 11 | 33 ms | 47 ms | 14.2 MB |
 
-the tray program loads no ui framework. the window is a second process that stays loaded and hidden, draws on the processor instead of the graphics card, and is ready as soon as you press the shortcut.
+the tray program loads no ui framework. a second process draws the windows on the cpu. on windows and x11 it stays ready for 15 seconds after both windows close, then exits to free memory. the next shortcut starts it again. on macos and wayland the window process stays ready between uses.
 
 ## keys
 

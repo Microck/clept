@@ -204,9 +204,11 @@ try {
     Measure-Memory 'idle' $plan.idle
     Invoke-Timer 'open' 'open', $one.keys, $plan.opens, (Join-Path $Output 'open.bmp')
     Invoke-Timer 'search' 'search', $one.keys, $one.focus, $plan.searches, $Count, (Join-Path $Output 'search.bmp')
-    Start-Sleep 20
-    Measure-Memory 'used' $plan.used
+    # A helper that just drew the list may exit before the memory samples.
+    $rest = [Diagnostics.Stopwatch]::StartNew()
     $processes = @(Get-ToolProcess | ForEach-Object { Split-Path $_.Path -Leaf } | Sort-Object -Unique)
+    Start-Sleep -Duration ([TimeSpan]::FromSeconds(20) - $rest.Elapsed)
+    Measure-Memory 'used' $plan.used
     Invoke-Timer 'recall' 'recall', $one.keys, $one.focus, $one.pick, $Count
 } catch {
     Get-Process | Select-Object Id, ProcessName, Path, MainWindowTitle | ConvertTo-Json |
