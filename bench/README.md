@@ -1,6 +1,6 @@
 # The benchmark
 
-This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips. So far there is only a Windows part.
+This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips.
 
 `windows/baseline.json.gz` holds the 500-clip GitHub Windows Server 2025 baseline for all five rivals. No laptop run (`windows/laptop.json.gz`) has been recorded yet.
 
@@ -90,6 +90,10 @@ The tools record everything that is copied, and the driver replaces their settin
 
 New sets join the ones that are there. They replace an older set from the same kind of machine. Two machines of one kind in the same round both stay, and the gate takes the median of them. A set of an older timer, or with an older version of a rival, is removed.
 
-## Other systems
+## Linux and macOS
 
-The clips, the judgement and the gate do not know Windows. Another system needs its own half of the timer next to `timer/src/windows_timer.rs`, and its own folder next to `windows/` with a driver that writes the same files.
+Set `desktop_build` to an Actions build run ID to check its three native packages. A manual Windows run with `verify` also builds those packages. Every job uses a fresh GitHub machine. The archives in `desktop/tools.json` come from the same releases as the Windows baseline. The driver checks their SHA-256 before extraction.
+
+The Linux jobs use the Ubuntu package of EcoPaste, the CopyQ AppImage, and the Linux archives of Ropy and ClipboardX. On macOS every tool uses its Apple Silicon disk image. The installed size counts the regular files in the extracted application, including helpers and bundled libraries. A symlink does not add another copy of its target.
+
+Ditto has no Linux or macOS build. CopyQ and ClipboardX have no Linux ARM64 build in the pinned releases. A package size says nothing about opening, search, memory or clipboard recall. A machine without permission to observe the screen and post key events cannot supply those timings.
