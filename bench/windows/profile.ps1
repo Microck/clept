@@ -15,6 +15,58 @@ foreach ($file in $tool.files.Keys) {
 Expand-Archive bench-package/clept.zip -DestinationPath $work
 $timer = (Resolve-Path bench-package/clept-bench.exe).Path
 
+# Temporary diagnostic. Count private resident pages of these two test programs by
+# allocation, without reading any page contents. PSAPI_WORKING_SET_BLOCK is 64 bits here.
+Add-Type -TypeDefinition @'
+using System;
+using System.Linq;
+using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+public static class CleptPages {
+    [DllImport("kernel32", SetLastError=true)]
+    static extern bool K32QueryWorkingSet(IntPtr process, [Out] ulong[] pages, int bytes);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Region {
+        public ulong start, allocation;
+        public uint protection;
+        public ushort partition;
+        public ulong bytes;
+        public uint state, access, kind;
+    }
+    [DllImport("kernel32", SetLastError=true)]
+    static extern ulong VirtualQueryEx(IntPtr process, ulong address, out Region region, ulong size);
+
+    public static string Summary(Process process) {
+        var counts = new Dictionary<ulong, int>();
+        var kinds = new Dictionary<ulong, uint>();
+        var files = process.Modules.Cast<ProcessModule>().ToDictionary(m => (ulong)m.BaseAddress.ToInt64(), m => m.ModuleName);
+        var pages = new ulong[262145];
+        if (!K32QueryWorkingSet(process.Handle, pages, pages.Length * 8))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        var info = new Region();
+        int skipped = 0;
+        for (int i = 1; i <= (int)pages[0]; i++) {
+            if ((pages[i] & 256) != 0) continue;
+            ulong page = pages[i] & ~4095UL;
+            if ((page < info.start || page >= info.start + info.bytes) &&
+                VirtualQueryEx(process.Handle, page, out info, (ulong)Marshal.SizeOf<Region>()) == 0) {
+                skipped++;
+                continue;
+            }
+            kinds[info.allocation] = info.kind;
+            counts.TryGetValue(info.allocation, out var previous);
+            counts[info.allocation] = 4 + previous;
+        }
+        var groups = counts.GroupBy(n => kinds[n.Key]).Select(g => $"{g.Key:x}={g.Sum(n=>n.Value)}");
+        var largest = counts.OrderByDescending(n => n.Value).Take(12).Select(n =>
+            (files.TryGetValue(n.Key, out var file) ? file : $"{kinds[n.Key]:x}@{n.Key:x}") + "=" + n.Value);
+        return $"{process.ProcessName} KiB missed={skipped} " + string.Join(" ",groups) + " largest " + string.Join(" ",largest);
+    }
+}
+'@
+
 function Get-CleptProcess {
     Get-Process -Name clept, clept-window -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith("$work\", [StringComparison]::OrdinalIgnoreCase) }
@@ -31,6 +83,9 @@ function Write-CleptMemory([string]$Phase) {
                 working_kib = $_.WorkingSet / 1KB
             } | ConvertTo-Json -Compress
         }
+    foreach ($program in $running) {
+        Write-Host "$Phase $([CleptPages]::Summary($program))"
+    }
 }
 
 function Start-CleptProfile {
@@ -56,6 +111,8 @@ try {
     Stop-CleptProfile
     Start-CleptProfile
     Write-CleptMemory 'restarted'
+    Start-Sleep 165
+    Write-CleptMemory 'before-open'
     & $timer open $tool.keys 5 "$work\open.bmp"
     if ($LASTEXITCODE) { throw 'Open failed' }
     Write-CleptMemory 'dismissed'
