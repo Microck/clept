@@ -22,6 +22,10 @@ static bool received;
 }
 
 - (void)stream:(SCStream *)sender didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+    if (!CMSampleBufferIsValid(sample)) return;
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
+    NSNumber *status = [attachments.firstObject objectForKey:SCStreamFrameInfoStatus];
+    if (!status || status.integerValue != SCFrameStatusComplete) return;
     CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
     if (!image) return;
     if (CVPixelBufferGetWidth(image) != width || CVPixelBufferGetHeight(image) != height ||
@@ -73,7 +77,7 @@ static bool observe(void) {
     SCStreamConfiguration *config = [SCStreamConfiguration new];
     config.width = width;
     config.height = height;
-    config.minimumFrameInterval = CMTimeMake(1, 120);
+    config.minimumFrameInterval = kCMTimeZero;
     config.pixelFormat = kCVPixelFormatType_32BGRA;
     config.showsCursor = NO;
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];

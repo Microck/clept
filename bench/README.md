@@ -108,6 +108,8 @@ With `desktop_build`, `desktop_mode` selects a package inventory, a setup check 
 
 The desktop timer reads the X11 root window on Ubuntu under Openbox and the main display on macOS. Times end when a screen capture returns. The same pixel judge, self-tests, trial counts, 300 ms copy intervals and recall checks apply. The artifacts include the last open and search frames as grayscale PGM files. Linux sums the private clean and dirty resident pages of the tool and its children. macOS sums their physical footprints. Compare memory only within a platform.
 
+On macOS only a [complete ScreenCaptureKit frame](https://developer.apple.com/documentation/screencapturekit/scframestatus/complete) can replace the last display image. An idle sample carries no new display frame. The stream requests the display's full frame rate.
+
 The settings come from `windows/tools.json` with these changes for the native releases.
 
 | Tool | Linux | macOS |
