@@ -115,13 +115,13 @@ def memory(run, name, count):
     return statistics.median(positive(row["mib"], name) for row in rows)
 
 
-def measure(run):
+def measure(run, *, floor_program="clept-bench.exe"):
     """Checks the evidence of one run and works out its metrics."""
     require(run["schema"] == 1, "another schema")
     plan = run["plan"]
     require(plan == PLAN, f"another plan: {plan}")
     require(all(row["passed"] for row in rows_of(run, "selftest", SELFTESTS)), "the timer failed its own test")
-    times(run, "floor", plan["opens"], {"clept-bench.exe"})
+    times(run, "floor", plan["opens"], {floor_program})
     fill, = run["trials"]["fill"]
     require(fill["copied"] == run["count"] and fill["gap_ms"] == plan["gap_ms"], "the clips were not all copied")
     require(run["items"] >= run["count"], "the limit of the tool is below the number of clips")
@@ -237,6 +237,17 @@ def why_not_compared(machine, count, keys):
     return f"The rivals were measured on this kind of machine, but not with {count:,} clips. {measure_them} with that too."
 
 
+def rank(metrics, rivals, roster):
+    rows = []
+    for metric, value in metrics.items():
+        row = {"metric": metric, "value": value}
+        if rivals:
+            best, name = min((measured[metric], name) for name, measured in rivals.items())
+            row |= {"best": best, "rival": roster["tools"][name]["name"], "passed": value < best}
+        rows.append(row)
+    return rows
+
+
 def check(run, baseline, roster, commit):
     """One row for each metric. Clept passes one only when it beats the best rival on the same kind of machine."""
     require(run["tool"] == roster["own"], f"{run['tool']} is not {roster['own']}")
@@ -247,13 +258,7 @@ def check(run, baseline, roster, commit):
     machine, count = machine_of(run), run["count"]
     key = (json.dumps(machine), count)
     rivals = sets.get(key)
-    rows = []
-    for metric, value in metrics.items():
-        row = {"metric": metric, "value": value}
-        if rivals:
-            best, name = min((measured[metric], name) for name, measured in rivals.items())
-            row |= {"best": best, "rival": roster["tools"][name]["name"], "passed": value < best}
-        rows.append(row)
+    rows = rank(metrics, rivals, roster)
     revisions = {one["environment"]["os"]["revision"] for one in sets_of(baseline["runs"]).get(key, [])}
     return {
         "commit": commit,

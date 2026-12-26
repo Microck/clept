@@ -6,6 +6,15 @@ on:
       build_id:
         required: true
         type: string
+      mode:
+        required: true
+        type: string
+      counts:
+        required: true
+        type: string
+      rivals:
+        required: true
+        type: boolean
 
 permissions:
   contents: read
@@ -16,6 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        count: ${{ fromJSON(inputs.mode == 'measure' && inputs.counts || '[500]') }}
         include:
           - runner: ubuntu-24.04
             target: linux-x86_64
@@ -24,7 +35,7 @@ jobs:
           - runner: macos-15
             target: macos-arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -45,10 +56,52 @@ jobs:
           path: package
       - name: Inspect the native installations and display
         run: python3 bench/desktop/packages.py ${{ matrix.target }}
+      - name: Install X11 and application dependencies
+        if: inputs.mode != 'packages' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth openbox dbus-x11 gnome-keyring libglib2.0-bin libgtk-3-dev libxtst-dev libxres-dev \
+            libgtk-4-1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-xinerama0 \
+            libvulkan1 mesa-vulkan-drivers mesa-utils fonts-noto-color-emoji fonts-noto-cjk
+      - name: Build the native timer
+        if: inputs.mode != 'packages'
+        run: |
+          rustup toolchain install
+          cd bench/desktop
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+            libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          else
+            cc -O3 $(pkg-config --cflags gtk+-3.0 xtst xres) -c x11.c -o "$RUNNER_TEMP/native.o"
+            read -ra libs <<< "$(pkg-config --libs gtk+-3.0 xtst xres x11)"
+          fi
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - name: Exercise the applications
+        if: inputs.mode != 'packages'
+        env:
+          COUNT: ${{ matrix.count }}
+          MODE: ${{ inputs.mode }}
+          RIVALS: ${{ inputs.rivals }}
+        run: |
+          args=(python3 -u bench/desktop/measure.py "${{ matrix.target }}" "$MODE" "$COUNT" "$RIVALS")
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            "${args[@]}"
+          else
+            export HOME="$(mktemp -d)" XDG_RUNTIME_DIR="$(mktemp -d)" XDG_SESSION_TYPE=x11
+            xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- bash -ec '
+              gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
+              gdbus wait --session --timeout 30 org.freedesktop.secrets
+              openbox >/dev/null 2>&1 &
+              sleep 1
+              "$@"
+            ' desktop "${args[@]}"
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: desktop-${{ matrix.target }}
+          name: desktop-${{ matrix.target }}-${{ matrix.count }}
           path: evidence
           if-no-files-found: error
           retention-days: 30

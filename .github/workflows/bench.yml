@@ -25,6 +25,11 @@ on:
       desktop_build:
         description: For Linux and macOS, use the native artifacts of this build run ID
         type: string
+      desktop_mode:
+        description: With desktop_build, inspect packages, check controls or measure the native apps
+        type: choice
+        options: [packages, check, measure]
+        default: packages
   push:
     branches: [main]
     paths: &paths
@@ -67,6 +72,9 @@ jobs:
     uses: ./.github/workflows/desktop-bench.yml
     with:
       build_id: ${{ inputs.desktop_build }}
+      mode: ${{ inputs.desktop_mode }}
+      counts: ${{ inputs.counts }}
+      rivals: ${{ inputs.rivals }}
 
   build:
     if: ${{ !inputs.desktop_build }}
