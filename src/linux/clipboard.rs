@@ -111,16 +111,17 @@ pub fn copied(offer: &mut Offer, from: Option<String>) {
     if PAUSED.load(Relaxed) || offer.is_own() || !wants_from(from.map(PathBuf::from)) {
         return;
     }
+    if settings().skip_private && offer.is_private() {
+        return;
+    }
+    let Some(clip) = offer.clip() else {
+        return;
+    };
     if SKIP_NEXT.swap(false, Relaxed) {
         // Its tick in the menu goes.
         return desktop().icon.changed();
     }
-    if settings().skip_private && offer.is_private() {
-        return;
-    }
-    if let Some(clip) = offer.clip() {
-        save(&clip);
-    }
+    save(&clip);
 }
 
 /// Puts clips on the clipboard, one after the other, and pastes them.

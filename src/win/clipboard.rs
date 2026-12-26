@@ -95,15 +95,19 @@ fn capture(hwnd: HWND) {
         }
         return;
     };
-    if SKIP_NEXT.swap(false, Relaxed) || settings().skip_private && is_private(&clipboard) {
+    if settings().skip_private && is_private(&clipboard) {
         return;
     }
     let copied = read(&clipboard);
     // Packing a picture and writing to disk take a while, and others may want the clipboard.
     drop(clipboard);
-    if let Some(clip) = copied.and_then(Copied::into_clip) {
-        save(&clip);
+    let Some(clip) = copied.and_then(Copied::into_clip) else {
+        return;
+    };
+    if SKIP_NEXT.swap(false, Relaxed) {
+        return;
     }
+    save(&clip);
 }
 
 fn put(hwnd: HWND, clip: &Clip, plain: bool) -> Result<(), &'static str> {

@@ -188,6 +188,7 @@ pub fn answer(message: ToTray) {
         ToTray::Recording(false) => {
             RECORDING.store(false, Relaxed);
             set_hotkey();
+            tell(&mut lock(&PICKER), panel);
         }
         ToTray::DeleteFromDisk => delete_from_disk(),
         _ => unreachable!("from_window does the others itself"),
@@ -279,7 +280,7 @@ fn make_previews(asked: Receiver<(u64, (u32, u32))>) {
     let mut waiting = Vec::new();
     while let Some((hash, fit)) = waiting.pop().or_else(|| asked.recv().ok()) {
         let clip = store().read(hash).ok().filter(|clip| clip.kind == Kind::Image);
-        let preview = clip.and_then(|clip| preview::preview(&clip.formats[0].1, fit));
+        let preview = clip.and_then(|clip| clip.formats.first().and_then(|(_, bytes)| preview::preview(bytes, fit)));
         lock(&PICKER).send(&ToWindow::Preview { hash, preview }).ok();
         // An older wish for the same clip was for another size, and would come last and stay.
         waiting.retain(|&(other, _)| other != hash);
@@ -300,7 +301,9 @@ fn change_settings(new: Settings) {
                 if let Some(store) = store {
                     *lock(&STORE) = Some(store.into());
                 }
-                set_hotkey();
+                if !RECORDING.load(Relaxed) {
+                    set_hotkey();
+                }
             }
             Err(why) => alert(&format!("Clept could not save its settings.\n\n{why}")),
         }
@@ -338,8 +341,11 @@ pub fn records_hotkey() -> bool {
 }
 
 pub fn clear() {
-    if ask("Delete everything in the history except pinned items?") && let Err(why) = store().clear() {
-        alert(&format!("Clept could not delete the history.\n\n{why:?}"));
+    if ask("Delete everything in the history except pinned items?") {
+        match store().clear() {
+            Ok(()) => refresh_list(),
+            Err(why) => alert(&format!("Clept could not delete the history.\n\n{why:?}")),
+        }
     }
 }
 
