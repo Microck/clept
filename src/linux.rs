@@ -23,7 +23,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use clept::ID;
-use clept::picker::{Spot, ToTray};
+use clept::picker::ToTray;
 use clept::settings::{Hotkey, Program, Settings};
 use rune_dbus::{MatchRule, Message};
 
@@ -202,11 +202,12 @@ fn obey(wish: Wish) {
 fn open_list(came_from: Option<Option<String>>) {
     clipboard::came_from(came_from);
     let desktop = desktop();
+    let at_cursor = tray::at_cursor();
     if let Some(gnome) = &desktop.gnome {
-        gnome.place(settings().at_cursor);
+        gnome.place(at_cursor);
     }
     // On Wayland the window or GNOME's extension finds the place.
-    tray::show_list(|| -> Option<Spot> { desktop.caret.as_ref()?.spot(settings().at_cursor) });
+    tray::show_list(|_| desktop.caret.as_ref()?.spot(at_cursor));
 }
 
 // ---- for tray.rs -----------------------------------------------------------------

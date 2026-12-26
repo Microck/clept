@@ -129,8 +129,8 @@ fn show_running() {
 fn open_list() {
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
-    let caret = settings().at_cursor.then(caret::ask);
-    tray::show_list(|| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+    let caret = tray::at_cursor().then(caret::ask);
+    tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
     // After the list, as nothing may delay that.
     clipboard::look();
 }
@@ -138,9 +138,9 @@ fn open_list() {
 /// Brings a message from the window to this thread.
 pub fn pass_on(message: ToTray) {
     on_main(move |_| {
-        let before = settings().at_cursor;
+        let before = tray::at_cursor();
         tray::answer(message);
-        let after = settings().at_cursor;
+        let after = tray::at_cursor();
         if before != after {
             if after { palette::enable() } else { palette::turn(false) }
         }
@@ -367,7 +367,7 @@ impl Tray {
                 open_list();
             }
         } else {
-            palette::turn(settings().at_cursor);
+            palette::turn(tray::at_cursor());
         }
         true
     }

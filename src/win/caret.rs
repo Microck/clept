@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::{file_name, program_of};
-use crate::tray::settings;
+use crate::tray::at_cursor;
 
 /// The longest that a program can keep the user waiting. Then the list opens at the pointer.
 const PATIENCE: Duration = Duration::from_millis(40);
@@ -43,9 +43,9 @@ const SETTLED: Duration = Duration::from_millis(200);
 const AUTOMATION: [&str; 6] = ["explorer", "SearchApp", "SearchHost", "StartMenuExperienceHost", "SystemSettings", "WindowsTerminal"];
 
 /// An answer that may still be on its way.
-pub struct Asked {
-    since: Instant,
-    answer: Receiver<Option<Spot>>,
+pub enum Asked {
+    Here(Spot),
+    Waiting(Instant, Receiver<Option<Spot>>),
 }
 
 /// Asks each browser once when it comes forward and drops the answer, so that the one the user waits
@@ -55,11 +55,14 @@ pub fn ask_browsers_early() {
         let mut class = [0u16; 32];
         let length = unsafe { GetClassNameW(front.0, class.as_mut_ptr(), class.len() as i32) };
         let class = String::from_utf16_lossy(&class[..length as usize]);
-        if SLOW_AT_FIRST.contains(&class.as_str()) && settings().at_cursor {
+        if SLOW_AT_FIRST.contains(&class.as_str()) && at_cursor() {
             let front = front.0 as isize;
             std::thread::spawn(move || {
                 std::thread::sleep(SETTLED);
-                find(front as HWND);
+                let front = front as HWND;
+                if let (focus, None) = system_caret(front) {
+                    assisted_caret(front, focus);
+                }
             });
         }
     }
@@ -67,21 +70,30 @@ pub fn ask_browsers_early() {
     unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(came_forward), 0, 0, WINEVENT_OUTOFCONTEXT) };
 }
 
-/// Asks the window in front, which null leaves out. Has to happen before Clept takes the keyboard, as
-/// the text cursor is gone then.
+/// Ask before Clept takes the keyboard. Windows already has a system caret's coordinates.
+/// Only calls into another program's accessibility provider can hang.
 pub fn ask(front: HWND) -> Asked {
+    let since = Instant::now();
+    let (focus, caret) = system_caret(front);
+    if let Some(spot) = caret {
+        return Asked::Here(spot);
+    }
     let (say, answer) = channel();
-    let front = front as isize;
-    // A program that hangs holds up this thread, and no other.
-    std::thread::spawn(move || say.send(find(front as HWND)));
-    Asked { since: Instant::now(), answer }
+    let (front, focus) = (front as isize, focus as isize);
+    std::thread::spawn(move || say.send(assisted_caret(front as HWND, focus as HWND)));
+    Asked::Waiting(since, answer)
 }
 
 impl Asked {
     /// Waits no longer than PATIENCE since the question.
     pub fn spot(self) -> Spot {
-        let left = PATIENCE.saturating_sub(self.since.elapsed());
-        self.answer.recv_timeout(left).ok().flatten().unwrap_or_else(pointer)
+        match self {
+            Self::Here(spot) => spot,
+            Self::Waiting(since, answer) => {
+                let left = PATIENCE.saturating_sub(since.elapsed());
+                answer.recv_timeout(left).ok().flatten().unwrap_or_else(pointer)
+            }
+        }
     }
 }
 
@@ -124,25 +136,19 @@ fn spot_at(at: RECT, front: HWND) -> Option<Spot> {
         .then_some(spot)
 }
 
-fn find(front: HWND) -> Option<Spot> {
-    if front.is_null() {
-        return None;
-    }
-    let (focus, caret) = system_caret(front);
+fn assisted_caret(front: HWND, focus: HWND) -> Option<Spot> {
+    // These need COM, and this is all it takes for every thread from now on.
+    static COM: Once = Once::new();
+    COM.call_once(|| _ = unsafe { CoIncrementMTAUsage() });
     let spot = |at: RECT| spot_at(at, front);
-    caret.and_then(spot).or_else(|| {
-        // These need COM, and this is all it takes for every thread from now on.
-        static COM: Once = Once::new();
-        COM.call_once(|| _ = unsafe { CoIncrementMTAUsage() });
-        accessible_caret(focus).and_then(spot)
-    }).or_else(|| {
+    accessible_caret(focus).and_then(spot).or_else(|| {
         let program = file_name(&program_of(focus)?);
         AUTOMATION.iter().any(|name| name.eq_ignore_ascii_case(&program)).then(automation_caret)?.and_then(spot)
     })
 }
 
 /// The window with the keyboard, and the caret that Windows itself draws, if it has one.
-fn system_caret(front: HWND) -> (HWND, Option<RECT>) {
+fn system_caret(front: HWND) -> (HWND, Option<Spot>) {
     let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe {
         // Windows enlarges programs that know nothing of scaling, so their places are not in pixels.
@@ -167,7 +173,7 @@ fn system_caret(front: HWND) -> (HWND, Option<RECT>) {
             SetThreadDpiAwarenessContext(mine);
         }
         let focus = if !found || info.hwndFocus.is_null() { front } else { info.hwndFocus };
-        (focus, caret)
+        (focus, caret.and_then(|at| spot_at(at, front)))
     }
 }
 

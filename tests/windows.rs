@@ -470,6 +470,9 @@ fn a_picked_item_is_pasted() {
     let field = Field::new(50);
     field.to_front();
 
+    // A second hotkey resets the list. Pasting must still go to the original field.
+    hotkey();
+    chord(&[VK_DOWN]);
     hotkey();
     chord(&[VK_RETURN]);
     field.expect("one");

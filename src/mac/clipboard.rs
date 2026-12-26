@@ -17,10 +17,12 @@ use objc2_foundation::{NSURL, ns_string};
 use super::formats::{is_private, read, types, write};
 use super::hotkey::PASTE_KEY;
 use super::{CAME_FROM, WINDOW, from_main, front, identifier, is_open, on_main, palette, path_of, question};
-use crate::tray::{PAUSED, Picked, SKIP_NEXT, refresh_list, restore, save, settings, wants_from, within};
+use crate::tray::{PAUSED, Picked, SKIP_NEXT, restore, save, settings, update_list, wants_from, within};
 
 /// macOS tells nobody about a copy. It only counts them, so this thread compares the number this often.
 const EVERY: Duration = Duration::from_millis(250);
+/// While the user is making a series of copies, check again sooner.
+const ACTIVE: Duration = Duration::from_millis(100);
 /// How long after a copy it is read. Programs empty the pasteboard first and then put one type after the
 /// other on it, and some are marked as private last.
 const SETTLE: Duration = Duration::from_millis(30);
@@ -82,17 +84,26 @@ pub fn run() {
     // What was there before Clept is not new.
     let seen = Cell::new(pasteboard.changeCount());
     let clipboard = Clipboard { pasteboard, seen };
+    let mut next = Instant::now() + EVERY;
+    let mut active_until = Instant::now();
     loop {
-        let wish = wishes.recv_timeout(EVERY);
+        let wish = wishes.recv_timeout(next.saturating_duration_since(Instant::now()));
+        // Reading an image and saving it can take a whole interval. Count that time too.
+        let start = Instant::now();
         // AppKit leaves objects behind that only this throws away.
         autoreleasepool(|_| {
-            let found = clipboard.look();
+            if clipboard.look() {
+                active_until = start + Duration::from_secs(1);
+            }
             match wish {
                 Ok(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
-                Ok(Wish::Look) if found => refresh_list(),
+                // The hotkey can arrive while a previous look is saving. Check what the
+                // picker actually received, even when this look found nothing new.
+                Ok(Wish::Look) => update_list(),
                 _ => {}
             }
         });
+        next = start + if start < active_until { ACTIVE } else { EVERY };
     }
 }
 

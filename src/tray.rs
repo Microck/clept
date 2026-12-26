@@ -57,6 +57,11 @@ pub fn settings() -> Settings {
     lock(&SETTINGS).clone().expect("start loads them first")
 }
 
+/// The hotkey needs one bit, without copying the list of ignored programs.
+pub fn at_cursor() -> bool {
+    lock(&SETTINGS).as_ref().expect("start loads them first").at_cursor
+}
+
 /// Clept's own. The settings and the history are in it.
 pub fn folder() -> &'static Path {
     FOLDER.get().expect("start finds it first")
@@ -205,8 +210,21 @@ pub fn refresh_list() {
     lock(&PICKER).refresh_list(&store());
 }
 
+#[cfg(target_os = "macos")]
+pub fn update_list() {
+    lock(&PICKER).update_list(&store()).ok();
+}
+
+fn preferences() -> Panel {
+    #[cfg(target_os = "linux")]
+    let hotkey_by_desktop = !system::sets_hotkey();
+    #[cfg(not(target_os = "linux"))]
+    let hotkey_by_desktop = false;
+    Panel { settings: settings(), hotkey_taken: HOTKEY_TAKEN.load(Relaxed), hotkey_by_desktop, ..Panel::default() }
+}
+
 fn panel() -> ToWindow {
-    let settings = settings();
+    let mut panel = preferences();
     let mut paths = lock(&COPIED_FROM).clone();
     paths.extend(system::open_programs());
     let mut programs = BTreeMap::<String, Program>::new();
@@ -221,24 +239,23 @@ fn panel() -> ToWindow {
         }
     }
     // Last, as their names may be old.
-    for program in &settings.ignored {
+    for program in &panel.settings.ignored {
         programs.entry(program.file.to_lowercase()).or_insert(program.clone());
     }
-    let mut programs: Vec<Program> = programs.into_values().collect();
-    programs.sort_by_key(|program| program.name.to_lowercase());
-    let left_on_disk = if settings.memory_only { files::count_in(&history()) } else { 0 };
-    #[cfg(target_os = "linux")]
-    let hotkey_by_desktop = !system::sets_hotkey();
-    #[cfg(not(target_os = "linux"))]
-    let hotkey_by_desktop = false;
-    ToWindow::Settings(Panel { settings, programs, left_on_disk, hotkey_taken: HOTKEY_TAKEN.load(Relaxed), hotkey_by_desktop })
+    panel.programs = programs.into_values().collect();
+    panel.programs.sort_by_cached_key(|program| program.name.to_lowercase());
+    if panel.settings.memory_only {
+        panel.left_on_disk = files::count_in(&history());
+    }
+    ToWindow::Settings(panel)
 }
 
 /// Answers the id of the window's process.
 fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     let (process, is_new) = picker.load()?;
     if is_new {
-        tell(picker, panel);
+        // Looking up every open program's name and counting files is only needed for settings.
+        picker.send(&ToWindow::Settings(preferences()))?;
     }
     // Load the list while the new window is hidden. Later presses need only check for changes.
     picker.update_list(&store())?;
@@ -247,20 +264,22 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
 
 /// Asks for the `spot` while the list is on its way to the window. None when nobody can say where the
 /// user is.
-pub fn show_list(spot: impl FnOnce() -> Option<Spot>) {
-    show(|| Page::List(spot()));
+pub fn show_list(spot: impl FnOnce(u32) -> Option<Spot>) {
+    show(|process| Page::List(spot(process)));
 }
 
 pub fn show_settings() {
-    tell(&mut lock(&PICKER), panel);
-    show(|| Page::Settings);
+    show(|_| Page::Settings);
 }
 
-fn show(page: impl FnOnce() -> Page) {
+fn show(page: impl FnOnce(u32) -> Page) {
     let try_show = || {
         let mut picker = lock(&PICKER);
         let process = load_window(&mut picker)?;
-        let page = page();
+        let page = page(process);
+        if page == Page::Settings {
+            picker.send(&panel())?;
+        }
         system::hand_over_keyboard(process);
         picker.send(&ToWindow::Show(page))
     };

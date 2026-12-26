@@ -371,6 +371,23 @@ impl Drop for Field {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn quick_copies_after_an_image_stay_in_order() {
+    let run = Running::start(Some(Settings::default()));
+    run.copy(&[("public.tiff", &tiff())]);
+    for n in 0..10 {
+        wait(300);
+        run.copy_text(&format!("copy {n}"));
+    }
+    assert_eq!(run.newest(11).text, "copy 9");
+    let clips = run.kept();
+    assert_eq!(clips.last().unwrap().kind, Kind::Image);
+    for (n, clip) in clips[..10].iter().rev().enumerate() {
+        assert_eq!(clip.text, format!("copy {n}"));
+    }
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn copies_are_kept_and_put_back() {
     let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
     let text = "Mañana, 👩‍👩‍👧";

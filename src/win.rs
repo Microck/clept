@@ -153,19 +153,9 @@ fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long: LPARAM) -> LRESULT {
     match (message, long as u32) {
         (WM_HOTKEY, _) if tray::records_hotkey() => {}
-        (WM_HOTKEY, _) => {
-            let front = unsafe { GetForegroundWindow() };
-            // Pressed again while the list is open, it still belongs to the window before.
-            if program_of(front).is_none_or(|path| file_name(&path) != "clept-window") {
-                CAME_FROM.store(front as isize, Relaxed);
-            }
-            open_list(front);
-        }
+        (WM_HOTKEY, _) => open_list(unsafe { GetForegroundWindow() }),
         // Then nobody can say where the user was, so a picked item is only put on the clipboard.
-        (SHOW, _) | (TRAY, WM_LBUTTONUP) => {
-            CAME_FROM.store(0, Relaxed);
-            open_list(null_mut());
-        }
+        (SHOW, _) | (TRAY, WM_LBUTTONUP) => open_list(null_mut()),
         (TRAY, WM_RBUTTONUP) => menu(hwnd),
         (FROM_WINDOW, _) => tray::answer(*unsafe { Box::from_raw(long as *mut ToTray) }),
         // The scaling may have changed. Windows says that itself only to windows the user can see.
@@ -181,8 +171,18 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
 /// `front` is the window the user types in, or null when nobody knows.
 fn open_list(front: HWND) {
     // It can answer while the list is on its way to the window, so the user hardly waits for it.
-    let caret = settings().at_cursor.then(|| caret::ask(front));
-    tray::show_list(|| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+    let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
+    tray::show_list(|picker| {
+        // A second hotkey in the picker still belongs to the original window.
+        let mut process = 0;
+        if !front.is_null() {
+            unsafe { GetWindowThreadProcessId(front, &mut process) };
+        }
+        if process != picker {
+            CAME_FROM.store(front as isize, Relaxed);
+        }
+        Some(caret.map_or_else(caret::pointer, caret::Asked::spot))
+    });
 }
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
