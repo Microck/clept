@@ -54,47 +54,6 @@ jobs:
           path: package
       - name: Inspect the native installations and display
         run: python3 bench/desktop/packages.py "$TARGET"
-      - name: Record scheduling and font I/O during picker launch
-        if: inputs.mode == 'measure' && runner.os == 'Linux'
-        run: |
-          cat > "$RUNNER_TEMP/observe.py" <<'PY'
-          import os, time
-          from pathlib import Path
-          assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
-          out = Path("evidence/launches.txt")
-          while not Path("evidence/clept/open.jsonl").exists():
-              time.sleep(.025)
-          while True:
-              time.sleep(.003)
-              for proc in Path("/proc").glob("[0-9]*"):
-                  try:
-                      if (proc/"comm").read_text().strip() != "clept-window" or not (proc/"exe").readlink().is_relative_to(Path(os.environ["RUNNER_TEMP"])/"applications"/"clept"):
-                          continue
-                  except OSError:
-                      continue
-                  start = time.time()
-                  rows = []
-                  maps = set()
-                  while time.time()-start < 1 and proc.exists():
-                      now = round(time.time()*1e6)
-                      try:
-                          for thread in proc.glob("task/[0-9]*"):
-                              usage = (thread/"schedstat").read_text().split()
-                              state = (thread/"stat").read_text().split(") ",1)[-1].split()
-                              rows.append((now,proc.name,thread.name,(thread/"comm").read_text().strip(),state[0],(thread/"wchan").read_text().strip(),*usage[:2],state[7],state[9]))
-                          files = set(line.split()[-1] for line in (proc/"maps").read_text().splitlines() if "/" in line)
-                          for path in sorted(files-maps):
-                              rows.append((now,proc.name,"file",path))
-                          maps.update(files)
-                      except OSError:
-                          pass
-                      time.sleep(.003)
-                  with out.open("a") as fp:
-                      for row in rows:
-                          print(*row,file=fp)
-                  print("Observed picker",proc.name,len(rows),flush=True)
-                  raise SystemExit
-          PY
       - name: Install X11 and application dependencies
         if: inputs.mode != 'packages' && runner.os == 'Linux'
         run: |
@@ -131,12 +90,6 @@ jobs:
           if [[ "$RUNNER_OS" == 'macOS' ]]; then
             caffeinate -di "${args[@]}"
           else
-            if [[ "$MODE" == measure ]]; then
-              echo "Instrumented launch. Exclude from rankings."
-              python3 "$RUNNER_TEMP/observe.py" &
-              observer=$!
-              trap 'kill "$observer" 2>/dev/null || true' EXIT
-            fi
             HOME=$(mktemp -d)
             XDG_RUNTIME_DIR=$(mktemp -d)
             export HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE=x11
