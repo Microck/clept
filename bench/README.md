@@ -106,7 +106,7 @@ With `desktop_build`, `desktop_mode` selects a package inventory, a setup check 
 
 `desktop_targets` defaults to all three native packages. Pass a JSON list such as `["linux-x86_64","linux-aarch64"]` or `["macos-arm64"]` to run a platform independently. The workflow maps these names to standard hosted machines. The rival list for a platform stays the same.
 
-The desktop timer reads the X11 root window on Ubuntu under Openbox and the main display on macOS 26. Times end when a screen capture returns. The same pixel judge, self-tests, trial counts, 300 ms copy intervals and recall checks apply. The artifacts include the last open and search frames as grayscale PGM files. Linux sums the private clean and dirty resident pages of the tool and its children. macOS sums their physical footprints. Compare memory only within a platform.
+The desktop timer reads the X11 root window on Ubuntu under Openbox and the main display on macOS. Times end when a screen capture returns. The same pixel judge, self-tests, trial counts, 300 ms copy intervals and recall checks apply. The artifacts include the last open and search frames as grayscale PGM files. Linux sums the private clean and dirty resident pages of the tool and its children. macOS sums their physical footprints. Compare memory only within a platform.
 
 On macOS the timer requests a fresh display frame from `SCScreenshotManager` for every sample. Reusing the last frame of an `SCStream` can miss a lone change after the display has gone quiet. The capture time counts for every application.
 
