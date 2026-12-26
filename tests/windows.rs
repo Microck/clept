@@ -344,6 +344,7 @@ impl Field {
     }
 
     /// Waits for this text, sees that nothing follows it, and empties the field.
+    #[track_caller]
     fn expect(&self, text: &str) {
         let start = Instant::now();
         while self.text() != text {
@@ -491,11 +492,13 @@ fn a_picked_item_is_pasted() {
     field.to_front();
 
     // A second hotkey resets the list. Pasting must still go to the original field.
-    hotkey();
-    chord(&[VK_DOWN]);
-    hotkey();
-    chord(&[VK_RETURN]);
-    field.expect("one");
+    for _ in 0..24 {
+        hotkey();
+        chord(&[VK_DOWN]);
+        hotkey();
+        chord(&[VK_RETURN]);
+        field.expect("one");
+    }
 
     // Several, in the order they were marked: one is on top, then two and three.
     hotkey();
