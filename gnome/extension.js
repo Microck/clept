@@ -50,6 +50,7 @@ export default class CleptExtension extends Extension {
         this._place = null;
         /** Keys taken with grab_accelerator, and what each does. */
         this._grabs = new Map();
+        this._shown = new Map();
         this._messagesFreed = false;
 
         // GNOME tells its own input method where the text cursor is, and programs that talk to IBus
@@ -81,6 +82,9 @@ export default class CleptExtension extends Extension {
         this._object.unexport();
         this._connections.forEach(([object, id]) => object.disconnect(id));
         this._connections = null;
+        for (const [window, id] of this._shown ?? [])
+            window.disconnect(id);
+        this._shown = null;
         this._keyboard = null;
         this._object = null;
         this._cursors = null;
@@ -113,9 +117,12 @@ export default class CleptExtension extends Extension {
         return taken;
     }
 
-    /** The keys in one way of writing, as "<Super>v" and "<super>V" are the same. */
+    /** The keys in one way of writing, as "<Super><Shift>v" and "<shift><super>V" are the same. */
     _parse(keys) {
-        return keys.toLowerCase().replaceAll('<primary>', '<control>').replaceAll('<ctrl>', '<control>');
+        const lower = keys.toLowerCase().replaceAll('<primary>', '<control>').replaceAll('<ctrl>', '<control>');
+        const mods = [...lower.matchAll(/<[^>]+>/g)].map(match => match[0]).sort();
+        const key = lower.replace(/<[^>]+>/g, '');
+        return mods.join('') + key;
     }
 
     _grab(keys, does) {
@@ -165,9 +172,11 @@ export default class CleptExtension extends Extension {
         // It has neither a name nor a size before it is shown.
         const shown = window.connect('shown', () => {
             window.disconnect(shown);
+            this._shown?.delete(window);
             if (window.get_wm_class() === LIST)
                 this._placeList(window);
         });
+        this._shown.set(window, shown);
         this._tellWindows();
     }
 

@@ -128,7 +128,7 @@ fn path(uri: &str) -> Option<String> {
             other => other,
         });
     }
-    String::from_utf8(path).ok().filter(|path| !path.contains(['\n', '\0']))
+    String::from_utf8(path).ok().filter(|path| !path.contains(['\n', '\r', '\0']))
 }
 
 fn uri(path: &str) -> String {
@@ -151,7 +151,7 @@ pub fn for_linux(clip: &Clip, plain: bool) -> Types {
             TEXT => types.extend(TEXTS.map(|name| (name.to_owned(), shared.clone()))),
             FILES => {
                 let paths = String::from_utf8_lossy(bytes);
-                let uris: Vec<String> = paths.lines().map(uri).collect();
+                let uris: Vec<String> = paths.split('\n').filter(|path| !path.is_empty()).map(uri).collect();
                 types.push((URIS.to_owned(), Arc::new(uris.iter().flat_map(|uri| [uri, "\r\n"]).collect::<String>().into_bytes())));
                 types.push((GNOME_FILES.to_owned(), Arc::new(format!("copy\n{}", uris.join("\n")).into_bytes())));
                 // Terminals and editors get the paths.
@@ -212,7 +212,7 @@ mod tests {
     fn a_link_is_text() {
         let clip = read(&[(URIS, b"https://example.com/"), ("text/plain", b"https://example.com/")]).1.unwrap();
         assert_eq!(clip.kind, Kind::Text);
-        for not_a_file in ["file://", "file:///a%2", "file:///a%zz", "file:///a%0Ab", "/tmp/a"] {
+        for not_a_file in ["file://", "file:///a%2", "file:///a%zz", "file:///a%0Ab", "file:///a%0Db", "/tmp/a"] {
             assert_eq!(path(not_a_file), None, "{not_a_file}");
         }
     }

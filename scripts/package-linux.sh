@@ -58,7 +58,23 @@ to=$(cd "$to" && pwd -P)
 # A program that runs can only be replaced, not written to.
 cp -R --remove-destination bin share "$to"
 # KDE gives the permissions in this file only to the program whose full path it has.
-sed -i "s|^Exec=clept|Exec=$to/bin/clept|" "$to/share/applications/io.github.microck.clept.desktop"
+desktop="$to/share/applications/io.github.microck.clept.desktop"
+CLEPT_BIN="$to/bin/clept" awk '
+BEGIN {
+  bin = ENVIRON["CLEPT_BIN"]
+  if (bin ~ /[ \t"'\''`\\$;&|<>()*?~#={}\[\]]/) {
+    gsub(/\\/, "\\\\", bin)
+    gsub(/"/, "\\\"", bin)
+    gsub(/\$/, "\\$", bin)
+    gsub(/`/, "\\`", bin)
+    bin = "\"" bin "\""
+  }
+}
+{
+  if ($0 == "Exec=clept") print "Exec=" bin
+  else if (index($0, "Exec=clept ") == 1) print "Exec=" bin substr($0, 11)
+  else print
+}' "$desktop" > "$desktop.tmp" && mv "$desktop.tmp" "$desktop"
 echo "Installed. Start Clept from your list of programs, or with $to/bin/clept"
 END
 chmod 755 "$root/install.sh"

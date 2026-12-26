@@ -399,7 +399,14 @@ impl State {
 
     fn pointer_moved(&mut self, x: f64, y: f64) {
         if let Some(edges) = self.resizing {
-            self.size = self.dragged(edges, (x, y));
+            let local = if self.on_list {
+                (x, y)
+            } else if let Some(at) = self.shown.borrow().as_ref().and_then(|shown| shown.at) {
+                (x - f64::from(at.0), y - f64::from(at.1))
+            } else {
+                return;
+            };
+            self.size = self.dragged(edges, local);
             self.redraw();
         } else if self.on_list {
             self.hear(Some(Box::new(move |list| list.pointer_move(x as f32, y as f32))));
@@ -420,18 +427,24 @@ struct Canvas {
 
 impl Canvas {
     fn new(shm: &WlShm, size: (u32, u32), handle: &QueueHandle<State>) -> Option<Canvas> {
-        let bytes = size.0 as i32 * size.1 as i32 * 4;
+        if size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let width = i32::try_from(size.0).ok()?;
+        let height = i32::try_from(size.1).ok()?;
+        let stride = width.checked_mul(4)?;
+        let bytes = stride.checked_mul(height)?;
+        let pool_bytes = bytes.checked_mul(2)?;
         let made = unsafe { libc::memfd_create(c"clept-list".as_ptr(), libc::MFD_CLOEXEC) };
         if made < 0 {
             return None;
         }
         let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(made) });
-        file.set_len(2 * bytes as u64).ok()?;
-        let pool = shm.create_pool(file.as_fd(), 2 * bytes, handle, ());
+        file.set_len(pool_bytes as u64).ok()?;
+        let pool = shm.create_pool(file.as_fd(), pool_bytes, handle, ());
         let buffer = |at: i32| {
             let busy = Arc::new(AtomicBool::new(false));
-            let (width, height) = (size.0 as i32, size.1 as i32);
-            (pool.create_buffer(at * bytes, width, height, width * 4, wl_shm::Format::Argb8888, handle, busy.clone()), busy)
+            (pool.create_buffer(at * bytes, width, height, stride, wl_shm::Format::Argb8888, handle, busy.clone()), busy)
         };
         let buffers = [buffer(0), buffer(1)];
         Some(Canvas { size, file, pool, buffers })
@@ -955,7 +968,9 @@ impl Dispatch<WlCallback, ()> for State {
 
 impl Dispatch<WpFractionalScaleV1, ()> for State {
     fn event(state: &mut Self, _: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && scale > 0
+        {
             let scale = scale as f32 / 120.0;
             if state.scale != scale {
                 state.scale = scale;
@@ -970,6 +985,9 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         match event {
             zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
                 layer.ack_configure(serial);
+                if width == 0 || height == 0 {
+                    return;
+                }
                 state.screen = (width as i32, height as i32);
                 let shown = state.shown.borrow();
                 let Some(Shown { place: Place::Screen { layer: open, ground, viewport, .. }, at, .. }) = &*shown else { return };
