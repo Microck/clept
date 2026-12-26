@@ -95,6 +95,44 @@ jobs:
         if: ${{ !inputs.package_only }}
         timeout-minutes: 15
         run: cargo test --release --locked --test windows -- --ignored --test-threads=1
+      - name: Compare release toolchains outside the packaged build
+        if: github.event_name == 'workflow_dispatch' && inputs.package_only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
+          $target = 'x86_64-pc-windows-msvc'
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'clept' }).version
+          function Measure-CleptPackage([string]$label, [string]$dir) {
+            $tray = (Resolve-Path "$dir/clept.exe").Path
+            $picker = (Resolve-Path "$dir/clept-window.exe").Path
+            $setup = "$env:RUNNER_TEMP\$label.exe"
+            makensis -V2 "-DVERSION=$version" "-DEXE=$tray" "-DWINDOW=$picker" `
+              "-DLICENSE=$PWD\LICENSE" "-DNOTICES=$PWD\THIRD-PARTY-NOTICES.md" "-DICON=$PWD\assets\icon.ico" `
+              "-DOUTPUT=$setup" packaging/windows/installer.nsi
+            if ($LASTEXITCODE) { throw 'installer failed' }
+            $archived = "$env:RUNNER_TEMP\$label.7z"
+            7z a -t7z -mx=9 -m0=BCJ2 -m1=LZMA2:d=64m:fb=273 -m2=LZMA2:d=16m -m3=LZMA2:d=16m -mb0:1 -mb0s1:2 -mb0s2:3 $archived $tray $picker LICENSE THIRD-PARTY-NOTICES.md | Out-Null
+            if ($LASTEXITCODE) { throw 'archive failed' }
+            Write-Host "sizes $label $((Get-Item $tray).Length) $((Get-Item $picker).Length) $((Get-Item $setup).Length) $((Get-Item $archived).Length)"
+          }
+          Measure-CleptPackage original 'target/release'
+          foreach ($compiler in '1.101.0','nightly-2026-12-26') {
+            rustup toolchain install $compiler --profile minimal -c rust-src --no-self-update
+            if ($LASTEXITCODE) { throw 'toolchain install failed' }
+            $flags = @()
+            if ($compiler -like 'nightly*') {
+              $flags = @('-Zbuild-std=std,panic_abort','--config','target.x86_64-pc-windows-msvc.rustflags=["-Cpanic=immediate-abort","-Zunstable-options"]')
+            }
+            cargo "+$compiler" build --target $target --release --locked @flags -p clept-window -p clept
+            if ($LASTEXITCODE) { throw 'build failed' }
+            Measure-CleptPackage $compiler "target/$target/release"
+            foreach ($exe in 'clept','clept-window') {
+              cargo "+$compiler" rustc --target $target --release --locked @flags -p $exe --bin $exe -- -Clto=fat -Copt-level=z
+              if ($LASTEXITCODE) { throw 'smaller build failed' }
+            }
+            Measure-CleptPackage "$compiler-final-z" "target/$target/release"
+          }
 
   macos:
     if: ${{ !inputs.package_only }}
