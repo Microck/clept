@@ -172,16 +172,15 @@ bool setup(size_t *w, size_t *h, bool show) {
 
 int owner(size_t x, size_t y) {
     @autoreleasepool {
-        CGPoint point = CGPointMake(x * bounds.size.width / width, y * bounds.size.height / height);
-        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
-        for (NSDictionary *item in windows) {
-            CGRect frame;
-            if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)item[(__bridge NSString *)kCGWindowBounds], &frame)
-                && CGRectContainsPoint(frame, point) && [item[(__bridge NSString *)kCGWindowAlpha] doubleValue] > 0) {
-                return [item[(__bridge NSString *)kCGWindowOwnerPID] intValue];
-            }
-        }
-        return -1;
+        // A transparent system overlay can cover the display in the window list.
+        // Ask AppKit which window actually takes input at the changed pixel.
+        NSPoint point = NSMakePoint((x + 0.5) * bounds.size.width / width,
+                                    (height - y - 0.5) * bounds.size.height / height);
+        NSInteger window = [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0];
+        if (window <= 0) return -1;
+        NSArray *info = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)window));
+        NSNumber *pid = info.firstObject[(__bridge NSString *)kCGWindowOwnerPID];
+        return pid ? pid.intValue : -1;
     }
 }
 

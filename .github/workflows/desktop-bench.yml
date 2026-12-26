@@ -25,10 +25,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: [ubuntu-26.04, ubuntu-24.04-arm, macos-15]
         count: ${{ fromJSON(inputs.mode == 'measure' && inputs.counts || '[500]') }}
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-26.04
             target: linux-x86_64
           - runner: ubuntu-24.04-arm
             target: linux-aarch64

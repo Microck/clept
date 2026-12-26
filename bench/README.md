@@ -94,7 +94,7 @@ New sets join the ones that are there. They replace an older set from the same k
 
 Set `desktop_build` to an Actions build run ID to check its three native packages. A manual Windows run with `verify` also builds those packages. Every job uses a fresh GitHub machine. The archives in `desktop/tools.json` come from the same releases as the Windows baseline. The driver checks their SHA-256 before extraction.
 
-The Linux jobs use the Ubuntu package of EcoPaste, the CopyQ AppImage, and the Linux archives of Ropy and ClipboardX. On macOS every tool uses its Apple Silicon disk image. The installed size counts the regular files in the extracted application, including helpers and bundled libraries. A symlink does not add another copy of its target.
+The Linux jobs use the Ubuntu package of EcoPaste, the CopyQ AppImage, and the Linux archives of Ropy and ClipboardX. The x86_64 field runs on Ubuntu 26.04 because the CopyQ AppImage needs glibc 2.43. On macOS every tool uses its Apple Silicon disk image. The installed size counts the regular files in the extracted application, including helpers and bundled libraries. A symlink does not add another copy of its target.
 
 Ditto has no Linux or macOS build. CopyQ and ClipboardX have no Linux ARM64 build in the pinned releases. A package size says nothing about opening, search, memory or clipboard recall. A machine without permission to observe the screen and post key events cannot supply those timings.
 
@@ -107,9 +107,9 @@ The settings come from `windows/tools.json` with these changes for the native re
 | Tool | Linux | macOS |
 |---|---|---|
 | Clept | Super+V | Ctrl+Option+V |
-| CopyQ | Ctrl+Shift+F10 | Cmd+Shift+F10, since Qt maps Ctrl to Cmd |
+| CopyQ | Ctrl+Shift+F10 | Cmd+Shift+E, since Qt maps Ctrl to Cmd |
 | EcoPaste | Alt+C | Option+C |
 | Ropy | Ctrl+Shift+D | Ctrl+Shift+D |
 | ClipboardX | Alt+V | Cmd+Shift+V |
 
-The worker uses a temporary home for each tool. CopyQ reads the two settings files under `COPYQ_SETTINGS_PATH`. Clept reads its settings in `CLEPT_DIR` and uses an unlocked desktop keyring. ClipboardX starts with `--silent`. In a macOS search field Cmd+A selects the text. No job changes screen recording or accessibility permissions.
+The worker uses a temporary home for each tool. CopyQ reads the two settings files under `COPYQ_SETTINGS_PATH`. Clept reads its settings in `CLEPT_DIR` and uses an unlocked desktop keyring. ClipboardX starts with `--silent`. On X11 it opens in the centre and hides on blur so that the docked strip does not take the next search out of the list. In a macOS search field Cmd+A selects the text. The timer checks which window would receive a click at the centre of the change, without clicking it. No job changes screen recording or accessibility permissions.

@@ -279,7 +279,7 @@ impl Screen {
             type_text(&format!("ref{number:05}"));
             wait(800);
             self.settle();
-            self.save("pick", &self.shot());
+            self.save(&format!("pick-{number:05}"), &self.shot());
             sequence(pick, HOLD, 300);
             let wanted = text(number);
             let start = Instant::now();

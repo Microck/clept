@@ -41,7 +41,10 @@ def settings(name, home, count):
     elif MAC and name == "clipboardx":
         keys = "cmd+shift+v"
     elif MAC and name == "copyq":
-        keys = "cmd+shift+f10"
+        keys = "cmd+shift+e"
+        tool["changed"][0] = "Show/hide main window uses Cmd+Shift+E."
+    elif not MAC and name == "clipboardx":
+        tool["changed"].append("Open in the centre and hide on blur instead of docking a strip on the right.")
     if MAC:
         focus = focus.replace("ctrl+", "cmd+")
 
@@ -51,6 +54,10 @@ def settings(name, home, count):
              "clipboardx": data / ("ClipboardX" if MAC else "clipboardx")}
     for path, template in tool.get("files", {}).items():
         value = template.replace("{items}", str(items)).replace("Win+V", "Ctrl+Option+V" if MAC else "Super+V")
+        if MAC and name == "copyq":
+            value = value.replace("ctrl+shift+f10", "ctrl+shift+e")
+        elif not MAC and name == "clipboardx":
+            value = 'blur_behavior = "auto_hide"\npopup_position = "screen_center"\n' + value
         dest = paths[name] / path.split("\\")[-1]
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(value)
@@ -170,6 +177,9 @@ def exercise(applications, name, count, environment, check):
         children.append(process)
         time.sleep(10 if check else 20)
         gate.require(processes(folder), f"{name} exited with {process.poll()}")
+        if check and name == "copyq":
+            for args in (["info", "config"], ["config", "maxitems"], ["size"]):
+                subprocess.run([exe, *args], cwd=folder, env=env, check=True, timeout=30, stdout=log, stderr=subprocess.STDOUT)
 
     def stop():
         if "quit" in tool and processes(folder):
