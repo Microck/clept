@@ -325,6 +325,7 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
+                stamp("open");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -356,6 +357,18 @@ impl History {
     }
 
     fn hide(&mut self) {
+        stamp("close");
+        static DRAWN: std::sync::Once = std::sync::Once::new();
+        if self.open {
+            DRAWN.call_once(|| {
+                let marks = rune::marks::marks();
+                if let Some(&(_, start)) = marks.iter().find(|(k, _)| *k == "clept.main") {
+                    for (k, t) in marks {
+                        eprintln!("marks {} {k} {}", std::process::id(), t.saturating_duration_since(start).as_micros());
+                    }
+                }
+            });
+        }
         self.open = false;
         (self.close)();
         // Drop the pixels and stop decoding rows that will never use them.
@@ -1073,6 +1086,7 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 
 
 /// Follows the tray until its pipe closes.
 fn listen(window: AppHandle<History>) {
+    stamp("listen");
     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
     #[cfg(target_os = "linux")]
     let hosted = linux::List::start();
@@ -1080,6 +1094,7 @@ fn listen(window: AppHandle<History>) {
     while let Ok(message) = ToWindow::receive(&mut input) {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
+        if matches!(message, ToWindow::Show(_)) { stamp("received"); }
         let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
         let list = window.clone();
         window.update_if(move |s, tx| {
@@ -1102,6 +1117,7 @@ fn listen(window: AppHandle<History>) {
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     tx.request_urgent_frame();
+                    stamp("placed");
                     list.open();
                 }
             }
@@ -1120,7 +1136,15 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
+// Timing only on disposable desktops. Remove after the cold launch diagnostic.
+fn stamp(point: &str) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
+    eprintln!("stamp {} {} {}", std::process::id(), now, point);
+}
+
 fn main() {
+    stamp("begin");
+    rune::marks::mark("clept.main");
     // Let Rune find fallback families while the native window starts.
     rune::text::prewarm_system_fonts();
     // Number 1 in assets.rc. The title bar and the taskbar show it for the settings.
@@ -1141,12 +1165,16 @@ fn main() {
         // Until the settings come, and then it need not change for most.
         let mut spec = AppSpec::new("Clept", points(Settings::default().size), || unreachable!("App::init makes the state"), view);
         spec.fonts = FONTS;
-        let app = App::new(spec);
+        stamp("new");
+        let app = App::new(spec).on_frame_drawn(|rt| {
+            stamp(if rt.state.open { "frame" } else { "hidden" });
+        });
         let me = app.handle();
         let app = app
             .init({
                 let me = me.clone();
                 move || {
+                    stamp("init");
                     let mut history = History::new(Box::new(move || me.hide()));
                     history.idle = Idle::start();
                     history
@@ -1164,7 +1192,10 @@ fn main() {
             // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
             // would follow a pointer that no longer holds it.
             .pointer_dispatch(PointerDispatch::Immediate)
-            .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
+            .on_focus(|s, focused, _| {
+                stamp(if focused { "focus" } else { "blur" });
+                if !focused { s.lost_keyboard() }
+            });
         // Rune ef7675f5d7 reads PingFangUI.ttc (~59 MB) from FontServices.framework into heap instead of
         // mmapping it (anomalyco/rune#10117). Hiragino Sans GB lives in /System/Library/Fonts and mmaps at
         // zero heap cost. Remove once Rune mmaps FontServices.framework.
@@ -1176,6 +1207,7 @@ fn main() {
         let app = {
             let mut first = Some(me);
             app.on_ready(move |_| {
+                stamp("ready");
                 if let Some(window) = first.take() {
                     std::thread::spawn(move || listen(window));
                 }
