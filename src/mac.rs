@@ -125,8 +125,28 @@ fn show_running() {
 
 // ---- for tray.rs -----------------------------------------------------------------
 
+/// Keep App Nap from deferring a shortcut or the reads in a burst of copies.
+/// The Mac can still sleep, and the token ends when the user stops.
+struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl Activity {
+    fn begin(reason: &NSString) -> Activity {
+        Activity(NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, reason,
+        ))
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        // This is the token returned by beginActivity, and each token ends once.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
+}
+
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 fn open_list() {
+    let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);

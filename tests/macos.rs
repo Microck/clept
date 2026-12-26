@@ -406,8 +406,16 @@ fn search_after_a_pause_picks_the_filtered_row() {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn quick_copies_after_an_image_stay_in_order() {
+    // Vary the phase of the first copy relative to the pasteboard poll.
+    for delay in [0, 40, 80, 120] {
+        copy_burst(delay);
+    }
+}
+
+fn copy_burst(delay: u64) {
     let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
     let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
+    wait(delay);
     run.copy(&[("public.tiff", &tiff())]);
     for n in 0..10 {
         wait(300);

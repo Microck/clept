@@ -16,7 +16,7 @@ use objc2_foundation::{NSURL, ns_string};
 
 use super::formats::{is_private, read, types, write};
 use super::hotkey::PASTE_KEY;
-use super::{CAME_FROM, WINDOW, from_main, front, identifier, is_open, on_main, palette, path_of, question};
+use super::{Activity, CAME_FROM, WINDOW, from_main, front, identifier, is_open, on_main, palette, path_of, question};
 use crate::tray::{PAUSED, Picked, SKIP_NEXT, restore, save, settings, update_list, wants_from, within};
 
 /// macOS tells nobody about a copy. It only counts them, so this thread compares the number this often.
@@ -24,7 +24,7 @@ const EVERY: Duration = Duration::from_millis(150);
 /// Keep the previous program in the privacy check even when a copy takes time to read.
 const RECENT: Duration = Duration::from_millis(500);
 /// While the user is making a series of copies, check again sooner.
-const ACTIVE: Duration = Duration::from_millis(100);
+const ACTIVE: Duration = Duration::from_millis(60);
 /// How long after a copy it is read. Programs empty the pasteboard first and then put one type after the
 /// other on it, and some are marked as private last.
 const SETTLE: Duration = Duration::from_millis(30);
@@ -87,15 +87,20 @@ pub fn run() {
     let seen = Cell::new(pasteboard.changeCount());
     let clipboard = Clipboard { pasteboard, seen };
     let mut next = Instant::now() + EVERY;
-    let mut active_until = Instant::now();
+    let mut burst = None;
     loop {
         let wish = wishes.recv_timeout(next.saturating_duration_since(Instant::now()));
         // Reading an image and saving it can take a whole interval. Count that time too.
         let start = Instant::now();
         // AppKit leaves objects behind that only this throws away.
         autoreleasepool(|_| {
-            if clipboard.look() {
-                active_until = start + Duration::from_secs(1);
+            let generation = clipboard.pasteboard.changeCount();
+            if generation != clipboard.seen.get() {
+                let (_, last) = burst.get_or_insert_with(|| (Activity::begin(ns_string!("Record clipboard changes")), start));
+                *last = start;
+                clipboard.look(generation);
+            } else if burst.as_ref().is_some_and(|(_, last)| start.duration_since(*last) >= Duration::from_secs(1)) {
+                burst = None;
             }
             match wish {
                 Ok(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
@@ -105,7 +110,7 @@ pub fn run() {
                 _ => {}
             }
         });
-        next = start + if start < active_until { ACTIVE } else { EVERY };
+        next = start + if burst.is_some() { ACTIVE } else { EVERY };
     }
 }
 
@@ -116,12 +121,8 @@ struct Clipboard {
 }
 
 impl Clipboard {
-    /// Saves a copy that is new. Answers whether there was one.
-    fn look(&self) -> bool {
-        let mut generation = self.pasteboard.changeCount();
-        if generation == self.seen.get() {
-            return false;
-        }
+    /// Saves a new copy only after the pasteboard and its privacy marks have settled.
+    fn look(&self, mut generation: isize) {
         for _ in 0..RETRIES {
             self.seen.set(generation);
             // Capture the source before the user switches apps. A new copy needs its own
@@ -129,7 +130,7 @@ impl Clipboard {
             let sources = self.sources();
             std::thread::sleep(SETTLE);
             if PAUSED.load(Relaxed) {
-                return false;
+                return;
             }
             let clip = self.read();
             generation = self.pasteboard.changeCount();
@@ -138,16 +139,15 @@ impl Clipboard {
             }
             let Ok(clip) = clip else { continue };
             if !wants_from(sources) {
-                return false;
+                return;
             }
-            let Some(clip) = clip else { return false };
+            let Some(clip) = clip else { return };
             if SKIP_NEXT.swap(false, Relaxed) {
-                return false;
+                return;
             }
             save(&clip);
-            return true;
+            return;
         }
-        false
     }
 
     /// None when there is nothing to keep. An error when there is nothing at all yet.
