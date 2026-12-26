@@ -15,6 +15,8 @@ unsafe extern "C" {
     fn capture(gray: *mut u8) -> bool;
     fn owner(x: usize, y: usize) -> i32;
     fn key(name: *const c_char, modifiers: u32, down: bool) -> bool;
+    #[cfg(target_os = "linux")]
+    fn click(x: i32, y: i32, down: bool) -> bool;
     fn copy_text(text: *const c_char) -> bool;
     fn copy_picture(pixels: *const u8) -> bool;
     fn holds(text: *const c_char) -> bool;
@@ -72,6 +74,16 @@ impl Chord {
 fn sequence(keys: &str, hold: u64, gap: u64) {
     if keys != "-" {
         for step in keys.split(',') {
+            #[cfg(target_os = "linux")]
+            if let Some(point) = step.strip_prefix("click@") {
+                let (x, y) = point.split_once('x').unwrap();
+                let (x, y) = (x.parse().unwrap(), y.parse().unwrap());
+                assert!(unsafe { click(x, y, true) });
+                wait(HOLD);
+                assert!(unsafe { click(x, y, false) });
+                wait(gap);
+                continue;
+            }
             Chord::parse(step).press(hold);
             wait(gap);
         }
@@ -192,10 +204,15 @@ impl Screen {
         if held && let Action::Press(chord, _) = action {
             chord.send(false);
         }
-        if let Some(name) = picture {
-            self.save(name, frames.last().map_or(&before, |frame| &frame.gray));
-        }
         let drawn = judge(&before, &frames, self.width);
+        if let Some(name) = picture {
+            let after = self.shot();
+            self.save(name, &after);
+            if drawn.is_none() {
+                self.save(&format!("{name}-unchanged-before"), &before);
+                self.save(&format!("{name}-unchanged-after"), &after);
+            }
+        }
         (before, drawn)
     }
 
@@ -271,6 +288,11 @@ impl Screen {
             }) = drawn
             {
                 let pid = unsafe { owner(x, y) };
+                println!(r#"{{"owner":{pid}}}"#);
+                std::io::stdout().flush().unwrap();
+                let mut ack = String::new();
+                std::io::stdin().read_line(&mut ack).unwrap();
+                assert_eq!(ack.trim(), pid.to_string());
                 let escapes = self
                     .close(&empty, &keys.dismiss)
                     .map_or("null".into(), |n| n.to_string());

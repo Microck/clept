@@ -138,6 +138,13 @@ bool key(const char *name, unsigned mods, bool down) {
     return true;
 }
 
+bool click(int x, int y, bool down) {
+    if (down && !XTestFakeMotionEvent(display, DefaultScreen(display), x, y, CurrentTime)) return false;
+    if (!XTestFakeButtonEvent(display, 1, down, CurrentTime)) return false;
+    XFlush(display);
+    return true;
+}
+
 bool copy_text(const char *text) {
     gtk_clipboard_set_text(clipboard, text, -1);
     return XGetSelectionOwner(display, XInternAtom(display, "CLIPBOARD", False)) != None;

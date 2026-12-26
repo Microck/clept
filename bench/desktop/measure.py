@@ -47,6 +47,7 @@ def settings(name, home, count):
         tool["changed"][0] = "Show/hide main window uses Cmd+Shift+E."
     elif not MAC and name == "clipboardx":
         tool["changed"].append("Open in the centre and hide on blur instead of docking a strip on the right.")
+        focus = "click@740x343,ctrl+a,backspace"
         dismiss = keys
     if MAC:
         focus = focus.replace("ctrl+", "cmd+")
@@ -138,16 +139,24 @@ def samples(folder, out, name):
 def timer(folder, out, programs, command, *args):
     print(folder.name, command, *args, flush=True)
     exe = Path(os.environ["RUNNER_TEMP"]) / TIMER
-    with subprocess.Popen([exe, command, *map(str, args)], cwd=out, text=True, stdout=subprocess.PIPE) as child:
+    with subprocess.Popen([exe, command, *map(str, args)], cwd=out, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         rows = []
+        owners = {}
         with (out / f"{command}.jsonl").open("w") as stream:
             for line in child.stdout:
                 row = json.loads(line)
-                if "pid" in row:
+                if "owner" in row:
+                    # Check the process while its window still exists. Some helpers
+                    # exit on dismissal, before the final trial row reaches the pipe.
                     owners = {child.pid: TIMER} if command == "floor" else processes(folder)
-                    row["top"] = owners.get(row["pid"], "unknown")
                     if command != "floor":
                         programs.update(owners.values())
+                    child.stdin.write(f"{row['owner']}\n")
+                    child.stdin.flush()
+                    continue
+                if "pid" in row:
+                    row["top"] = owners.get(row["pid"], "unknown")
+                    owners = {}
                 print(json.dumps(row), file=stream, flush=True)
                 print(row, flush=True)
                 rows.append(row)
@@ -239,8 +248,8 @@ def exercise(applications, name, count, environment, check):
         if not check:
             time.sleep(PLAN["idle_seconds"])
             samples(folder, out, "idle")
-        opened = run("open", *steps, 1 if check else PLAN["opens"])
-        searched = run("search", *steps, 1 if check else PLAN["searches"])
+        opened = run("open", *steps, 2 if check else PLAN["opens"])
+        searched = run("search", *steps, 2 if check else PLAN["searches"])
         if not check:
             time.sleep(20)
             samples(folder, out, "used")
@@ -256,7 +265,7 @@ def exercise(applications, name, count, environment, check):
     if check:
         check_run = {"trials": {"open": opened, "search": searched}}
         for trial in check_run["trials"]:
-            gate.times(check_run, trial, 1, {program.lower() for program in programs})
+            gate.times(check_run, trial, 2, {program.lower() for program in programs})
         gate.require(len(recall) == 2 and all(row["found"] for row in recall), f"{name} did not retain both test clips")
         return
     info = gate.load(EVIDENCE / f"{name}.json")
