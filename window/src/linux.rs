@@ -567,6 +567,7 @@ impl Thread {
 
     /// Ends only with an error.
     fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let mut warm = false;
         loop {
             self.queue.dispatch_pending(&mut self.state)?;
             while let TryRecv::Item(order) = self.orders.try_recv() {
@@ -576,11 +577,13 @@ impl Thread {
                 };
                 // Asked for again while it is open, the list stays, as its own text cursor is the one in use.
                 let settings = matches!(message, ToWindow::Settings(_));
-                let first = self.canvas.is_none() && matches!(message, ToWindow::List(_));
+                let first = !warm && matches!(message, ToWindow::List(_));
                 self.list.update(|list, tx| list.receive(message, tx));
                 if first {
-                    // For nobody to see. It loads the fonts, for which the first key press would wait 100 ms.
-                    self.draw();
+                    // Load the fonts before the first key press without allocating a surface.
+                    self.list.frame(0.0);
+                    self.list.rest();
+                    warm = true;
                 }
                 if settings {
                     self.be_method();
@@ -591,6 +594,14 @@ impl Thread {
                 }
             }
             self.step();
+            if self.state.shown.borrow().is_none() && self.canvas.take().is_some() {
+                // The compositor keeps its own reference until it finishes reading.
+                self.pixels = Vec::new();
+                let core = self.list.core_mut();
+                self.painter.0.give_back(true, &mut core.text.atlas.resident_caches);
+                core.drop_images();
+                core.rest();
+            }
             self.queue.flush()?;
             // None when events came meanwhile.
             let Some(reading) = self.queue.prepare_read() else { continue };
@@ -747,8 +758,10 @@ impl Thread {
             self.canvas = Canvas::new(&self.state.globals.shm, size, &handle);
             self.pixels = vec![0; (size.0 * size.1 * 4) as usize];
             self.painter.forget();
-            self.list.set_viewport(points, scale);
-            self.list.frame(0.0);
+            if self.list.window_viewport() != points || self.list.window_scale() != scale {
+                self.list.set_viewport(points, scale);
+                self.list.frame(0.0);
+            }
         }
         let Some(canvas) = &self.canvas else { return };
 

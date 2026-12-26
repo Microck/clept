@@ -219,6 +219,18 @@ jobs:
           wl-copy -- 'sway beta 日本語 👩‍👩‍👧'
           sleep 0.5
 
+          # Only the one-pixel background can stay allocated between openings.
+          window_pid=$(pgrep -P "$clept_pid" -x clept-window)
+          list_bytes() {
+            local path
+            for path in /proc/"$window_pid"/fd/*; do
+              if [[ $(readlink "$path") == /memfd:clept-list* ]]; then
+                stat -Lc %s "$path"
+              fi
+            done | awk '{sum += $1} END {print sum + 0}'
+          }
+          test "$(list_bytes)" -eq 8
+
           # Monitor 1 (1x scale), empty screen
           swaymsg focus output HEADLESS-1
           sleep 0.3
@@ -226,9 +238,13 @@ jobs:
           "$CLEPT_PREFIX/bin/clept"
           sleep 1
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-open.png"
+          first=$(list_bytes)
+          test "$first" -gt 8
           wtype -s 400 -k Escape
           sleep 0.8
           grim -o HEADLESS-1 "$OUT_DIR/sway-m1-closed.png"
+          echo "List buffers on Sway: $first bytes open, $(list_bytes) closed"
+          test "$(list_bytes)" -eq 8
 
           # Monitor 1 over a text editor (exercises input-popup fallback on Sway 1.9)
           GDK_BACKEND=wayland mousepad --disable-server >/dev/null 2>&1 &
@@ -250,6 +266,10 @@ jobs:
           "$CLEPT_PREFIX/bin/clept"
           sleep 1
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open.png"
+          test "$(list_bytes)" -gt "$first"
+          wtype -s 400 -k Escape
+          sleep 0.8
+          test "$(list_bytes)" -eq 8
           "$CLEPT_PREFIX/bin/clept" quit
           wait $clept_pid || true
           """)
