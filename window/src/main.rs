@@ -298,6 +298,18 @@ impl History {
                     self.search();
                 }
                 self.move_to(0, tx);
+                // Start decoding the visible images while the OS places and focuses
+                // the window. Layout reuses these requests and adjusts for scale.
+                let mut room = self.size.get().1 - FIELD_HEIGHT - 1.0;
+                for &at in self.index.matches() {
+                    if room <= 0.0 { break }
+                    if self.index.kind(at) == Kind::Image {
+                        self.preview(self.index.row(at), tx.scale());
+                        room -= PICTURE_ROW_HEIGHT;
+                    } else {
+                        room -= ROW_HEIGHT;
+                    }
+                }
             }
             ToWindow::Show(Page::Settings) => self.open_settings(tx),
         }
@@ -836,6 +848,9 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.index.hash(s.index.matches()[at])).into(), move |s: &History, at| {
             clip_row(s, at, &colours(dark), scale, now)
         })
+        // Navigation and thumbnail replies leave the order and heights intact.
+        // Rune can skip rebuilding every key in the history on those frames.
+        .virtual_rows_version(s.found_version)
         .virtual_row_heights(|s: &History, at| s.height(at))
         .virtual_row_heights_version(s.found_version)
         // Only the rows in view exist, and this says which of how many they are.
@@ -1038,7 +1053,6 @@ fn listen(window: AppHandle<History>) {
                 } else {
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
-                    #[cfg(target_os = "macos")]
                     tx.request_urgent_frame();
                     list.open();
                 }
@@ -1254,6 +1268,23 @@ mod tests {
     }
 
     #[test]
+    fn a_full_history_replaces_the_row_keys_even_when_the_count_stays_the_same() {
+        let mut list = list((560.0, 420.0));
+        let store = Store::memory();
+        let mut first = None;
+        for name in ["apple", "pear", "plum"] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(&clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
+            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+            list.frame(0.0);
+            let key = super::row_key(list.state.row(0).hash);
+            assert!(list.core_mut().find(&key).is_some());
+            first.get_or_insert(key);
+        }
+        assert!(list.core_mut().find(&first.unwrap()).is_none());
+    }
+
+    #[test]
     fn every_edge_and_corner_can_be_dragged() {
         for (width, height) in [(360.0, 240.0), (560.0, 420.0), (1900.0, 1000.0)] {
             let mut list = list((width, height));
@@ -1370,17 +1401,25 @@ mod tests {
     }
 
     #[test]
-    fn hidden_list_asks_for_no_previews() {
-        let mut list = list((560.0, 420.0));
+    fn preview_work_starts_on_open_and_stays_within_the_first_page() {
+        let mut list = list((560.0, 240.0));
         let store = Store::memory();
         let clip = Clip { kind: Kind::Image, size: (64, 64), text: String::new(), formats: vec![("png".into(), vec![1, 2, 3])] };
-        store.save(&clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+        for i in 1..=12 {
+            let mut image = clip.clone();
+            image.formats[0].1.push(i);
+            store.save(&image, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+        }
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
-        list.prepare_text(super::view, (560.0, 420.0));
+        list.prepare_text(super::view, (560.0, 240.0));
         list.frame(0.0);
         assert!(!list.state.open);
-        assert_eq!(list.state.index.matches().len(), 1);
+        assert_eq!(list.state.index.matches().len(), 12);
         assert!(list.state.previews.borrow().is_empty());
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
+        // Two pictures and part of the third fit below the field before the first frame.
+        let hashes: Vec<_> = list.state.previews.borrow().iter().map(|asked| asked.request.hash).collect();
+        assert_eq!(hashes, [0, 1, 2].map(|i| list.state.row(i).hash));
     }
 
     #[test]
