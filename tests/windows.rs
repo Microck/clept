@@ -689,9 +689,12 @@ fn win_v_can_be_the_hotkey_or_not() {
     let field = Field::new(50);
     field.to_front();
     open_with(&[VK_MENU, b'V' as u16]);
+    let style = |window| unsafe { GetWindowLongW(window, GWL_EXSTYLE) as u32 };
+    assert_eq!(style(history_window().unwrap()) & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), WS_EX_TOOLWINDOW);
 
     // The settings hear Win+V, though Windows keeps it from every window.
     open_settings();
+    assert_eq!(style(settings_window().unwrap()) & WS_EX_TOOLWINDOW, 0);
     chord(&[VK_DOWN]);
     chord(&[VK_RETURN]);
     // The tray lets go of the old hotkey right before it takes Win+V.

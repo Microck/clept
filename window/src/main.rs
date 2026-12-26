@@ -1105,7 +1105,9 @@ fn main() {
                 .resizable(true)
                 .min_size(points(SIZE_MIN))
                 .always_on_top(true)
-                .windows(|w| w.skip_taskbar(true))
+                // This popup closes on blur. Keep it out of Alt+Tab and the taskbar without
+                // asking Explorer to remove its button every time it opens.
+                .windows(|w| w.tool_window(true))
         };
         // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
         #[cfg(target_os = "linux")]

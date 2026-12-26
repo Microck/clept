@@ -371,6 +371,24 @@ impl Drop for Field {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn search_after_a_pause_picks_the_filtered_row() {
+    let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
+    run.copy_text("one");
+    run.newest(1);
+    run.copy_text("other");
+    run.newest(2);
+    hotkey();
+    press(&[O]);
+    wait(1000);
+    press(&[N]);
+    wait(1000);
+    press(&[RETURN]);
+    until_closed();
+    run.until_text("one");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn quick_copies_after_an_image_stay_in_order() {
     let run = Running::start(Some(Settings::default()));
     run.copy(&[("public.tiff", &tiff())]);

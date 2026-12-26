@@ -145,6 +145,19 @@ jobs:
       - run: cargo test --release --locked --workspace
       - working-directory: core
         run: blood test
+      - name: Test rapid copies and keyboard search on the disposable Mac
+        if: ${{ github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 5
+        run: |
+          chain="$RUNNER_TEMP/clept-tests.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$chain"
+          trap 'security delete-keychain "$chain"' EXIT
+          security unlock-keychain -p "$password" "$chain"
+          security list-keychains -d user -s "$chain"
+          security default-keychain -d user -s "$chain"
+          cargo test --release --locked --test macos -- --ignored --test-threads=1 \
+            quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row
 
   linux:
     if: ${{ !inputs.package_only }}
