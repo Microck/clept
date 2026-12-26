@@ -92,7 +92,7 @@ New sets join the ones that are there. They replace an older set from the same k
 
 ## Windows memory diagnostics
 
-Use `desktop_mode=profile` with the `desktop_build` ID of a Windows bench package from the same branch. The job starts the packaged Clept on a disposable desktop, then records each process's private working set and committed bytes at startup, after copying, after restarting, and after closing the list. This short trace never enters the rankings or the baseline.
+Use `desktop_mode=profile` with the `desktop_build` ID of a Windows bench package from the same branch. The job starts the packaged Clept on a disposable desktop, then records each process's private working set and committed bytes at startup, after copying, after restarting, and after closing the list. Finally it stops just the picker and measures how long the tray takes to bring it back on the next shortcut. This short trace never enters the rankings or the baseline.
 
 ## Linux and macOS
 

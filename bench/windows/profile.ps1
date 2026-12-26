@@ -69,6 +69,15 @@ try {
     & $timer open $tool.keys 3 "$work\reopen.bmp"
     if ($LASTEXITCODE) { throw 'Reopen failed' }
     Write-CleptMemory 'reopened'
+    # Compare reopening the retained window with launching the same window from scratch.
+    $picker = Get-CleptProcess | Where-Object ProcessName -eq 'clept-window'
+    if (!$picker) { throw 'No picker to close' }
+    $picker | Stop-Process -Force
+    if (!$picker.WaitForExit(10000)) { throw 'Picker did not close' }
+    Write-CleptMemory 'tray-only'
+    & $timer open $tool.keys 3 "$work\relaunch.bmp"
+    if ($LASTEXITCODE) { throw 'Relaunch failed' }
+    Write-CleptMemory 'relaunched'
 } finally {
     Stop-CleptProfile
 }
