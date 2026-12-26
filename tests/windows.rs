@@ -491,12 +491,15 @@ fn a_picked_item_is_pasted() {
     let field = Field::new(50);
     field.to_front();
 
-    // A second hotkey resets the list. Pasting must still go to the original field.
-    hotkey();
-    chord(&[VK_DOWN]);
-    hotkey();
-    chord(&[VK_RETURN]);
-    field.expect("one");
+    // The second shortcut can arrive before the display draws the Down arrow.
+    // Repeat across frame boundaries. Every paste must go to the original field.
+    for _ in 0..24 {
+        hotkey();
+        chord(&[VK_DOWN]);
+        hotkey();
+        chord(&[VK_RETURN]);
+        field.expect("one");
+    }
 
     // Several, in the order they were marked: one is on top, then two and three.
     hotkey();

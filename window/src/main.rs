@@ -25,7 +25,7 @@ use clept::preview::Preview;
 use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
-    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, DisplayTarget, Drag, El, GrowthSpec, HelpLook, Key, KeyEvent, Mods, OverlayPlacement,
+    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, DisplayTarget, Drag, El, GrowthSpec, HelpLook, Key, KeyEvent, KeyboardDispatch, Mods, OverlayPlacement,
     OwnedIcon, Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
     text_input,
 };
@@ -1156,6 +1156,9 @@ fn main() {
             .task_pool_keep_threads(0)
             // Everything in the settings can be used with keys. macOS by default has that only for text fields.
             .tab_visits_controls(true)
+            // A second shortcut arrives through the tray. Commit navigation on
+            // receipt so the next frame cannot replay it after the shortcut.
+            .keyboard_dispatch(KeyboardDispatch::Immediate)
             // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
             // would follow a pointer that no longer holds it.
             .pointer_dispatch(PointerDispatch::Immediate)
