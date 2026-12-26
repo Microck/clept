@@ -371,6 +371,22 @@ impl Drop for Field {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn the_shortcut_reopens_after_the_hidden_window_exits() {
+    let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
+    run.copy_text("first");
+    run.newest(1);
+    pick(&[ESCAPE]);
+    wait(3_000);
+    until("the idle window to exit", || window_process().is_none().then_some(()));
+
+    run.copy_text("second");
+    run.newest(2);
+    pick(&[DOWN, RETURN]);
+    run.until_text("first");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn search_after_a_pause_picks_the_filtered_row() {
     let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
     run.copy_text("one");

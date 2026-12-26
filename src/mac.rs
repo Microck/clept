@@ -162,6 +162,11 @@ pub fn hand_over_keyboard(process: u32) {
     WINDOW.store(process, Relaxed);
 }
 
+/// A shortcut may already have handed the keyboard to a new picker.
+pub fn window_closed(process: u32) {
+    WINDOW.compare_exchange(process, 0, Relaxed, Relaxed).ok();
+}
+
 pub fn open_file(file: &Path) {
     NSWorkspace::sharedWorkspace().openURL(&url(file));
 }

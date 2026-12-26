@@ -196,10 +196,15 @@ struct Idle {
 impl Idle {
     const KEEP: Duration = Duration::from_secs(15);
 
-    fn start() -> Idle {
+    fn start() -> Option<Idle> {
+        // The Wayland input method must stay connected between uses.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) || std::env::var_os("WAYLAND_SOCKET").is_some() {
+            return None;
+        }
         let (timer, ticks) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut next = ticks.recv();
+            let mut next = Ok((0, Idle::KEEP));
             while let Ok((shows, delay)) = next {
                 next = match ticks.recv_timeout(delay) {
                     Ok(reset) => Ok(reset),
@@ -211,7 +216,7 @@ impl Idle {
                 };
             }
         });
-        Idle { shows: 0, timer }
+        Some(Idle { shows: 0, timer })
     }
 }
 
@@ -1141,13 +1146,7 @@ fn main() {
                 let me = me.clone();
                 move || {
                     let mut history = History::new(Box::new(move || me.hide()));
-                    // The Wayland input method must stay connected. Launching a
-                    // fresh macOS panel costs more than a shortcut should take.
-                    if cfg!(windows) || (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
-                        && std::env::var_os("WAYLAND_SOCKET").is_none()) {
-                        history.idle = Some(Idle::start());
-                        history.rest();
-                    }
+                    history.idle = Idle::start();
                     history
                 }
             })
