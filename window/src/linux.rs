@@ -18,7 +18,7 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
 use clept::picker::{Page, Spot, ToWindow};
@@ -84,6 +84,13 @@ const POINTER: Duration = Duration::from_millis(40);
 const POPUP: Duration = Duration::from_millis(200);
 /// The left button of a mouse, as evdev numbers it.
 const BUTTON_LEFT: u32 = 0x110;
+
+// connect_to_env takes WAYLAND_SOCKET out of the environment. The list
+// and its idle timer must agree even after that connection is made.
+pub static WAYLAND: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) || std::env::var_os("WAYLAND_SOCKET").is_some()
+});
+
 /// Something the user did, for the list to hear in the next frame.
 type Input = Box<dyn FnOnce(&mut Runtime<History>)>;
 
@@ -99,6 +106,9 @@ pub struct List(WakeSender<Order>);
 impl List {
     /// None when this desktop has no such surface, or is no Wayland desktop.
     pub fn start() -> Option<List> {
+        if !*WAYLAND {
+            return None;
+        }
         let (orders, received) = wake_channel().ok()?;
         let (tell, ready) = mpsc::channel();
         std::thread::spawn(move || {

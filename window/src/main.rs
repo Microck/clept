@@ -199,7 +199,7 @@ impl Idle {
     fn start() -> Option<Idle> {
         // The Wayland input method must stay connected between uses.
         #[cfg(target_os = "linux")]
-        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) || std::env::var_os("WAYLAND_SOCKET").is_some() {
+        if *linux::WAYLAND {
             return None;
         }
         let (timer, ticks) = mpsc::channel();
@@ -1121,6 +1121,8 @@ pub(crate) const FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
+    // Let Rune find fallback families while the native window starts.
+    rune::text::prewarm_system_fonts();
     // Number 1 in assets.rc. The title bar and the taskbar show it for the settings.
     #[cfg(windows)]
     rune::set_app_icon_resource(1);
@@ -1168,6 +1170,18 @@ fn main() {
         // zero heap cost. Remove once Rune mmaps FontServices.framework.
         #[cfg(target_os = "macos")]
         let app = app.script_fallback(*b"Hani", "Hiragino Sans GB");
+        // A macOS launcher prepares a hidden frame on startup. A shortcut
+        // can already be waiting in the pipe when the picker starts again.
+        #[cfg(target_os = "macos")]
+        let app = {
+            let mut first = Some(me);
+            app.on_ready(move |_| {
+                if let Some(window) = first.take() {
+                    std::thread::spawn(move || listen(window));
+                }
+            })
+        };
+        #[cfg(not(target_os = "macos"))]
         std::thread::spawn(move || listen(me));
         let options = if cfg!(target_os = "macos") {
             // Its edges can be dragged, which macOS does by itself.
