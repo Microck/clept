@@ -63,8 +63,15 @@ impl Clipboard {
             if memory.is_null() {
                 return false;
             }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(memory).cast(), bytes.len());
-            GlobalUnlock(memory);
+            if !bytes.is_empty() {
+                let dest = GlobalLock(memory);
+                if dest.is_null() {
+                    GlobalFree(memory);
+                    return false;
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), dest.cast(), bytes.len());
+                GlobalUnlock(memory);
+            }
             // From here the memory is Windows' own, unless it was refused.
             if SetClipboardData(format, memory).is_null() {
                 GlobalFree(memory);
@@ -148,10 +155,15 @@ fn read_files(_open: &Clipboard) -> Option<Clip> {
         }
         let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
         (0..count)
-            .map(|at| {
-                let mut path = vec![0u16; DragQueryFileW(drop, at, null_mut(), 0) as usize + 1];
-                DragQueryFileW(drop, at, path.as_mut_ptr(), path.len() as u32);
-                String::from_utf16_lossy(&path[..path.len() - 1])
+            .filter_map(|at| {
+                let chars = DragQueryFileW(drop, at, null_mut(), 0);
+                if chars == 0 || chars == u32::MAX {
+                    return None;
+                }
+                let mut path = vec![0u16; chars as usize + 1];
+                let copied = DragQueryFileW(drop, at, path.as_mut_ptr(), path.len() as u32);
+                (copied > 0 && (copied as usize) < path.len())
+                    .then(|| String::from_utf16_lossy(&path[..copied as usize]))
             })
             .collect::<Vec<_>>()
     };
@@ -180,6 +192,9 @@ fn read_pixels(_open: &Clipboard) -> Option<Copied> {
         let mut bytes = vec![0; size.0 as usize * size.1 as usize * 4];
         let mut info = BITMAPINFO { bmiHeader: header(size, true), ..Default::default() };
         let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return None;
+        }
         let rows = GetDIBits(screen, bitmap, 0, size.1, bytes.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
         ReleaseDC(null_mut(), screen);
         (rows != 0).then_some(Copied::Pixels { size, bytes })
@@ -263,9 +278,15 @@ unsafe fn bytes_of<T>(head: &T) -> Vec<u8> {
 /// A PNG as the bytes of CF_DIB: a header, then blue, green, red, alpha with the bottom row first.
 fn bitmap(png: &[u8]) -> Option<Vec<u8>> {
     let mut reader = decoder(png)?;
-    let size = (reader.info().width, reader.info().height);
     let mut pixels = vec![0; reader.output_buffer_size()?];
     let frame = reader.next_frame(&mut pixels).ok()?;
+    if frame.width == 0 || frame.height == 0 || frame.line_size == 0 {
+        return None;
+    }
+    let size = (frame.width, frame.height);
+    if !(1..=PIXELS_MAX).contains(&(size.0 as u64 * size.1 as u64)) {
+        return None;
+    }
     let mut out = unsafe { bytes_of(&header(size, false)) };
     out.reserve(size.0 as usize * size.1 as usize * 4);
     for line in pixels[..frame.buffer_size()].rchunks_exact(frame.line_size) {

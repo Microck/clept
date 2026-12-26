@@ -58,7 +58,10 @@ fn install() -> Option<()> {
     let from = delivered()?;
     let folder = std::env::home_dir()?.join("Library/Input Methods");
     let to = folder.join(NAME);
-    let same = |file: &str| std::fs::read(from.join(file)).ok() == std::fs::read(to.join(file)).ok();
+    let same = |file: &str| match (std::fs::read(from.join(file)), std::fs::read(to.join(file))) {
+        (Ok(delivered), Ok(installed)) => delivered == installed,
+        _ => false,
+    };
     if same("Contents/MacOS/clept-palette") && same("Contents/Info.plist") {
         return Some(());
     }
