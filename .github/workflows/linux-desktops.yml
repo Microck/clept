@@ -197,7 +197,7 @@ jobs:
           WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway sway -d -c "$XDG_CONFIG_HOME/sway/config" >/tmp/sway.log 2>&1 &
           sway_pid=$!
           clept_pid=""
-          trap 'echo "=== sway.log tail ==="; tail -n 60 /tmp/sway.log || true; kill $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
+          trap 'echo "=== clept wayland debug ==="; grep -E "zwlr_layer|wl_subsurface|wp_viewport|wl_surface|attach|commit|configure|scale|error|clept" /tmp/clept-sway.err | tail -n 100 || true; kill $clept_pid $sway_pid $ring 2>/dev/null || true' EXIT
           for _ in $(seq 1 50); do
             sock=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1 || true)
             wdisp=$(ls "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -v '\.lock$' | head -1 || true)
@@ -209,11 +209,9 @@ jobs:
           swaymsg create_output
           sleep 0.5
           swaymsg output HEADLESS-2 resolution 1280x800 position 1280 0 scale 2
-          swaymsg -t get_outputs
-          "$CLEPT_PREFIX/bin/clept" &
+          WAYLAND_DEBUG=client "$CLEPT_PREFIX/bin/clept" 2>/tmp/clept-sway.err &
           clept_pid=$!
           sleep 3
-          ps -ef | grep -E "clept" | grep -v grep || true
           wl-copy -- 'sway alpha one'
           sleep 0.6
           wl-copy -- 'sway beta 日本語 👩‍👩‍👧'
@@ -237,7 +235,9 @@ jobs:
           "$CLEPT_PREFIX/bin/clept"
           sleep 1.2
           grim -o HEADLESS-2 "$OUT_DIR/sway-m2-open.png"
-          wtype -s 400 -d 40 alpha -s 200 -k Return
+          wtype -s 400 -d 40 -- alpha
+          sleep 0.4
+          wtype -s 400 -k Return
           sleep 0.8
           got=$(wl-paste --no-newline)
           echo "SWAY_M2_PASTED=$got"
@@ -286,6 +286,9 @@ jobs:
 
           # 4. GNOME Shell headless dual virtual monitors (1x + 2x) + bundled extension
           ok, out, err = run_isolated("gnome-2mon-2x", r"""
+          # Use current repo's gnome/metadata.json (includes GNOME 46/47) when testing an older build artifact
+          cp gnome/metadata.json "$XDG_DATA_HOME/gnome-shell/extensions/clept@microck.github.io/metadata.json"
+          export XDG_DATA_DIRS="/usr/local/share:/usr/share"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
