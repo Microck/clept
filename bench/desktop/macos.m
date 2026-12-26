@@ -189,6 +189,16 @@ int owner(size_t x, size_t y) {
 }
 
 static bool edge(CGKeyCode code, CGEventFlags flags, bool down) {
+    // Temporary Mac setup check only. Compare the stream with a separate display capture
+    // after the timed observation ends, before dismissing the picker.
+    if (down && code == kVK_Escape && !access("search.pgm", F_OK)) {
+        static unsigned number;
+        NSString *file = [NSString stringWithFormat:@"display-%u.png", ++number];
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+        task.arguments = @[@"-x", file];
+        if ([task launchAndReturnError:nil]) [task waitUntilExit];
+    }
     CGEventRef event = CGEventCreateKeyboardEvent(keyboard, code, down);
     if (!event) return false;
     CGEventSetFlags(event, flags);
