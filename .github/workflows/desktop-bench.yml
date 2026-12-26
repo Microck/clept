@@ -30,7 +30,7 @@ jobs:
       matrix:
         target: ${{ fromJSON(inputs.targets) }}
         count: ${{ fromJSON(inputs.mode == 'measure' && inputs.counts || '[500]') }}
-    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-26.04","linux-aarch64":"ubuntu-24.04-arm","macos-arm64":"macos-15"}')[matrix.target] }}
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-26.04","linux-aarch64":"ubuntu-24.04-arm","macos-arm64":"macos-26"}')[matrix.target] }}
     timeout-minutes: 350
     env:
       TARGET: ${{ matrix.target }}
