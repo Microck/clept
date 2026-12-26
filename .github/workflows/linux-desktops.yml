@@ -90,12 +90,32 @@ jobs:
               im = Image.open(p).convert("RGB")
               return sum(1 for r, g, b in im.getdata() if abs(r - 2) < 15 and abs(g - 120) < 15 and abs(b - 125) < 15)
 
+          def write_default_settings(home: Path):
+              """Write a valid default settings.txt so first-run does not auto-open the list before *-before.png."""
+              d = home / ".local/share/Clept"
+              d.mkdir(parents=True, exist_ok=True)
+              (d / "settings.txt").write_text(
+                  "hotkey Super+V\n"
+                  "paste on\n"
+                  "at-cursor on\n"
+                  "stripes off\n"
+                  "ask-delete on\n"
+                  "size 560x420\n"
+                  "skip-private on\n"
+                  "memory-only off\n"
+                  "items 500\n"
+                  "megabytes 200\n"
+                  "days 30\n"
+                  "ignore-programs off\n"
+              )
+
           def run_isolated(name: str, script: str):
               home = Path(tempfile.mkdtemp(prefix=f"clept-{name}-"))
               rt = Path(tempfile.mkdtemp(prefix=f"clept-rt-{name}-"))
               os.chmod(rt, 0o700)
               try:
                   prefix = install_into(home)
+                  write_default_settings(home)
                   env = {
                       **os.environ,
                       "HOME": str(home),
@@ -140,9 +160,7 @@ jobs:
           openbox >/dev/null 2>&1 &
           wm=$!
           sleep 1
-          # Pre-create settings.txt so first-start does not leave the list open during x11-before.png
-          mkdir -p "$XDG_DATA_HOME/Clept"
-          : > "$XDG_DATA_HOME/Clept/settings.txt"
+          # settings.txt is pre-written by run_isolated so first-start does not auto-open the list
           "$CLEPT_PREFIX/bin/clept" &
           clept_pid=$!
           sleep 2
@@ -168,8 +186,7 @@ jobs:
 
           # 2. Sway dual monitors (HEADLESS-1 @ 1x, HEADLESS-2 @ 2x)
           ok, out, err = run_isolated("sway-2mon-2x", r"""
-          mkdir -p "$XDG_CONFIG_HOME/sway" "$XDG_DATA_HOME/Clept"
-          : > "$XDG_DATA_HOME/Clept/settings.txt"
+          mkdir -p "$XDG_CONFIG_HOME/sway"
           cat > "$XDG_CONFIG_HOME/sway/config" <<'CFG'
           output * background #406080 solid_color
           default_border pixel 1
@@ -239,8 +256,6 @@ jobs:
 
           # 3. KWin Wayland dual virtual outputs @ 2x scale
           ok, out, err = run_isolated("kwin-2mon-2x", r"""
-          mkdir -p "$XDG_DATA_HOME/Clept"
-          : > "$XDG_DATA_HOME/Clept/settings.txt"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
@@ -271,8 +286,6 @@ jobs:
 
           # 4. GNOME Shell headless dual virtual monitors (1x + 2x) + bundled extension
           ok, out, err = run_isolated("gnome-2mon-2x", r"""
-          mkdir -p "$XDG_DATA_HOME/Clept"
-          : > "$XDG_DATA_HOME/Clept/settings.txt"
           gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
