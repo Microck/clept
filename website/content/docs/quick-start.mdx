@@ -9,7 +9,7 @@ Download a prebuilt package from [Install](/install/), or build Clept yourself b
 
 Clept runs on Windows 10 and Windows 11 on x64 (and on Windows 11 for Arm through Windows emulation).
 
-1. Run `clept-0.1.0-windows-x64-Setup.exe` (no administrator rights needed), or unpack the portable zip and keep `clept.exe` and `clept-window.exe` in the same folder.
+1. Run `clept-0.1.1-windows-x64-Setup.exe` (no administrator rights needed), unpack the portable zip and keep `clept.exe` and `clept-window.exe` in the same folder, or install with Scoop (`scoop bucket add microck https://github.com/Microck/scoop-bucket` then `scoop install microck/clept`).
 2. Confirm the Windows warning if it appears. The Windows build is unsigned, so the first start can take 6.5 to 7.6 s while Microsoft Defender checks it (about 0.1 s after that).
 
 Clept stays in the system tray and takes over `Win+V` while it runs. Windows keeps its own clipboard history untouched and gets `Win+V` back when Clept quits.
@@ -18,7 +18,7 @@ Clept stays in the system tray and takes over `Win+V` while it runs. Windows kee
 
 Clept runs on macOS 14 Sonoma or newer on Apple silicon.
 
-1. Open `clept-0.1.0-macos-arm64.dmg` and drag `Clept.app` into **Applications** before starting it, so macOS remembers your permissions by app path.
+1. Open `clept-0.1.1-macos-arm64.dmg` and drag `Clept.app` into **Applications** before starting it (so macOS remembers your permissions by app path), or install with Homebrew (`brew install --cask Microck/tap/clept`).
 2. Start **Clept** from Applications.
 3. On first start, Clept explains its small palette input method (`Clept Text Cursor.app`) and lets macOS ask you to allow it. It reads no keys and lets the list open where you type. Without it, the list opens at the mouse pointer.
 4. Single-line text pastes without extra permissions. To paste multi-line text, pictures, and files automatically, allow Clept under Accessibility in System Settings when prompted (otherwise Clept copies the item so you can press `Cmd+V`).
@@ -27,7 +27,7 @@ The default shortcut on macOS is `Ctrl+Option+V`.
 
 ## Linux
 
-Clept runs on Linux x86-64 and arm64 (glibc 2.39+, such as Ubuntu 24.04, Debian 13, or Fedora 40+) under X11 and Wayland.
+Clept runs on Linux x86-64 and arm64 (glibc 2.35+, such as Ubuntu 22.04, Debian 12, or Fedora 36+) under X11 and Wayland.
 
 1. Unpack the `.tar.gz` archive and run `./install.sh` (installs into `~/.local` by default, or pass a folder such as `/usr/local`). On KDE, `install.sh` is required so KWin grants paste permission to the full binary path.
 2. Start **Clept** from your application launcher or run `~/.local/bin/clept`.

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { PageHeader, Paragraphs, Points, RelatedLinks, Rich } from '@/components/site/primitives';
-import { MemoryTable, TimesTable } from '@/components/site/tables';
+import { GithubRivalsTable, MemoryTable, TimesTable } from '@/components/site/tables';
 import { SPEED } from '@/lib/site/copy';
 
 export const metadata: Metadata = { title: SPEED.title, description: SPEED.description };
@@ -26,6 +26,15 @@ export default function SpeedPage() {
         </p>
         <MemoryTable />
         <Paragraphs texts={SPEED.memoryNotes} className="docs-note" />
+      </section>
+
+      <section id="rivals">
+        <h2>Comparison on GitHub runners (software rendering)</h2>
+        <p>
+          <Rich>{SPEED.rivals}</Rich>
+        </p>
+        <GithubRivalsTable />
+        <Paragraphs texts={SPEED.rivalsNotes} className="docs-note" />
       </section>
 
       <section id="method">

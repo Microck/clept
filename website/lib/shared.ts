@@ -4,7 +4,7 @@ export const appName = 'Clept';
 export const siteHost = 'clept.micr.dev';
 export const siteUrl = `https://${siteHost}`;
 export const repoUrl = 'https://github.com/Microck/clept';
-export const version = '0.1.0';
+export const version = '0.1.1';
 export const latestReleaseUrl = `${repoUrl}/releases/latest`;
 export const releaseTagUrl = `${repoUrl}/releases/tag/v${version}`;
 

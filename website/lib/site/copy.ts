@@ -133,10 +133,10 @@ export const HOME = {
 export const SPEED = {
   heading: 'Speed and memory',
   tagline:
-    'Real-hardware measurements of the Windows version on Windows 10 and Windows 11 across 500 and 9,128 saved items.',
+    'Real-hardware measurements of the Windows version on Windows 10 and Windows 11, plus a separate software-rendered comparison against five Windows clipboard tools on GitHub runners.',
   title: 'Speed and memory',
   description:
-    'Measured open times and memory use of Clept on Windows 10 and Windows 11 with 500 and 9,128 clipboard items.',
+    'Measured open times and memory use of Clept on Windows 10 and Windows 11, plus a separate 500-item Windows Server 2025 comparison against Ropy, Ditto, EcoPaste, CopyQ, and ClipboardX.',
   /** Above the table of times. */
   times:
     'Time in milliseconds for the Windows version from the key press until the list is drawn, across 120 presses per row with made-up clips. Typical is the median.',
@@ -154,11 +154,19 @@ export const SPEED = {
     'On the Windows 11 laptop, Windows reclaimed most of the idle memory after 10 minutes, leaving 1.3 MB.',
     'Ten idle minutes used 47 ms of processor time on the Windows 11 laptop, and none that could be measured on the Windows 10 desktop.',
   ] as string[],
+  /** Above the GitHub Actions software-rendered rival comparison table. */
+  rivals:
+    'Automated 500-item comparison on GitHub Actions `windows-2025` runners (AMD EPYC 9V45, 4 logical cores, 16 GiB RAM, Windows Server 2025 Datacenter `10.0.26100.34034`, `Microsoft Basic Render Driver` with no graphics card), measured on 2026-12-26 after 180 idle seconds. These numbers are never mixed with the real-hardware tables above.',
+  rivalsNotes: [
+    'GitHub runners have no graphics card, so Windows draws everything in software. Ropy and ClipboardX draw with a graphics card on a normal PC, so no claim that Clept is faster than a GPU-drawn tool rests on these numbers. Real-hardware comparisons wait for a manual run on a GPU laptop ([bench/windows/laptop.md](https://github.com/Microck/clept/blob/main/bench/windows/laptop.md)).',
+    'On this software-rendered runner, Clept has the fastest search (`20.7 ms`), while Ropy opens faster (`37.9 ms` first press, `19.4 ms` later presses) and Ditto uses less memory (`1.8 MiB` idle, `3.6 MiB` after use) and has a smaller download (`5.77 MB`).',
+    'Rival numbers are medians across two machines of this processor stored in [bench/windows/baseline.json.gz](https://github.com/Microck/clept/blob/main/bench/windows/baseline.json.gz); Clept is from one matching machine. `bench` measures Clept from its portable zip (`10.12 MB`); the NSIS installer is smaller. CopyQ had a global shortcut assigned and screen-capture hiding turned off so the timer could read its window; all pinned versions and setting overrides are in [bench/windows/tools.json](https://github.com/Microck/clept/blob/main/bench/windows/tools.json).',
+  ] as string[],
   /** How it was measured, four points. */
   method: [
     {
       title: 'Two Windows machines',
-      text: 'Measurements ran on 2026-12-24 on a Ryzen 5 5600X desktop running Windows 10 and a Core i7-1355U laptop running Windows 11.',
+      text: 'The real-hardware tables above ran on 2026-12-24 on a Ryzen 5 5600X desktop running Windows 10 and a Core i7-1355U laptop running Windows 11.',
     },
     {
       title: 'First start and later starts',
@@ -169,8 +177,8 @@ export const SPEED = {
       text: 'The tray program uses no UI framework and takes 0.5 to 1.6 MB on Windows. The window is a second program that starts once, stays loaded and hidden, and draws on the processor instead of the graphics card. The store and search are written in Blood, the window in Rune, and the rest in Rust.',
     },
     {
-      title: 'Only Clept was measured',
-      text: 'No other clipboard tool was measured in these runs, so this page reports only Clept on its own hardware.',
+      title: 'Automated rival harness',
+      text: 'The GitHub runner comparison uses [bench/README.md](https://github.com/Microck/clept/blob/main/bench/README.md): a screen-reading timer measures when the real list or search result reaches 90% of its finished pixels and letter detail, after copying 500 items (1 in 10 a picture) through the real Windows clipboard and waiting 180 seconds.',
     },
   ] as Point[],
 } satisfies PageCopy & Record<string, unknown>;
@@ -255,6 +263,7 @@ export const PLATFORM_DOWNLOADS: PlatformDownload[] = [
       },
     ],
     notes: [
+      'Or install with Scoop: `scoop bucket add microck https://github.com/Microck/scoop-bucket` then `scoop install microck/clept`.',
       'Windows builds are not signed yet, so SmartScreen may warn on the first start and Defender can take 6.5 to 7.6 s the first time (about 0.1 s after that).',
       '`Start with Windows` stays off until you turn it on in the tray menu. Windows gets `Win+V` back when Clept quits.',
     ],
@@ -274,6 +283,7 @@ export const PLATFORM_DOWNLOADS: PlatformDownload[] = [
       },
     ],
     notes: [
+      'Or install with Homebrew: `brew install --cask Microck/tap/clept`.',
       'Apple silicon only because Blood does not run on Intel Macs.',
       'On first start, Clept asks to enable its small input method so the list opens where you type (without it, the list opens at the mouse pointer).',
       'Single-line text pastes without extra permissions. Turn on Clept in System Settings under Accessibility to paste multi-line text, pictures, and files automatically.',
@@ -282,7 +292,7 @@ export const PLATFORM_DOWNLOADS: PlatformDownload[] = [
   {
     id: 'linux',
     name: 'Linux',
-    requirement: 'glibc 2.39+ (Ubuntu 24.04, Debian 13, Fedora 40+), X11 or Wayland',
+    requirement: 'glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36+), X11 or Wayland',
     shortcut: 'Super+V',
     summary:
       'Unpack the archive and run `./install.sh` (installs into `~/.local` by default, or pass a target directory such as `/usr/local`).',
@@ -312,7 +322,7 @@ export const INSTALL = {
   title: 'Install',
   description: `Download Clept ${version} for Windows, macOS (Apple silicon), and Linux, or build from source.`,
   packageManagers:
-    'Scoop (`clept.json`) and Homebrew (`clept.rb`) manifests are attached alongside `SHA256SUMS.txt` on the GitHub release.',
+    'Install with Scoop (`scoop bucket add microck https://github.com/Microck/scoop-bucket` then `scoop install microck/clept`), Homebrew (`brew install --cask Microck/tap/clept`), or download directly below.',
   source: [
     'Clept is free, open-source software under the AGPL-3.0-only licence, made by one person.',
     'Follow [the build guide](/docs/building/) or [docs/building.md on GitHub](https://github.com/Microck/clept/blob/main/docs/building.md) to build Windows, macOS, or Linux from [Microck/clept](https://github.com/Microck/clept).',
@@ -349,7 +359,7 @@ export const FAQ = {
         {
           question: 'Which systems does Clept run on?',
           answer: [
-            'Windows 10 and 11 (x64, and Arm through Windows emulation), macOS 14 or newer on Apple silicon (Intel Macs are not supported because Blood does not run on them), and Linux on x86-64 and arm64 (glibc 2.39+ on X11 and Wayland).',
+            'Windows 10 and 11 (x64, and Arm through Windows emulation), macOS 14 or newer on Apple silicon (Intel Macs are not supported because Blood does not run on them), and Linux on x86-64 and arm64 (glibc 2.35+ on X11 and Wayland).',
             'Default shortcuts are `Win+V` on Windows, `Ctrl+Option+V` on macOS, and `Super+V` on Linux. You can change the shortcut in settings.',
           ],
         },

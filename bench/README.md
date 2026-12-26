@@ -1,8 +1,8 @@
 # The benchmark
 
-This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips. So far there is only a Windows part, as only the Windows version of Clept works.
+This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips. So far there is only a Windows part.
 
-No run has happened yet, so there is no baseline and there are no results.
+`windows/baseline.json.gz` holds the 500-clip GitHub Windows Server 2025 baseline for all five rivals. No laptop run (`windows/laptop.json.gz`) has been recorded yet.
 
 ## What these numbers do not say
 
