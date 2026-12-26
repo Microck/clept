@@ -6,6 +6,7 @@
   gate.py check <folder> --commit <sha> [--report <file>]   Clept against the rivals on the same kind of machine
   gate.py laptop <folder>...                                stores the numbers of the laptop, apart from all others
   gate.py timer <folder>                                    which timer this is, for timer.json
+  gate.py covered <machine.json>                            whether a rival run is needed on this worker
 
 Every number comes from the trials, here and each time. No stored median is ever read.
 """
@@ -193,6 +194,19 @@ def rivals_of(baseline, roster):
     return {key: measure_set(runs, "github", rivals, roster) for key, runs in sets_of(baseline["runs"]).items()}
 
 
+def covered(baseline, roster, count, processor, windows, timer):
+    """Skip a costly install only for a complete set. Comparisons still require the full machine identity."""
+    rivals = set(roster["tools"]) - {roster["own"]}
+    for (key, clips), runs in sets_of(baseline["runs"]).items():
+        machine = json.loads(key)
+        if (clips, machine["processor"], machine["Windows"], machine["timer"]) != (count, processor, windows, timer):
+            continue
+        if {run["tool"] for run in runs} == rivals and all(is_pinned(run, roster) for run in runs):
+            measure_set(runs, "github", rivals, roster)
+            return True
+    return False
+
+
 def merge(baseline, runs, roster):
     """New sets replace those of the same kind of machine. Sets of an old timer or an old rival go."""
     timers = {machine_of(run)["timer"] for run in runs}
@@ -331,7 +345,7 @@ def store(path, content):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("show", "baseline", "check", "laptop", "timer"))
+    parser.add_argument("command", choices=("show", "baseline", "check", "laptop", "timer", "covered"))
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--commit")
     parser.add_argument("--report", type=Path)
@@ -340,9 +354,12 @@ def main():
         print(timer_identity(args.paths[0]))
         return 0
     try:
-        runs = [read_run(folder) for folder in args.paths]
         roster = load(TOOLS)
         baseline = load(BASELINE) if BASELINE.exists() else {"schema": 1, "runs": []}
+        if args.command == "covered":
+            print(json.dumps(covered(baseline, roster, **load(args.paths[0]))))
+            return 0
+        runs = [read_run(folder) for folder in args.paths]
         if args.command == "check":
             run, = runs
             report = check(run, baseline, roster, args.commit)

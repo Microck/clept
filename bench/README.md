@@ -81,7 +81,7 @@ The tools record everything that is copied, and the driver replaces their settin
 
 ## Making the baseline
 
-1. Start the `bench` workflow on main with `rivals`. Each machine measures all five, one after another, so that a set always comes from one processor.
+1. Start the `bench` workflow with `rivals`. Each machine checks the baseline first. For a processor, Windows version, timer and length of history already covered by all five pinned rivals, it skips the run. Otherwise it measures all five, one after another, so that a set always comes from one processor.
 2. Download the runs: `gh run download <run> -p 'rivals-*' -D runs`.
 3. Look at `open.bmp` and `search.bmp` of each. They show what the timer saw.
 4. Run `python3 bench/gate.py baseline runs/*/*`. If a tool failed on one machine, leave out that machine's folder.

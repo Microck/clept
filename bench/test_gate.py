@@ -96,6 +96,18 @@ class GateTest(unittest.TestCase):
                 self.assertFalse(any("best" in row for row in report["rows"]))
                 self.assertIn("**NOT COMPARED.", gate.as_markdown(report))
 
+    def test_only_skip_a_complete_current_set_before_installing_rivals(self):
+        machine = gate.machine_of(self.own)
+        parts = (self.own["count"], machine["processor"], machine["Windows"], machine["timer"])
+        self.assertTrue(gate.covered(self.baseline, self.roster, *parts))
+        for i, other in enumerate([9001, "Other", "Windows 11", "other timer"]):
+            self.assertFalse(gate.covered(self.baseline, self.roster, *parts[:i], other, *parts[i + 1:]))
+        rival = self.baseline["runs"][0]
+        rival["version"] = "previous"
+        self.assertFalse(gate.covered(self.baseline, self.roster, *parts))
+        self.baseline["runs"].pop(0)
+        self.assertFalse(gate.covered(self.baseline, self.roster, *parts))
+
     def test_an_update_of_windows_is_reported_and_still_compared(self):
         before = self.own["environment"]["os"]["revision"]
         self.own["environment"]["os"]["revision"] = before + 1

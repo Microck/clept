@@ -18,6 +18,10 @@ on:
       counts:
         description: Lengths of history. 9,000 clips take about an hour for each tool
         default: '[500]'
+      verify:
+        description: Build and test the same commit on all supported platforms
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: &paths
@@ -42,9 +46,9 @@ on:
 permissions:
   contents: read
 
-# A newer commit of the same branch makes the older numbers of Clept useless, but never those of the rivals.
+# Keep explicitly requested measurements, including a before-and-after pair on one branch.
 concurrency:
-  group: bench-${{ inputs.rivals && github.run_id || github.ref }}
+  group: bench-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -55,7 +59,7 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      package_only: true
+      package_only: ${{ !inputs.verify }}
 
   # Everything that a measuring machine needs, the laptop of bench/windows/laptop.md too.
   package:
@@ -141,12 +145,29 @@ jobs:
           name: bench-package
           path: bench-package
       - name: Measure the rivals
+        env:
+          COUNT: ${{ matrix.count }}
         run: |
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          $os = Get-CimInstance Win32_OperatingSystem
+          $worker = @{
+            processor = "$($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) logical"
+            windows = "$($os.Caption) $($os.Version)"
+            count = [int]$env:COUNT
+            timer = (Get-Content bench-package/timer.json -Raw | ConvertFrom-Json).sources_sha256
+          }
+          $worker | ConvertTo-Json | Tee-Object -FilePath machine.json
+          $covered = python bench/gate.py covered machine.json
+          if ($LASTEXITCODE) { throw 'Could not check the baseline' }
+          if ($covered -eq 'true') {
+            Write-Host "Already measured all rivals on $($worker.processor) with $env:COUNT clips"
+            return
+          }
           $roster = Get-Content bench-package/tools.json -Raw | ConvertFrom-Json
           $failed = foreach ($tool in $roster.tools.PSObject.Properties.Name | Where-Object { $_ -ne $roster.own }) {
             # One that fails must not cost the numbers of the others.
             try {
-              bench-package/measure.ps1 -Tool $tool -Count ${{ matrix.count }} -Timer bench-package -Output "runs/$tool" | Out-Host
+              bench-package/measure.ps1 -Tool $tool -Count $env:COUNT -Timer bench-package -Output "runs/$tool" | Out-Host
             } catch {
               Write-Host "::error title=$tool::$_"
               $tool
