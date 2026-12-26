@@ -45,8 +45,8 @@ fn string(pasteboard: &NSPasteboard, name: &str) -> Option<String> {
 }
 
 /// What a program copied. Files and text come before pictures, as Office adds a picture to text.
-pub fn read(pasteboard: &NSPasteboard) -> Option<Clip> {
-    read_files(pasteboard).or_else(|| read_text(pasteboard)).or_else(|| read_picture(pasteboard))
+pub fn read(pasteboard: &NSPasteboard, available: &[String]) -> Option<Clip> {
+    read_files(pasteboard).or_else(|| read_text(pasteboard, available)).or_else(|| read_picture(pasteboard))
 }
 
 fn read_files(pasteboard: &NSPasteboard) -> Option<Clip> {
@@ -56,10 +56,13 @@ fn read_files(pasteboard: &NSPasteboard) -> Option<Clip> {
     let found = unsafe { pasteboard.readObjectsForClasses_options(&classes, Some(&options)) }?;
     let paths: Vec<String> =
         found.iter().filter_map(|object| Some(object.downcast_ref::<NSURL>()?.path()?.to_string())).collect();
+    if paths.is_empty() {
+        return None;
+    }
     let text = paths.join("\n");
     // The names first, as the list shows only them. The slash, which no name can have, ends them.
     let shown = paths.iter().map(|path| path.rsplit('/').next().unwrap_or(path)).collect::<Vec<_>>().join(", ") + " / " + &text;
-    (!text.is_empty()).then(|| Clip {
+    Some(Clip {
         kind: Kind::Files,
         size: (paths.len() as u32, 0),
         // macOS writes "é" in a path as an e and an accent. A keyboard types it as one, and the search has to find it.
@@ -68,11 +71,11 @@ fn read_files(pasteboard: &NSPasteboard) -> Option<Clip> {
     })
 }
 
-fn read_text(pasteboard: &NSPasteboard) -> Option<Clip> {
+fn read_text(pasteboard: &NSPasteboard, available: &[String]) -> Option<Clip> {
     let text = string(pasteboard, PLAIN).filter(|text| !text.is_empty() && text.len() <= ITEM_MAX)?;
     // Safari adds the address of a picture to the picture.
-    if string(pasteboard, "public.url").as_ref() == Some(&text)
-        && types(pasteboard).iter().any(|name| name == PICTURE || PICTURES.contains(&name.as_str()))
+    if available.iter().any(|name| name == PICTURE || PICTURES.contains(&name.as_str()))
+        && string(pasteboard, "public.url").as_ref() == Some(&text)
     {
         return None;
     }
@@ -81,7 +84,8 @@ fn read_text(pasteboard: &NSPasteboard) -> Option<Clip> {
     let mut total = text.len();
     let mut formats = vec![(TEXT.to_owned(), text.into_bytes())];
     for name in RICH {
-        if let Some(bytes) = data(pasteboard, name)
+        if available.iter().any(|format| format == name)
+            && let Some(bytes) = data(pasteboard, name)
             && total + bytes.len() <= ITEM_MAX
         {
             total += bytes.len();

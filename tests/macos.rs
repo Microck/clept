@@ -390,7 +390,8 @@ fn search_after_a_pause_picks_the_filtered_row() {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn quick_copies_after_an_image_stay_in_order() {
-    let run = Running::start(Some(Settings::default()));
+    let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
+    let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
     run.copy(&[("public.tiff", &tiff())]);
     for n in 0..10 {
         wait(300);
@@ -402,6 +403,12 @@ fn quick_copies_after_an_image_stay_in_order() {
     for (n, clip) in clips[..10].iter().rev().enumerate() {
         assert_eq!(clip.text, format!("copy {n}"));
     }
+    run.copy(&[(TEXT, b"ignored"), ("org.nspasteboard.source", b"com.apple.TextEdit")]);
+    wait(300);
+    run.copy(&[(TEXT, b"private"), ("org.nspasteboard.ConcealedType", b"")]);
+    wait(300);
+    run.copy_text("next");
+    assert_eq!(run.newest(12).text, "next");
 }
 
 #[test]

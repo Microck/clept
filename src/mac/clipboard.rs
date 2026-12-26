@@ -20,7 +20,9 @@ use super::{CAME_FROM, WINDOW, from_main, front, identifier, is_open, on_main, p
 use crate::tray::{PAUSED, Picked, SKIP_NEXT, restore, save, settings, update_list, wants_from, within};
 
 /// macOS tells nobody about a copy. It only counts them, so this thread compares the number this often.
-const EVERY: Duration = Duration::from_millis(250);
+const EVERY: Duration = Duration::from_millis(150);
+/// Keep the previous program in the privacy check even when a copy takes time to read.
+const RECENT: Duration = Duration::from_millis(500);
 /// While the user is making a series of copies, check again sooner.
 const ACTIVE: Duration = Duration::from_millis(100);
 /// How long after a copy it is read. Programs empty the pasteboard first and then put one type after the
@@ -116,41 +118,36 @@ struct Clipboard {
 impl Clipboard {
     /// Saves a copy that is new. Answers whether there was one.
     fn look(&self) -> bool {
-        if self.pasteboard.changeCount() == self.seen.get() {
+        let mut generation = self.pasteboard.changeCount();
+        if generation == self.seen.get() {
             return false;
         }
-        // Temporary perf/desktop trace for the disposable mixed-format copy test.
-        // Remove once the missing generation is located.
-        eprintln!("{:?} change {} to {}", Instant::now(), self.seen.get(), self.pasteboard.changeCount());
-        // Now, as the user may go to another program while this one still writes.
-        let sources = self.sources();
-        let mut tries = RETRIES;
-        let clip = loop {
+        for _ in 0..RETRIES {
+            self.seen.set(generation);
+            // Capture the source before the user switches apps. A new copy needs its own
+            // source and a full settling interval, even on the last attempt.
+            let sources = self.sources();
             std::thread::sleep(SETTLE);
-            self.seen.set(self.pasteboard.changeCount());
             if PAUSED.load(Relaxed) {
                 return false;
             }
-            let read_now = self.read();
-            // Something else came while this one was read, or it is still empty.
-            let whole = self.pasteboard.changeCount() == self.seen.get() && read_now.is_ok();
-            eprintln!("{:?} read {} whole={whole} {:?}", Instant::now(), self.seen.get(), read_now.as_ref().map(|value| value.as_ref().map(|clip| clip.kind)));
-            tries -= 1;
-            if whole || tries == 0 {
-                break read_now.ok().flatten();
+            let clip = self.read();
+            generation = self.pasteboard.changeCount();
+            if generation != self.seen.get() {
+                continue;
             }
-        };
-        if !wants_from(sources) {
-            return false;
+            let Ok(clip) = clip else { continue };
+            if !wants_from(sources) {
+                return false;
+            }
+            let Some(clip) = clip else { return false };
+            if SKIP_NEXT.swap(false, Relaxed) {
+                return false;
+            }
+            save(&clip);
+            return true;
         }
-        let Some(clip) = clip else {
-            return false;
-        };
-        if SKIP_NEXT.swap(false, Relaxed) {
-            return false;
-        }
-        save(&clip);
-        true
+        false
     }
 
     /// None when there is nothing to keep. An error when there is nothing at all yet.
@@ -163,7 +160,7 @@ impl Clipboard {
         if skips && is_private(&before) {
             return Ok(None);
         }
-        let clip = read(&self.pasteboard);
+        let clip = read(&self.pasteboard, &before);
         // The mark can come after the text, without another count.
         Ok(clip.filter(|_| !(skips && is_private(&types(&self.pasteboard)))))
     }
@@ -177,7 +174,7 @@ impl Clipboard {
             return bundle.path().map(|path| path.to_string().into()).into_iter().collect();
         }
         let in_front = IN_FRONT.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = in_front.before.iter().filter(|(_, until)| until.elapsed() < EVERY * 2).map(|(path, _)| path);
+        let before = in_front.before.iter().filter(|(_, until)| until.elapsed() < RECENT).map(|(path, _)| path);
         in_front.now.iter().chain(before).cloned().collect()
     }
 
