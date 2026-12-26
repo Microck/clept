@@ -2,7 +2,7 @@
 
 This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips.
 
-`windows/baseline.json.gz` holds the 500-clip GitHub Windows Server 2025 baseline for all five rivals. No laptop run (`windows/laptop.json.gz`) has been recorded yet.
+`windows/baseline.json.gz` holds the GitHub Windows Server 2025 trials for all five rivals with 500 and 9,000 clips. The processors covered at each length can differ. No laptop run (`windows/laptop.json.gz`) has been recorded yet.
 
 ## What these numbers do not say
 
