@@ -258,6 +258,8 @@ struct History {
     /// Whether the list window is currently open. Keeps hidden frames and startup text preparation
     /// from asking the tray for image previews.
     open: bool,
+    #[cfg(windows)]
+    focus_after_paint: Cell<bool>,
     idle: Option<Idle>,
     /// Whether the initial hidden list has warmed Rune's text layout and fallback fonts.
     prepared: bool,
@@ -290,6 +292,8 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
+            #[cfg(windows)]
+            focus_after_paint: Cell::new(false),
             idle: None,
             prepared: false,
             close,
@@ -1102,6 +1106,12 @@ fn listen(window: AppHandle<History>) {
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     tx.request_urgent_frame();
+                    #[cfg(windows)]
+                    if list.is_minimized() != Some(true) {
+                        s.focus_after_paint.set(true);
+                        list.show();
+                        return changed;
+                    }
                     list.open();
                 }
             }
@@ -1172,6 +1182,17 @@ fn main() {
         // zero heap cost. Remove once Rune mmaps FontServices.framework.
         #[cfg(target_os = "macos")]
         let app = app.script_fallback(*b"Hani", "Hiragino Sans GB");
+        // Windows starts text services when the picker takes focus. Give
+        // DWM the frame first so it can present it while those services start.
+        #[cfg(windows)]
+        let app = app.on_frame_drawn({
+            let list = me.clone();
+            move |rt| {
+                if rt.state.focus_after_paint.take() && rt.state.open {
+                    list.focus();
+                }
+            }
+        });
         std::thread::spawn(move || listen(me));
         // Keep the nonactivating panel and its active Space, including full screen.
         // A relaunched picker can already have a shortcut in the pipe. Draw that

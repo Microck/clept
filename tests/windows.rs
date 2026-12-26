@@ -225,9 +225,13 @@ fn hotkey() {
 }
 
 fn open_with(keys: &[u16]) {
+    focus_list(keys);
+    wait(200);
+}
+
+fn focus_list(keys: &[u16]) {
     chord(keys);
     until("the list in front", || (history_window()? == unsafe { GetForegroundWindow() }).then_some(()));
-    wait(200);
 }
 
 fn settings_window() -> Option<HWND> {
@@ -392,7 +396,8 @@ fn the_shortcut_reopens_after_the_hidden_window_exits() {
 
     run.copy(&[(CF_TEXT16, bytes16("second"))]);
     run.newest(2);
-    hotkey();
+    // The first key can arrive as soon as the relaunched picker takes focus.
+    focus_list(&[VK_LWIN, b'V' as u16]);
     chord(&[VK_DOWN]);
     chord(&[VK_RETURN]);
     until("the earlier clip", || (read(run.owner, CF_TEXT16)? == bytes16("first")).then_some(()));
