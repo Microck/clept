@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::picker::{Page, Panel, Picker, PreviewRequest, Spot, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
-use clept::store::{Clip, Store};
+use clept::store::{Clip, Error, Limits, Store};
 use clept::{files, key, preview};
 
 use crate::system::{self, COMPUTER, alert, ask, clipboard};
@@ -383,14 +383,18 @@ pub fn wants_from(programs: impl IntoIterator<Item = PathBuf>) -> bool {
 }
 
 pub fn save(clip: &Clip) {
-    thread_local! {
-        static FAILED: Cell<bool> = const { Cell::new(false) };
-    }
     if clip.formats.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > ITEM_MAX {
         return;
     }
+    record(|store, now, limits| store.save(clip, now, limits));
+}
+
+fn record(update: impl FnOnce(&Store, u64, Limits) -> Result<(), Error>) {
+    thread_local! {
+        static FAILED: Cell<bool> = const { Cell::new(false) };
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let result = store().save(clip, now, settings().limits());
+    let result = update(&store(), now, settings().limits());
     // A full disk would fail every copy, and one message about it is enough.
     if FAILED.replace(result.is_err()) {
         return;
@@ -420,8 +424,10 @@ pub fn restore(
             break;
         }
     }
-    // Read again, as these are the clips before they were joined. The user has theirs by now.
-    hashes.iter().filter_map(|&hash| store().read(hash).ok()).for_each(|clip| save(&clip));
+    // Move the original items, preserving their formats even when the paste joined them.
+    for hash in hashes {
+        record(|store, now, limits| store.promote(hash, now, limits));
+    }
 }
 
 /// Whether it became true in time.

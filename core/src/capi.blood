@@ -71,6 +71,16 @@ pub fn c_save(files: u64, clip: [u8], time: u64, items: u64, bytes: u64, age_ms:
     }
 }
 
+@export("clept_promote")
+pub fn c_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64 {
+    provide { Host, Files.Rust(files) } {
+        try {
+            promote(hash, time, Limits { items, bytes, age_ms })?
+            0
+        } catch { Failed { .. } => FAILED_IO }
+    }
+}
+
 /// Fills `out` with the index.
 @export("clept_list")
 pub fn c_list(files: u64, out: u64) -> i64 {

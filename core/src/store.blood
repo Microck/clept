@@ -231,57 +231,85 @@ pub fn list() -> std.bytes.Bytes needs { Files } fails { Failed } { load()? }
 
 // ---- changes -----------------------------------------------------------------
 
-/// Puts a clip at the top and drops what the limits no longer allow. A clip that is already
-/// there moves to the top and stays pinned if it was. Pinned clips count against no limit.
-pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
-    let clip = parse_clip(bytes)?
-    let index = load()?
-    let pinned = false
+/// Find the old row and a time ahead of every other clip, even if the clock went back.
+fn position(index: [u8], hash: u64, time: u64) -> (u64, Option<Row>) fails { Failed } {
+    let previous: Option<Row> = .None
     let newest = time
     let at = INDEX_HEAD
     while at < index.len() {
         let row = row_at(index, at)
         at = row.end
-        if row.hash == clip.hash {
-            pinned = pinned || row.pinned
+        if row.hash == hash {
+            previous = .Some(row)
             continue
         }
-        // The clock can go back. The new clip still belongs on top.
         if row.time >= newest {
             if row.time == U64_MAX { fail Failed {} }
             newest = row.time + 1
         }
+        // Rows are unique and newest first. Only the first other time matters.
+        if previous is .Some(_) { break }
     }
+    (newest, previous)
+}
+
+/// A fresh copy may have different formatting even when its text is the same.
+pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
+    let clip = parse_clip(bytes)?
+    let index = load()?
+    let (newest, previous) = position(index, clip.hash, time)?
+    let pinned = if previous is .Some(row) { row.pinned } else { false }
     let new_name = clip_name(pinned, newest)
     Files.write(new_name, bytes)?
-
+    if previous is .Some(row) {
+        let old_name = name_of(row)
+        if old_name != new_name { let _ = try Files.remove(old_name) }
+    }
     let next = new_index(index.len() + ROW + PREVIEW_MAX + SEARCH_MAX)
     push_row(mut next, clip, newest, bytes.len(), pinned)
+    keep_others(index, mut next, limits)?
+}
+
+/// A paste changes only the time. Reuse the current formats and pin, and leave
+/// a clip alone if it was deleted while the receiving program was pasting.
+pub fn promote(hash: u64, time: u64, limits: Limits) needs { Files } fails { Failed } {
+    let index = load()?
+    let (newest, previous) = position(index, hash, time)?
+    let row = previous ?? return
+    if newest != row.time { Files.rename(name_of(row), clip_name(row.pinned, newest))? }
+    let next = new_index(index.len())
+    next.push_bytes(index.view_range(row.at, row.end))
+    next.put_u64_le(INDEX_HEAD, newest)
+    keep_others(index, mut next, limits)?
+}
+
+/// The first row is already in place. Pinned clips count against no limit.
+fn keep_others(index: [u8], mut next: std.bytes.Bytes, limits: Limits) needs { Files } fails { Failed } {
+    let first = row_at(next, INDEX_HEAD)
     let kept: u64 = 1
-    let items: u64 = if pinned { 0 } else { 1 }
-    let total = if pinned { 0 } else { bytes.len() }
+    let items: u64 = if first.pinned { 0 } else { 1 }
+    let total = if first.pinned { 0 } else { first.size }
     let evicting = false
     // Copy consecutive rows together. Usually the whole old list is one span.
     let from = INDEX_HEAD
-    at = INDEX_HEAD
+    let at = INDEX_HEAD
     while at < index.len() {
         let row = row_at(index, at)
         at = row.end
-        if row.hash == clip.hash {
-            if name_of(row) != new_name { let _ = try Files.remove(name_of(row)) }
-            next.push_bytes(index.view_range(from, row.at))
+        if row.hash == first.hash {
+            next.push_bytes(index[from..row.at])
             from = row.end
             continue
         }
         let too_big = row.size > limits.bytes || total > limits.bytes - row.size
-        let too_old = newest > row.time && newest - row.time > limits.age_ms
+        let too_old = first.time > row.time && first.time - row.time > limits.age_ms
         let over = !row.pinned && (evicting || items >= limits.items || too_big || too_old)
         if over {
             evicting = true
             // The new clip is safe already. A file that will not go keeps its row, and the next
             // save tries again.
             if (try Files.remove(name_of(row))).is_ok() {
-                next.push_bytes(index.view_range(from, row.at))
+                next.push_bytes(index[from..row.at])
                 from = row.end
                 continue
             }
@@ -292,7 +320,7 @@ pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Fail
         }
         kept += 1
     }
-    next.push_bytes(index.view_range(from, index.len()))
+    next.push_bytes(index[from..])
     write_index(mut next, kept)?
 }
 

@@ -245,6 +245,45 @@ fn a_history_in_memory_works_the_same() {
 }
 
 #[test]
+fn pasting_moves_the_encrypted_file_and_keeps_the_same_limits_as_copying() {
+    let dir = folder("paste");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    let reference = Store::memory();
+    let mut rich = text("one");
+    rich.formats.push(("html".into(), b"<b>one</b>".to_vec()));
+    let mut hashes = Vec::new();
+    for (time, clip) in [(1, rich.clone()), (2, text("two")), (3, text("three")), (4, text("four"))] {
+        for history in [&store, &reference] {
+            history.save(&clip, time, LIMITS).unwrap();
+        }
+        hashes.push(Index::from_bytes(store.list().unwrap()).row(16).hash);
+    }
+    for history in [&store, &reference] {
+        history.change(hashes[0], Change::Pin).unwrap();
+    }
+    let encrypted = std::fs::read(dir.join("pins/000000000001.clip")).unwrap();
+    for (i, time, limits) in [
+        (0, 2, LIMITS),
+        (1, 6, Limits { items: 2, ..LIMITS }),
+        (1, 6, LIMITS),
+        (0, 12, Limits { age_ms: 5, ..LIMITS }),
+    ] {
+        let clip = reference.read(hashes[i]).unwrap();
+        reference.save(&clip, time, limits).unwrap();
+        store.promote(hashes[i], time, limits).unwrap();
+        assert_eq!(store.list().unwrap(), reference.list().unwrap());
+    }
+    assert_eq!(std::fs::read(dir.join("pins/00000000000c.clip")).unwrap(), encrypted);
+    let reopened = Store::open(&dir, &SECRET).unwrap();
+    assert_eq!(reopened.read(hashes[0]).unwrap(), rich);
+    assert_eq!(reopened.list().unwrap(), reference.list().unwrap());
+    store.change(hashes[0], Change::Remove).unwrap();
+    reopened.promote(hashes[0], 13, LIMITS).unwrap();
+    assert!(previews(&store, "").is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn neighbours_are_joined_for_pasting() {
     let picture = Clip { kind: Kind::Image, size: (1, 1), text: String::new(), formats: vec![("png".into(), vec![1])] };
     let files = |path: &str| Clip { kind: Kind::Files, formats: vec![("files".into(), path.into())], ..text(path) };

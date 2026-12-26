@@ -10,6 +10,7 @@ unsafe extern "C" {
     // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
     fn clept_open(files: u64) -> i64;
     fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
+    fn clept_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_list(files: u64, out: u64) -> i64;
     fn clept_read(files: u64, hash: u64, out: u64) -> i64;
     fn clept_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64;
@@ -369,6 +370,11 @@ impl Store {
             clept_save(files, bytes.as_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
         };
         self.call(|files| check(save(files))).map(drop)
+    }
+
+    /// Move a pasted item to the front without reading or rewriting its contents.
+    pub fn promote(&self, hash: u64, time: u64, limits: Limits) -> Result<(), Error> {
+        self.call(|files| check(unsafe { clept_promote(files, hash, time, limits.items, limits.bytes, limits.age_ms) })).map(drop)
     }
 
     /// The bytes of an Index.
