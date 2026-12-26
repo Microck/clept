@@ -429,7 +429,8 @@ impl History {
             let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
             #[cfg(target_os = "macos")]
             text.set_script_fallback(*b"Hani", HAN_FONT);
-            text.measure(&sample, TEXT, 1.0);
+            // Shaping alone leaves glyph outlines and colour strikes on disk.
+            text.glyphs(&sample, TEXT, 1.0, [0.0, 0.0], &mut Vec::new());
             #[cfg(windows)]
             windows::prefetch_mapped_fonts();
         });
