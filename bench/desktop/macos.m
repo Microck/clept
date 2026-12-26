@@ -6,6 +6,7 @@
 static NSWindow *cover, *list;
 static NSTextField *field, *rows;
 static SCStream *stream;
+static CGEventSourceRef keyboard;
 static size_t width, height;
 static CGRect bounds;
 static unsigned char *latest;
@@ -136,7 +137,9 @@ bool setup(size_t *w, size_t *h, bool show) {
         *h = height = CGDisplayModeGetPixelHeight(mode);
         CGDisplayModeRelease(mode);
         if (!show) return true;
-        if (!observe()) return false;
+        // Use the same HID state for the whole chord, just like the desktop integration tests.
+        keyboard = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+        if (!keyboard || !observe()) return false;
         NSRect area = NSScreen.mainScreen.visibleFrame;
         cover = [[FieldWindow alloc] initWithContentRect:area styleMask:NSWindowStyleMaskBorderless
                                                 backing:NSBackingStoreBuffered defer:NO];
@@ -164,6 +167,7 @@ bool setup(size_t *w, size_t *h, bool show) {
                 panel(false, false);
                 return nil;
             }
+            if (e.keyCode == kVK_ANSI_3) NSLog(@"Search key reached the test field instead of the list");
             return e;
         }];
         return true;
@@ -185,7 +189,7 @@ int owner(size_t x, size_t y) {
 }
 
 static bool edge(CGKeyCode code, CGEventFlags flags, bool down) {
-    CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, down);
+    CGEventRef event = CGEventCreateKeyboardEvent(keyboard, code, down);
     if (!event) return false;
     CGEventSetFlags(event, flags);
     CGEventPost(kCGHIDEventTap, event);
