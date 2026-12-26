@@ -90,6 +90,10 @@ The tools record everything that is copied, and the driver replaces their settin
 
 New sets join the ones that are there. They replace an older set from the same kind of machine. Two machines of one kind in the same round both stay, and the gate takes the median of them. A set of an older timer, or with an older version of a rival, is removed.
 
+## Windows memory diagnostics
+
+Use `desktop_mode=profile` with the `desktop_build` ID of a Windows bench package from the same branch. The job starts the packaged Clept on a disposable desktop, then records each process's private working set and committed bytes at startup, after copying, after restarting, and after closing the list. This short trace never enters the rankings or the baseline.
+
 ## Linux and macOS
 
 Set `desktop_build` to an Actions build run ID to check its three native packages. A manual Windows run with `verify` also builds those packages. Every job uses a fresh GitHub machine. The archives in `desktop/tools.json` come from the same releases as the Windows baseline. The driver checks their SHA-256 before extraction.

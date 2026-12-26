@@ -23,12 +23,12 @@ on:
         type: boolean
         default: false
       desktop_build:
-        description: For Linux and macOS, use the native artifacts of this build run ID
+        description: Use the native artifacts of this build run ID
         type: string
       desktop_mode:
-        description: With desktop_build, inspect packages, check controls or measure the native apps
+        description: With desktop_build, inspect, check or measure Linux and macOS, or profile Windows memory
         type: choice
-        options: [packages, check, measure]
+        options: [packages, check, measure, profile]
         default: packages
   push:
     branches: [main]
@@ -64,8 +64,38 @@ defaults:
     shell: pwsh
 
 jobs:
+  profile:
+    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check the package source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ inputs.desktop_build }}
+        run: |
+          if ($env:BUILD -notmatch '^[0-9]+$') { throw 'Expected a run ID' }
+          $build = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD" | ConvertFrom-Json
+          if ($build.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
+              $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
+          Write-Host "Profiling $($build.head_sha)"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.desktop_build }}
+          name: bench-package
+          path: bench-package
+      - run: bench/windows/profile.ps1
+
   desktop:
-    if: ${{ inputs.desktop_build != '' }}
+    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
     permissions:
       actions: read
       contents: read
