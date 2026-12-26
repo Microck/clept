@@ -54,97 +54,47 @@ jobs:
           path: package
       - name: Inspect the native installations and display
         run: python3 bench/desktop/packages.py "$TARGET"
-      - name: Inspect compression options on this version of macOS
-        if: inputs.mode == 'packages' && runner.os == 'macOS'
+      - name: Record scheduling and font I/O during picker launch
+        if: inputs.mode == 'measure' && runner.os == 'Linux'
         run: |
-          man hdiutil | col -bx > "$RUNNER_TEMP/usage.txt"
-          grep -iE 'chunk|segment|level=|lzma|ULMO|imagekey' "$RUNNER_TEMP/usage.txt" || true
-          hdiutil convert -help
-          hdiutil imageinfo package/*.dmg
-          hdiutil convert package/*.dmg -format UDRW -o "$RUNNER_TEMP/unpacked.dmg"
-          for size in 0 2048 8192 32768 65536; do
-            keys=(-imagekey lzma-level=9)
-            if ((size)); then keys+=(-imagekey "chunk-size=$size"); fi
-            output="$RUNNER_TEMP/chunk-$size.dmg"
-            hdiutil convert "$RUNNER_TEMP/unpacked.dmg" -format ULMO "${keys[@]}" -o "$output"
-            hdiutil verify "$output"
-            stat -f '%N %z' "$output"
-          done
-      - name: Inspect first-frame costs for mixed fonts
-        if: inputs.mode == 'packages' && runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends xvfb xauth openbox dbus-x11 libxkbcommon-x11-0 strace fonts-noto-color-emoji fonts-noto-cjk
-          lscpu | head -24
-          fc-list | wc -l
-          cat > diagnose.py <<'PY'
-          """One-off diagnostic in the disposable Ubuntu desktop job. Synthetic rows only."""
-          import ctypes, os, struct, subprocess, time
+          cat > "$RUNNER_TEMP/observe.py" <<'PY'
+          import os, time
           from pathlib import Path
-
-          assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.environ["DISPLAY"]
-          program, = (Path(os.environ["RUNNER_TEMP"])/"applications/clept").rglob("clept-window")
-          hash64 = ctypes.CDLL("libxxhash.so.0").XXH64
-          hash64.restype = ctypes.c_uint64
-          hash64.argtypes = [ctypes.c_char_p,ctypes.c_size_t,ctypes.c_uint64]
-          def fixture(label):
-              rows = bytearray()
-              count = 9000 if label == "long" else 500
-              for i in reversed(range(count)):
-                  rich = ["https://example.com/a/longer/link/than/this/single/line/can/fit/with/parameters?q=",
-                          "A long sentence with regular words and spaces", "cargo build --release --target x86_64-pc-windows-msvc",
-                          "SELECT id, name FROM a long table WHERE there is a space","Calle de Alcalá","日本語のテキスト",
-                          "👩‍👩‍👧 a picture", "+34 600 000"]
-                  stem = {"plain":"The quick brown fox jumped over the lazy dog","single":rich[5],"emoji":"A sentence with 🦊",
-                          "joined":rich[6],"url":rich[0]}.get(label,rich[i%8])
-                  content = f"{stem} {i}"
-                  raw,lower = content.encode(),content.lower().encode()
-                  h = hash64(raw,len(raw),1)
-                  if label in ("long","picture") and i%10 == 9:
-                      rows.extend(struct.pack("<QQQB3xIIII",i+1,h,12345,2,640,360,0,0))
-                  else:
-                      rows.extend(struct.pack("<QQQB3xIIII",i+1,h,34+len(raw)*2,1,0,0,len(raw),len(lower))+raw+lower)
-              index = struct.pack("<4sIQ",b"CLX1",count,hash64(bytes(rows),len(rows),0))+rows
-              return f"list {len(index)}\n".encode()+index
-
-          for case in ["plain","emoji","mixed","joined","picture","long","url","single"]:
-              for trial in range(5):
-                  path = Path("evidence")/(case + ".strace")
-                  cmd = [program]
-                  if trial == 4:
-                      cmd = ["strace","-qq","-f","-ttt","-T","-s","130","-e","trace=openat,writev,sendmsg,shmget,shmat,shmctl,readlink,connect,recvmsg,execve,statx,mmap","-o",path,program]
-                  message = fixture(case)+b"show-list\n"
-                  start = time.time_ns()//1000
-                  p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
-                  p.stdin.write(message)
-                  p.stdin.flush()
-                  tasks = Path("/proc")/str(p.pid)/"task"
-                  timeline = []
-                  for tick in range(20):
-                      time.sleep(.025)
-                      per_thread = []
-                      for t in tasks.glob("[0-9]*"):
-                          try:
-                              per_thread.append((t.name,*[int(n)//1_000_000 for n in (t/"schedstat").read_text().split()[:2]]))
-                          except ProcessLookupError:
-                              pass
-                          except FileNotFoundError:
-                              pass
-                      timeline.append([round((time.time_ns()//1000-start)/1000),per_thread])
-                  time.sleep(.4)
-                  p.stdin.close()
-                  p.wait(timeout=10)
-                  log=p.stderr.read().decode()
-                  assert p.returncode==0, log
-                  stamps = [(k,round((int(t)-start)/1e3,1)) for s,pid,t,k in (l.split() for l in log.splitlines() if l.startswith("stamp "))]
-                  print(case,trial,stamps[:8],flush=True)
-                  if trial == 1: print("cpu",case,timeline[:14])
+          assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+          out = Path("evidence/launches.txt")
+          while not Path("evidence/clept/open.jsonl").exists():
+              time.sleep(.025)
+          while True:
+              time.sleep(.003)
+              for proc in Path("/proc").glob("[0-9]*"):
+                  try:
+                      if (proc/"comm").read_text().strip() != "clept-window" or not (proc/"exe").readlink().is_relative_to(Path(os.environ["RUNNER_TEMP"])/"applications"/"clept"):
+                          continue
+                  except OSError:
+                      continue
+                  start = time.time()
+                  rows = []
+                  maps = set()
+                  while time.time()-start < 1 and proc.exists():
+                      now = round(time.time()*1e6)
+                      try:
+                          for thread in proc.glob("task/[0-9]*"):
+                              usage = (thread/"schedstat").read_text().split()
+                              state = (thread/"stat").read_text().split(") ",1)[-1].split()
+                              rows.append((now,proc.name,thread.name,(thread/"comm").read_text().strip(),state[0],(thread/"wchan").read_text().strip(),*usage[:2],state[7],state[9]))
+                          files = set(line.split()[-1] for line in (proc/"maps").read_text().splitlines() if "/" in line)
+                          for path in sorted(files-maps):
+                              rows.append((now,proc.name,"file",path))
+                          maps.update(files)
+                      except OSError:
+                          pass
+                      time.sleep(.003)
+                  with out.open("a") as fp:
+                      for row in rows:
+                          print(*row,file=fp)
+                  print("Observed picker",proc.name,len(rows),flush=True)
+                  raise SystemExit
           PY
-          HOME=$(mktemp -d)
-          XDG_RUNTIME_DIR=$(mktemp -d)
-          export HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE=x11
-          xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- bash -ec \
-            'openbox >/dev/null 2>&1 & sleep 1; /usr/bin/python3 diagnose.py'
       - name: Install X11 and application dependencies
         if: inputs.mode != 'packages' && runner.os == 'Linux'
         run: |
@@ -181,6 +131,12 @@ jobs:
           if [[ "$RUNNER_OS" == 'macOS' ]]; then
             caffeinate -di "${args[@]}"
           else
+            if [[ "$MODE" == measure ]]; then
+              echo "Instrumented launch. Exclude from rankings."
+              python3 "$RUNNER_TEMP/observe.py" &
+              observer=$!
+              trap 'kill "$observer" 2>/dev/null || true' EXIT
+            fi
             HOME=$(mktemp -d)
             XDG_RUNTIME_DIR=$(mktemp -d)
             export HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE=x11
