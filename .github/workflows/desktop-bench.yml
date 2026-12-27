@@ -101,23 +101,6 @@ jobs:
               "$@"
             ' desktop "${args[@]}"
           fi
-      - name: Check that Clept kept every copy
-        if: ${{ !cancelled() && inputs.mode == 'measure' && hashFiles('evidence/clept/app.log') != '' }}
-        env:
-          COUNT: ${{ matrix.count }}
-        run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-
-          history, = Path(os.environ["RUNNER_TEMP"]).glob("tmp*/clept/history")
-          saved = sum(1 for _ in history.glob("*/*.clip"))
-          Path("evidence/clept/saved.txt").write_text(f"{saved}\n")
-          expected = int(os.environ["COUNT"])
-          print(f"Clept retained {saved} of {expected} copies after restart")
-          if saved != expected:
-              raise SystemExit("Incomplete clipboard history")
-          PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

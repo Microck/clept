@@ -16,6 +16,11 @@ BASELINE = HERE / "baseline.json.gz"
 def measured(run, name, machine, count):
     gate.require(run["environment"] == machine, f"{name}: different machine or timer")
     gate.require(run["tool"] == name and run["count"] == count, f"{name}: wrong tool or length")
+    fill, = run["trials"]["fill"]
+    gate.require(gate.PLAN["gap_ms"] <= fill["shortest_ms"] <= fill["longest_ms"],
+                 f"{name}: clipboard writes too close together")
+    if name == "clept":
+        gate.require(run.get("saved") == count, f"Clept kept {run.get('saved')} of {count} copies")
     return gate.measure(run, floor_program="clept-bench")
 
 

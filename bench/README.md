@@ -108,9 +108,11 @@ With `desktop_build`, `desktop_mode` selects a package inventory, a setup check 
 
 The desktop timer reads the X11 root window on Ubuntu under Openbox and the main display on macOS. Times end when a screen capture returns. The same pixel judge, self-tests, trial counts, 300 ms copy intervals and recall checks apply. The artifacts include the last open and search frames as grayscale PGM files. Linux sums the private clean and dirty resident pages of the tool and its children. macOS sums their physical footprints. Compare memory only within a platform.
 
+On both desktops the timer waits 300 ms from each successful clipboard write before starting the next one. A slow write never shortens the next interval. The trials include the shortest and longest measured gaps. After a shortcut, a still screen cannot end the observation early. The timer waits up to five seconds for a change and counts the whole delay.
+
 On macOS the timer requests a fresh display frame from `SCScreenshotManager` for every sample. Reusing the last frame of an `SCStream` can miss a lone change after the display has gone quiet. The capture time counts for every application.
 
-After all Linux and macOS measurements, the workflow counts Clept's encrypted clip files in its disposable history. The ten recall checks can miss losses elsewhere in a long series of copies. A short count fails the job even if every requested clip came back. The artifact records only the count, never the history.
+Before ranking a Linux or macOS run, the driver counts Clept's encrypted clip files in its disposable history. The ten recall checks can miss losses elsewhere in a long series of copies. A short count fails the job even if every requested clip came back. The artifact records only the count, never the history.
 
 The settings come from `windows/tools.json` with these changes for the native releases.
 

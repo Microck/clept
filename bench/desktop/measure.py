@@ -18,7 +18,7 @@ from packages import EVIDENCE, HERE, runner
 
 sys.path.insert(0, str(HERE.parent))
 import gate
-from report import compare, previous
+from report import compare, measured, previous
 
 MAC = sys.platform == "darwin"
 TIMER = "clept-bench"
@@ -271,8 +271,12 @@ def exercise(applications, name, count, environment, check):
     info = gate.load(EVIDENCE / f"{name}.json")
     info.update(schema=1, count=count, plan=PLAN, items=items, keys=steps[0], focus=steps[1], pick=steps[2],
                 dismiss=steps[3], processes=sorted(programs), changed=tool["changed"])
+    if name == "clept":
+        history = Path(env["CLEPT_DIR"]) / "history"
+        info["saved"] = sum(1 for _ in history.glob("*/*.clip"))
+        print(f"Clept retained {info['saved']} of {count} copies after restart")
     (out / "run.json").write_text(json.dumps(info, indent=2))
-    print(gate.measure(gate.read_run(out), floor_program=TIMER), flush=True)
+    print(measured(gate.read_run(out), name, environment, count), flush=True)
 
 
 def main(target, mode, requested, rivals):

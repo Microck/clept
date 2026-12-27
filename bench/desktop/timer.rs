@@ -196,7 +196,8 @@ impl Screen {
                 change = Instant::now();
                 frames.push(Frame { ms, gray });
             }
-            if ms >= 5000. || (ms >= 1500. && change.elapsed() >= CALM) {
+            let can_finish_early = !frames.is_empty() || matches!(action, Action::Still);
+            if ms >= 5000. || (can_finish_early && ms >= 1500. && change.elapsed() >= CALM) {
                 break;
             }
             wait(1);
@@ -350,13 +351,15 @@ fn text(n: usize) -> CString {
 }
 
 fn fill(count: usize, gap_ms: u64) {
-    let start = Instant::now();
-    let mut latest = Duration::ZERO;
+    let mut previous = Instant::now();
+    let mut shortest = Duration::MAX;
+    let mut longest = Duration::ZERO;
     let mut pixels = vec![0u8; 640 * 360 * 4];
     for n in 0..count {
-        let due = Duration::from_millis(n as u64 * gap_ms);
-        while start.elapsed() < due {
-            wait(1);
+        // A clipboard write can stall for longer than a whole interval. Never
+        // catch up by overwriting it before a reader has had its turn.
+        if n != 0 {
+            wait(gap_ms);
         }
         if n % 10 == 9 {
             for (at, pixel) in pixels.chunks_exact_mut(4).enumerate() {
@@ -373,13 +376,20 @@ fn fill(count: usize, gap_ms: u64) {
         } else {
             assert!(unsafe { copy_text(text(n).as_ptr()) });
         }
-        latest = latest.max(start.elapsed() - due);
+        let written = Instant::now();
+        if n != 0 {
+            let gap = written - previous;
+            shortest = shortest.min(gap);
+            longest = longest.max(gap);
+        }
+        previous = written;
     }
     // X11 needs a live owner to answer selection requests for the last image.
     wait(2000);
     println!(
-        r#"{{"copied":{count},"gap_ms":{gap_ms},"latest_ms":{}}}"#,
-        latest.as_millis()
+        r#"{{"copied":{count},"gap_ms":{gap_ms},"shortest_ms":{},"longest_ms":{}}}"#,
+        shortest.as_millis(),
+        longest.as_millis()
     );
 }
 

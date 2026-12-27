@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import gate
+from desktop import report
 
 TRIALS = gate.load(Path(__file__).parent / "test-trials.json.gz")
 COMMIT = "0" * 40
@@ -66,6 +67,27 @@ class GateTest(unittest.TestCase):
         self.own["trials"]["open"][0]["drawn_ms"] = 9000.0
         after = gate.measure(self.own)
         self.assertEqual((after["open_first_ms"], after["open_ms"]), (9000.0, before["open_ms"]))
+
+    def test_native_ranking_requires_spaced_writes_and_complete_history(self):
+        run = self.own
+        count = run["count"]
+        run.update(tool="clept", saved=count)
+        for row in run["trials"]["floor"]:
+            row["top"] = "clept-bench"
+        fill, = run["trials"]["fill"]
+        fill.update(shortest_ms=300, longest_ms=614)
+
+        def measure():
+            return report.measured(run, "clept", run["environment"], count)
+
+        self.assertEqual(list(measure()), list(gate.METRICS))
+        fill["shortest_ms"] = 299
+        with self.assertRaisesRegex(ValueError, "too close together"):
+            measure()
+        fill["shortest_ms"] = 300
+        run["saved"] -= 1
+        with self.assertRaisesRegex(ValueError, f"kept {count - 1} of {count}"):
+            measure()
 
     def test_compares_only_with_the_rivals_of_the_same_processor(self):
         faster = self.rivals_on("Another")
