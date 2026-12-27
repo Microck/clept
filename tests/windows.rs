@@ -673,8 +673,17 @@ fn the_list_opens_where_the_user_types() {
     let _run = Running::start(Some(Settings { at_cursor: false, ..Settings::default() }));
     let field = Field::new(50);
     field.to_front();
-    let list = open();
+    hotkey();
+    let window = history_window().unwrap();
+    let list = place(window);
+    close_list();
     assert!((list.left + list.right - work.left - work.right).abs() <= 2, "not in the middle: {} to {}", list.left, list.right);
+    // A window manager can move the hidden list without changing the saved size.
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    assert_eq!(rect(open()), rect(list));
+    assert_ne!(unsafe { SetWindowPos(window, null_mut(), 10, 10, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) }, 0);
+    assert_ne!(rect(place(window)), rect(list));
+    assert_eq!(rect(open()), rect(list));
 }
 
 #[test]
