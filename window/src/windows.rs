@@ -34,6 +34,19 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
     let _ = window.with_raw_handle(|handle| {
         if let rune::raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw() {
             let hwnd = raw.hwnd.get() as _;
+            // Unranked 2x2 experiment on one disposable desktop. Remove after dispatch.
+            let mode = std::env::var("CLEPT_PRESENT_TRACE").unwrap_or_default();
+            if mode == "direct" || mode == "both" {
+                assert_ne!(unsafe { windows_sys::Win32::Graphics::Gdi::GdiSetBatchLimit(1) }, 0);
+            }
+            if mode == "client" || mode == "both" {
+                use windows_sys::Win32::Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY};
+                let policy = DWMNCRP_DISABLED;
+                let hr = unsafe {
+                    DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY as u32, (&raw const policy).cast(), size_of_val(&policy) as u32)
+                };
+                assert_eq!(hr, 0);
+            }
             let disabled = 1i32;
             unsafe {
                 DwmSetWindowAttribute(
