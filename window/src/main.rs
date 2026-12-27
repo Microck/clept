@@ -16,7 +16,6 @@ mod windows;
 mod settings;
 
 use std::cell::{Cell, RefCell};
-use std::sync::LazyLock;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,8 +25,8 @@ use clept::preview::Preview;
 use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
-    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Key, KeyEvent, KeyboardDispatch, Mods,
-    OwnedIcon, Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
+    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent, KeyboardDispatch, Mods,
+    Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
     text_input,
 };
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
@@ -81,33 +80,15 @@ const KEY: Keys = if cfg!(target_os = "macos") {
     Keys { pick: "Enter", pick_plain: "Shift+Enter", mark: "Tab", pin: "Ctrl+P", delete: "Del", settings: "Ctrl+," }
 };
 
-/// From assets/icons.
-struct Icons {
-    delete: OwnedIcon,
-    keyboard: OwnedIcon,
-    pin: OwnedIcon,
-    plain_text: OwnedIcon,
-    settings: OwnedIcon,
-    /// In a checkbox. Not from there, as it is only this.
-    tick: OwnedIcon,
-}
-
-/// Made once, as Rune draws an icon it has not seen before from its file.
-static ICONS: LazyLock<Icons> = LazyLock::new(|| {
-    // The files are black, and Rune gives an icon a colour only where the file leaves it open.
-    let icon = |name: &str, svg: &str| OwnedIcon::svg(name, svg.replace("#000", "currentColor"));
-    Icons {
-        delete: icon("delete", include_str!("../../assets/icons/delete.svg")),
-        keyboard: icon("keyboard", include_str!("../../assets/icons/keyboard.svg")),
-        pin: icon("pin", include_str!("../../assets/icons/pin.svg")),
-        plain_text: icon("plain-text", include_str!("../../assets/icons/plain-text.svg")),
-        settings: icon("settings", include_str!("../../assets/icons/settings.svg")),
-        tick: icon(
-            "tick",
-            r##"<svg viewBox="0 0 16 16" fill="none"><path d="M4.5 6.7L6.6 8.8L11.5 3.9" stroke="#000" stroke-width="2"/></svg>"##,
-        ),
-    }
-});
+static DELETE_ICON: Icon = Icon::svg("delete", include_str!("../../assets/icons/delete.svg"));
+static KEYBOARD_ICON: Icon = Icon::svg("keyboard", include_str!("../../assets/icons/keyboard.svg"));
+static PIN_ICON: Icon = Icon::svg("pin", include_str!("../../assets/icons/pin.svg"));
+static PLAIN_TEXT_ICON: Icon = Icon::svg("plain-text", include_str!("../../assets/icons/plain-text.svg"));
+static SETTINGS_ICON: Icon = Icon::svg("settings", include_str!("../../assets/icons/settings.svg"));
+static TICK_ICON: Icon = Icon::svg(
+    "tick",
+    r#"<svg viewBox="0 0 16 16" fill="none"><path d="M4.5 6.7L6.6 8.8L11.5 3.9" stroke="currentColor" stroke-width="2"/></svg>"#,
+);
 
 /// The colours of both windows, from docs/design/palette.md and windows.html.
 struct Colours {
@@ -718,8 +699,8 @@ fn view(s: &History, cx: &mut Cx<History>) -> El {
         .gap(2.0)
         .center_y()
         .child(field(s, &colours))
-        .child(button(&ICONS.keyboard, 32.0, "Keyboard shortcuts", "", colours.text, &colours).on_press(|s: &mut History| s.over = Some(Over::Shortcuts)))
-        .child(button(&ICONS.settings, 32.0, "Settings", KEY.settings, colours.text, &colours).on_press(|_: &mut History| tell(ToTray::OpenSettings)));
+        .child(button(&KEYBOARD_ICON, 32.0, "Keyboard shortcuts", "", colours.text, &colours).on_press(|s: &mut History| s.over = Some(Over::Shortcuts)))
+        .child(button(&SETTINGS_ICON, 32.0, "Settings", KEY.settings, colours.text, &colours).on_press(|_: &mut History| tell(ToTray::OpenSettings)));
     let window = col()
         .size(width, height)
         .fill(colours.ground)
@@ -772,7 +753,7 @@ fn grips(width: f32, height: f32) -> [El; 8] {
 }
 
 /// An icon that can be pressed. Its tooltip says what it does, and which key does the same.
-fn button(shows: &OwnedIcon, size: f32, name: &str, key: &str, ink: Color, colours: &Colours) -> El {
+fn button(shows: &'static Icon, size: f32, name: &str, key: &str, ink: Color, colours: &Colours) -> El {
     row()
         .key(name)
         .role("button")
@@ -827,7 +808,7 @@ fn shortcuts(s: &History, colours: &Colours) -> El {
 fn checkbox(on: bool, colours: &Colours) -> El {
     let checkbox = row().size(16.0, 16.0).radius(4.0);
     if on {
-        checkbox.fill(colours.accent).child(icon(&ICONS.tick, 16.0).color(colours.knob_on))
+        checkbox.fill(colours.accent).child(icon(&TICK_ICON, 16.0).color(colours.knob_on))
     } else {
         checkbox.border(1.0, colours.quiet)
     }
@@ -1055,7 +1036,7 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         return line.pr(10.0).children(marked).child(row_buttons(s, &clip, ink, colours));
     }
     if clip.pinned {
-        line = line.child(icon(&ICONS.pin, 14.0).color(quiet));
+        line = line.child(icon(&PIN_ICON, 14.0).color(quiet));
     }
     if !detail.is_empty() {
         line = line.child(text(detail).font(NUMBERS).color(quiet));
@@ -1067,12 +1048,12 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
 /// What the keys do to the highlighted row, for the row under the pointer.
 fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
     let Row { hash, pinned, .. } = *clip;
-    let button = |icon: &OwnedIcon, name: &str, key: &str| button(icon, 28.0, name, key, ink, colours);
+    let button = |icon: &'static Icon, name: &str, key: &str| button(icon, 28.0, name, key, ink, colours);
     let plain = (clip.kind == Kind::Text).then(|| {
-        button(&ICONS.plain_text, picks(s).1, KEY.pick_plain).on_press(move |s: &mut History| s.pick(vec![hash], true))
+        button(&PLAIN_TEXT_ICON, picks(s).1, KEY.pick_plain).on_press(move |s: &mut History| s.pick(vec![hash], true))
     });
-    let pins = button(&ICONS.pin, if pinned { "Unpin" } else { "Pin" }, KEY.pin);
-    let delete = button(&ICONS.delete, "Delete", KEY.delete);
+    let pins = button(&PIN_ICON, if pinned { "Unpin" } else { "Pin" }, KEY.pin);
+    let delete = button(&DELETE_ICON, "Delete", KEY.delete);
     row()
         .gap(2.0)
         .children(plain)
