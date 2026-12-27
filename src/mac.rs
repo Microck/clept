@@ -94,6 +94,31 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
+// Temporary disposable-VM measurements. Counters only, never clipboard data.
+pub fn sample(stage: &str) {
+    let pid = std::process::id();
+    let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+    let mut stats: libc::malloc_statistics_t = unsafe { std::mem::zeroed() };
+    let mut faults: libc::rusage = unsafe { std::mem::zeroed() };
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
+    unsafe {
+        let status = libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V0, (&raw mut usage).cast());
+        libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats);
+        libc::getrusage(libc::RUSAGE_SELF, &mut faults);
+        eprintln!("cache {pid} {ts} {stage} {status} {} {} {} {} {} {} {} {}", usage.ri_phys_footprint,
+            stats.size_in_use, stats.size_allocated, usage.ri_pageins, faults.ru_minflt, faults.ru_majflt,
+            usage.ri_user_time, usage.ri_system_time);
+    }
+}
+
+pub fn release_pages() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::malloc_zone_t, goal: usize) -> usize;
+    }
+    let released = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    eprintln!("free {released}");
+}
+
 pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: Prepare) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
@@ -195,6 +220,7 @@ impl Drop for Interaction {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
+    sample("shortcut");
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
@@ -417,6 +443,7 @@ impl Tray {
         // The menu already owns the event loop. Open a picker session only on demand.
         tray::set_hotkey();
         self.show_icon();
+        sample("icon");
         self.watch();
         if tray::hotkey_works() && first_run {
             // It names the hotkey, so the list would only say the same again.
@@ -429,7 +456,16 @@ impl Tray {
             let prepare = self.ivars().prepare;
             std::thread::spawn(move || {
                 if let Ok(bytes) = tray::store().list() {
+                    use std::os::fd::AsRawFd;
+                    sample("read");
+                    let exe = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+                    let advice = libc::radvisory { ra_offset: 0, ra_count: exe.metadata().unwrap().len() as i32 };
+                    let status = unsafe { libc::fcntl(exe.as_raw_fd(), libc::F_RDADVISE, &raw const advice) };
+                    eprintln!("advice {status}");
                     autoreleasepool(|_| prepare(bytes, settings().size));
+                    sample("prepared");
+                    release_pages();
+                    sample("rested");
                 }
             });
         }

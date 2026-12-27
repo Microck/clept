@@ -355,6 +355,8 @@ impl History {
             ToWindow::Show(Page::List(_)) => {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                #[cfg(target_os = "macos")]
+                clept::mac::sample("show");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -687,6 +689,8 @@ fn age(time: u64, now: u64) -> String {
 }
 
 fn view(s: &History, cx: &mut Cx<History>) -> El {
+    #[cfg(target_os = "macos")]
+    if s.open { clept::mac::sample("view"); }
     let (width, height) = cx.window_size();
     s.size.set((width, height));
     let dark = cx.system_dark();
@@ -1203,6 +1207,16 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
     }
     #[cfg(target_os = "macos")]
     window.close();
+    #[cfg(target_os = "macos")]
+    {
+        clept::mac::sample("retire");
+        std::thread::sleep(Duration::from_secs(2));
+        clept::mac::sample("idle");
+        rune::text::fonts::system_fonts::rest_platform();
+        clept::mac::sample("pruned");
+        clept::mac::release_pages();
+        clept::mac::sample("rested");
+    }
     #[cfg(not(target_os = "macos"))]
     window.quit();
 }
@@ -1231,7 +1245,14 @@ fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
 
 fn main() {
     #[cfg(target_os = "macos")]
-    clept::mac::run(run, |bytes, size| drop(prepare_layout(bytes, size)));
+    clept::mac::run(run, |bytes, size| {
+        let prepared = prepare_layout(bytes, size);
+        clept::mac::sample("laid");
+        drop(prepared);
+        clept::mac::sample("dropped");
+        rune::text::fonts::system_fonts::rest_platform();
+        clept::mac::sample("pruned");
+    });
     #[cfg(not(target_os = "macos"))]
     run();
 }
@@ -1319,7 +1340,10 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         .pointer_dispatch(PointerDispatch::Immediate)
         .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
     #[cfg(target_os = "macos")]
-    let app = app.script_fallback(*b"Hani", HAN_FONT);
+    let app = app.script_fallback(*b"Hani", HAN_FONT)
+        .on_window(|_| clept::mac::sample("window"))
+        .on_close(|_, _| clept::mac::sample("close"))
+        .on_frame_drawn(|rt| clept::mac::sample(if rt.state.open { "frame" } else { "hidden" }));
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
     // Send the frame before focus starts text services. Waiting for presentation
