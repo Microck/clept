@@ -292,6 +292,30 @@ pub struct WindowSession {
     pub shows: u64,
 }
 
+/// Xlib otherwise parses the whole Compose table each time the picker starts.
+/// Leave custom tables alone since their included files can change independently.
+#[cfg(target_os = "linux")]
+fn compose_cache() -> Option<std::path::PathBuf> {
+    use std::env::var_os;
+    use std::os::unix::fs::DirBuilderExt;
+
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XCOMPOSECACHE", "XCOMPOSEFILE"].iter().any(|key| var_os(key).is_some())
+        || std::env::home_dir()?.join(".XCompose").try_exists().ok()?
+    {
+        return None;
+    }
+    let runtime = std::path::PathBuf::from(var_os("XDG_RUNTIME_DIR")?);
+    // Xlib interprets an '=' as the start of a cache name override.
+    if !runtime.is_absolute() || runtime.as_os_str().as_encoded_bytes().contains(&b'=') {
+        return None;
+    }
+    let cache = runtime.join("clept-compose");
+    if !cache.is_dir() {
+        std::fs::DirBuilder::new().mode(0o700).create(&cache).ok()?;
+    }
+    Some(cache)
+}
+
 /// The tray's end.
 pub struct Picker {
     on_message: fn(u32, ToTray),
@@ -329,7 +353,12 @@ impl Picker {
             return Ok((child.id(), false));
         }
         let program = std::env::current_exe()?.with_file_name(format!("clept-window{}", std::env::consts::EXE_SUFFIX));
-        let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut picker = Command::new(program);
+        #[cfg(target_os = "linux")]
+        if let Some(cache) = compose_cache() {
+            picker.env("XCOMPOSECACHE", cache);
+        }
+        let mut child = picker.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
         let on_message = self.on_message;
         let id = child.id();
