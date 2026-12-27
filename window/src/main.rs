@@ -324,7 +324,10 @@ impl History {
                 windows::prepare_emoji(self, tx);
             }
             ToWindow::Prepare => {
-                self.prepare_fonts();
+                let sample = font_sample(&self.index, self.panel.settings.size.1.into());
+                if !sample.is_empty() {
+                    std::thread::spawn(move || prepare_fonts(&sample));
+                }
                 return false;
             }
             ToWindow::Preview { request, preview } => {
@@ -362,7 +365,7 @@ impl History {
                 self.move_to(0, tx);
                 // Start decoding the visible images while the OS places and focuses
                 // the window. Layout reuses these requests and adjusts for scale.
-                for (at, kind) in self.first_page(self.size.get().1) {
+                for (at, kind) in first_page(&self.index, self.size.get().1) {
                     if kind == Kind::Image {
                         self.preview(self.index.row(at), tx.scale());
                     }
@@ -414,42 +417,6 @@ impl History {
 
     fn height(&self, at: usize) -> f32 {
         if self.index.kind(self.index.matches()[at]) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
-    }
-
-    /// Include the last row even if only part of it fits.
-    fn first_page(&self, height: f32) -> impl Iterator<Item = (u32, Kind)> {
-        let room = height - FIELD_HEIGHT - 1.0;
-        self.index.matches().iter().scan(room, |left, &at| {
-            if *left <= 0.0 { return None }
-            let kind = self.index.kind(at);
-            *left -= if kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT };
-            Some((at, kind))
-        })
-    }
-
-    /// Rune's idle text preparation waits for a first frame. The hidden window
-    /// has none, so let a worker fault in the fallback fonts the list will use.
-    fn prepare_fonts(&self) {
-        let mut sample = String::new();
-        for (at, kind) in self.first_page(self.panel.settings.size.1.into()) {
-            if kind == Kind::Image { continue }
-            let row = self.index.row(at);
-            let label = describe(&row).0;
-            if !label.is_ascii() {
-                sample.push_str(label);
-                sample.push(' ');
-            }
-        }
-        if sample.is_empty() { return }
-        std::thread::spawn(move || {
-            let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
-            #[cfg(target_os = "macos")]
-            text.set_script_fallback(*b"Hani", HAN_FONT);
-            // Shaping alone leaves glyph outlines and colour strikes on disk.
-            text.glyphs(&sample, TEXT, 1.0, [0.0, 0.0], &mut Vec::new());
-            #[cfg(windows)]
-            windows::prefetch_mapped_fonts();
-        });
     }
 
     fn move_to(&mut self, at: usize, tx: &mut Tx) {
@@ -967,6 +934,43 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
     col().key("list").grow(1.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(rows).scroll_bar_styled(scroll_bar(&colours(dark)))
 }
 
+/// Include the last row even if only part of it fits.
+fn first_page(index: &Index, height: f32) -> impl Iterator<Item = (u32, Kind)> {
+    let room = height - FIELD_HEIGHT - 1.0;
+    index.matches().iter().scan(room, |left, &at| {
+        if *left <= 0.0 { return None }
+        let kind = index.kind(at);
+        *left -= if kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT };
+        Some((at, kind))
+    })
+}
+
+fn font_sample(index: &Index, height: f32) -> String {
+    let mut sample = String::new();
+    for (at, kind) in first_page(index, height) {
+        if kind == Kind::Image { continue }
+        let label = describe(&index.row(at)).0;
+        if !label.is_ascii() {
+            sample.push_str(label);
+            sample.push(' ');
+        }
+    }
+    sample
+}
+
+/// Rune's idle text preparation waits for a first frame. Run on a worker
+/// so the system can load the same fonts without opening the picker.
+fn prepare_fonts(sample: &str) {
+    if sample.is_empty() { return }
+    let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
+    #[cfg(target_os = "macos")]
+    text.set_script_fallback(*b"Hani", HAN_FONT);
+    // Shaping alone leaves glyph outlines and colour strikes on disk.
+    text.glyphs(sample, TEXT, 1.0, [0.0, 0.0], &mut Vec::new());
+    #[cfg(windows)]
+    windows::prefetch_mapped_fonts();
+}
+
 /// What a clip is called, and what more there is to say when that is not its whole text.
 fn describe<'a>(clip: &Row<'a>) -> (&'a str, String) {
     match clip.kind {
@@ -1185,7 +1189,7 @@ pub(crate) const FONTS: &[&[u8]] = &[
 
 fn main() {
     #[cfg(target_os = "macos")]
-    clept::mac::run(run);
+    clept::mac::run(run, |index, height| prepare_fonts(&font_sample(index, height)));
     #[cfg(not(target_os = "macos"))]
     run();
 }
@@ -1569,6 +1573,19 @@ mod tests {
         list.state.hide();
         assert!(!list.update_if(|s, tx| s.receive(answer(request), tx)));
         assert!(list.state.previews.borrow().is_empty());
+    }
+
+    #[test]
+    fn font_preparation_stops_after_the_last_visible_label() {
+        let store = Store::memory();
+        for label in ["off screen 文", "見える", "plain", "café"] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: label.into(), formats: vec![("text".into(), label.into())] };
+            store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
+        }
+        let index = Index::from_bytes(store.list().unwrap());
+        let two = super::FIELD_HEIGHT + 1.0 + super::ROW_HEIGHT * 2.0;
+        assert_eq!(super::font_sample(&index, two), "café ");
+        assert_eq!(super::font_sample(&index, two + 1.0), "café 見える ");
     }
 
     #[test]

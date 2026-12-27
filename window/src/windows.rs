@@ -16,7 +16,7 @@ pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {
     if EMOJI.get().is_some() {
         return;
     }
-    let mut page = history.first_page(history.size.get().1);
+    let mut page = super::first_page(&history.index, history.size.get().1);
     let needs_emoji = page.any(|(at, _)| {
         let preview = history.index.row(at).preview;
         !preview.is_ascii() && preview.chars().any(is_pictographic)

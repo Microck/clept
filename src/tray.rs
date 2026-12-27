@@ -49,7 +49,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn store() -> Arc<Store> {
+pub(crate) fn store() -> Arc<Store> {
     lock(&STORE).clone().expect("start opens it first")
 }
 
