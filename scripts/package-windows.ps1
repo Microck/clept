@@ -8,7 +8,7 @@ $compiler = 'nightly-2026-12-26'
 $target = 'x86_64-pc-windows-msvc'
 rustup toolchain install $compiler --profile minimal -c rust-src --no-self-update
 cargo "+$compiler" build --release --locked --target $target -p clept -p clept-window `
-    -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size `
+    '-Zbuild-std=std,panic_abort' -Zbuild-std-features=optimize_for_size `
     --config 'target.x86_64-pc-windows-msvc.rustflags=["-Cpanic=immediate-abort","-Zunstable-options","-Zlocation-detail=none"]'
 
 $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'clept' }).version
