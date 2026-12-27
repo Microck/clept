@@ -4,7 +4,8 @@
 //! what the tray sends. The tray has the history, and it alone touches the clipboard: on Linux a copy
 //! lives only as long as the program that made it.
 //!
-//! The process stays ready between nearby uses. It ends when the tray's pipe closes.
+//! The picker stays ready between nearby uses. On macOS the menu bar owns the event loop, so
+//! closing a session drops just the picker. On Windows and Linux its process exits.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -202,7 +203,7 @@ struct Idle {
 impl Idle {
     const KEEP: Duration = Duration::from_secs(15);
 
-    fn start() -> Option<Idle> {
+    fn start(shows: u64) -> Option<Idle> {
         // The Wayland input method must stay connected between uses.
         #[cfg(target_os = "linux")]
         if *linux::WAYLAND {
@@ -210,7 +211,7 @@ impl Idle {
         }
         let (timer, ticks) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut next = Ok((0, Idle::KEEP));
+            let mut next = Ok((shows, Idle::KEEP));
             while let Ok((shows, delay)) = next {
                 next = match ticks.recv_timeout(delay) {
                     Ok(reset) => Ok(reset),
@@ -222,7 +223,7 @@ impl Idle {
                 };
             }
         });
-        Some(Idle { shows: 0, timer })
+        Some(Idle { shows, timer })
     }
 }
 
@@ -315,13 +316,6 @@ impl History {
                     self.query.clear();
                 }
                 self.search();
-            }
-            #[cfg(target_os = "macos")]
-            ToWindow::Retire => {
-                self.index = Index::default();
-                self.programs = Vec::new();
-                self.query.clear();
-                return false;
             }
             ToWindow::Prepare => {
                 self.prepare_fonts();
@@ -1162,6 +1156,9 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
             changed
         });
     }
+    #[cfg(target_os = "macos")]
+    window.close();
+    #[cfg(not(target_os = "macos"))]
     window.quit();
 }
 
@@ -1181,7 +1178,7 @@ fn main() {
     run();
 }
 
-fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
+fn run(#[cfg(target_os = "macos")] sessions: mpsc::Receiver<clept::picker::WindowSession>) {
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]
@@ -1200,78 +1197,98 @@ fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
     // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
     // megabytes for as long as the window is loaded (docs/build-record.md).
     rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| {
-        let points = |(width, height): (u16, u16)| (f32::from(width), f32::from(height));
-        // Until the settings come, and then it need not change for most.
-        let mut spec = AppSpec::new("Clept", points(Settings::default().size), || unreachable!("App::init makes the state"), view);
-        spec.fonts = FONTS;
-        let app = App::new(spec);
-        let me = app.handle();
-        let app = app
-            .init({
-                let me = me.clone();
-                move || {
-                    let mut history = History::new(Box::new(move || me.hide()));
-                    history.idle = Idle::start();
-                    history
-                }
-            })
-            .cpu_first(CpuFirst::Only)
-            .keep_running()
-            // Let Rune retire every idle worker between bursts of activity.
-            .task_pool_keep_threads(0)
-            // Everything in the settings can be used with keys. macOS by default has that only for text fields.
-            .tab_visits_controls(true)
-            // A second shortcut arrives through the tray. Commit navigation on
-            // receipt so the next frame cannot replay it after the shortcut.
-            .keyboard_dispatch(KeyboardDispatch::Immediate)
-            // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
-            // would follow a pointer that no longer holds it.
-            .pointer_dispatch(PointerDispatch::Immediate)
-            .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
-        #[cfg(target_os = "macos")]
-        let app = app.script_fallback(*b"Hani", HAN_FONT)
-            .release_gpu_when_closed()
-            .on_reopen(|_, _, _| { clept::mac::open_list(); true })
-            .on_quit(|_, _| clept::mac::quit());
-        // Windows starts text services when the picker takes focus. Give
-        // DWM the frame first so it can present it while those services start.
-        #[cfg(windows)]
-        let app = app.on_frame_drawn({
-            let list = me.clone();
-            move |rt| {
-                if rt.state.focus_after_paint.take() && rt.state.open {
-                    list.focus();
-                }
-            }
-        });
-        #[cfg(target_os = "macos")]
-        std::thread::spawn(move || listen(me, input));
         #[cfg(not(target_os = "macos"))]
-        std::thread::spawn(move || listen(me));
-        // Keep the launcher's nonactivating panel and full-screen Spaces policy.
-        // Rune retains launcher windows on hide, even with release_gpu_when_closed.
+        { [picker("clept")] }
+
         #[cfg(target_os = "macos")]
-        let options = WindowOptions::launcher_panel().macos(|mut panel| {
-            let spaces = panel.panel_collection_behavior();
-            panel.launcher = false;
-            panel.collection_behavior(spaces)
-        });
-        #[cfg(not(target_os = "macos"))]
-        let options = WindowOptions::default()
-            .visible(false)
-            .borderless(true)
-            .always_on_top(true)
-            // This popup closes on blur. Keep it out of Alt+Tab and the taskbar without
-            // asking Explorer to remove its button every time it opens.
-            .windows(|w| w.tool_window(true));
-        let options = options.resizable(true).min_size(points(SIZE_MIN));
-        // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
-        #[cfg(target_os = "linux")]
-        let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
-        #[cfg(windows)]
-        let app = app.on_window(windows::prepare_picker);
-        [WindowSpec::from_app("clept", app).options(options)]
+        {
+            let tray = App::new(AppSpec::new("Clept", (1.0, 1.0), || (), |_, _| el()))
+                .windowless()
+                .task_pool_keep_threads(0)
+                .on_reopen(|_, _, _| { clept::mac::open_list(); true })
+                .on_quit(|_, _| clept::mac::quit());
+            let owner = tray.handle();
+            std::thread::spawn(move || {
+                for (id, session) in sessions.into_iter().enumerate() {
+                    owner.update_if(move |_, _| {
+                        // A new shortcut can already be queued while the previous window closes.
+                        rune::open_window(picker(format!("picker-{id}"), session));
+                        false
+                    });
+                }
+                owner.quit();
+            });
+            [WindowSpec::from_app("tray", tray)]
+        }
     });
+}
+
+fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::picker::WindowSession) -> WindowSpec<History> {
+    #[cfg(target_os = "macos")]
+    let shows = session.shows;
+    #[cfg(not(target_os = "macos"))]
+    let shows = 0;
+    let points = |(width, height): (u16, u16)| (f32::from(width), f32::from(height));
+    // Until the settings come, and then it need not change for most.
+    let mut spec = AppSpec::new("Clept", points(Settings::default().size), || unreachable!("App::init makes the state"), view);
+    spec.fonts = FONTS;
+    let app = App::new(spec);
+    let me = app.handle();
+    let app = app
+        .init({
+            let me = me.clone();
+            move || {
+                let mut history = History::new(Box::new(move || me.hide()));
+                history.idle = Idle::start(shows);
+                history
+            }
+        })
+        .cpu_first(CpuFirst::Only)
+        // Everything in the settings can be used with keys. macOS by default has that only for text fields.
+        .tab_visits_controls(true)
+        // A second shortcut arrives through the tray. Commit navigation on
+        // receipt so the next frame cannot replay it after the shortcut.
+        .keyboard_dispatch(KeyboardDispatch::Immediate)
+        // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
+        // would follow a pointer that no longer holds it.
+        .pointer_dispatch(PointerDispatch::Immediate)
+        .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
+    #[cfg(target_os = "macos")]
+    let app = app.script_fallback(*b"Hani", HAN_FONT);
+    #[cfg(not(target_os = "macos"))]
+    let app = app.keep_running().task_pool_keep_threads(0);
+    // Windows starts text services when the picker takes focus. Give
+    // DWM the frame first so it can present it while those services start.
+    #[cfg(windows)]
+    let app = app.on_frame_drawn({
+        let list = me.clone();
+        move |rt| {
+            if rt.state.focus_after_paint.take() && rt.state.open {
+                list.focus();
+            }
+        }
+    });
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(move || listen(me, session.input));
+    #[cfg(not(target_os = "macos"))]
+    std::thread::spawn(move || listen(me));
+    #[cfg(target_os = "macos")]
+    let options = WindowOptions::launcher_panel();
+    #[cfg(not(target_os = "macos"))]
+    let options = WindowOptions::default()
+        .visible(false)
+        .borderless(true)
+        .always_on_top(true)
+        // This popup closes on blur. Keep it out of Alt+Tab and the taskbar without
+        // asking Explorer to remove its button every time it opens.
+        .windows(|w| w.tool_window(true));
+    let options = options.resizable(true).min_size(points(SIZE_MIN));
+    // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
+    #[cfg(target_os = "linux")]
+    let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
+    #[cfg(windows)]
+    let app = app.on_window(windows::prepare_picker);
+    WindowSpec::from_app(key, app).options(options)
 }
 
 #[cfg(test)]

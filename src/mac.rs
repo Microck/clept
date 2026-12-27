@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use block2::RcBlock;
 use clept::palette::CLEPT;
-use clept::picker::{ToTray, ToWindow};
+use clept::picker::{ToTray, WindowSession};
 use clept::settings::{Hotkey, HotkeyKey, Program};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -94,7 +94,7 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
-pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
+pub fn run(start: impl FnOnce(Receiver<WindowSession>)) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
     if arguments.next().as_deref() == Some(palette::ARGUMENT) {
@@ -107,7 +107,7 @@ pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
         return show_running();
     }
     let tray = Tray::new(main);
-    let (to_tray, to_window) = tray::connect();
+    let (to_tray, sessions) = tray::connect();
     TO_TRAY.set(to_tray).unwrap();
     // Rune installs its own application delegate. Observe launch to set up the menu.
     let center = NSNotificationCenter::defaultCenter();
@@ -116,7 +116,7 @@ pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
             &tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
         );
     }
-    start(to_window);
+    start(sessions);
     unsafe { center.removeObserver(&tray) };
 }
 

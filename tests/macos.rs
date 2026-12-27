@@ -394,6 +394,10 @@ fn the_shortcut_reopens_after_the_hidden_window_exits() {
     let number = panel().unwrap().number;
     press(&[ESCAPE]);
     until_closed();
+    assert_eq!(hotkey(), before);
+    assert_eq!(panel().unwrap().number, number, "a quick reopen should reuse the panel");
+    press(&[ESCAPE]);
+    until_closed();
     wait(3_000);
     until("the idle panel to be destroyed", || {
         window_list(CGWindowListOption::OptionAll).iter().all(|w| w.number != number).then_some(())

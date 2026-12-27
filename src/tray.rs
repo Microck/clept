@@ -113,7 +113,7 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn connect() -> (std::sync::mpsc::Sender<ToTray>, std::sync::mpsc::Receiver<ToWindow>) {
+pub fn connect() -> (std::sync::mpsc::Sender<ToTray>, std::sync::mpsc::Receiver<clept::picker::WindowSession>) {
     lock(&PICKER).connect()
 }
 

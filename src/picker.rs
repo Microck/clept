@@ -19,8 +19,6 @@ pub enum ToWindow {
     List(Vec<u8>),
     /// The tray has finished loading its initial history and no shortcut is waiting.
     Prepare,
-    #[cfg(target_os = "macos")]
-    Retire,
     /// The answer to ToTray::Preview. None when the clip has none.
     Preview { request: PreviewRequest, preview: Option<Preview> },
     Settings(Panel),
@@ -172,8 +170,6 @@ impl ToWindow {
         match self {
             ToWindow::List(index) => send(out, format!("list {}", index.len()), index),
             ToWindow::Prepare => send(out, "prepare".into(), &[]),
-            #[cfg(target_os = "macos")]
-            ToWindow::Retire => send(out, "retire".into(), &[]),
             ToWindow::Preview { request, preview: None } => send(out, format!("no-preview {request}"), &[]),
             ToWindow::Preview { request, preview: Some(Preview { size, rgba }) } => {
                 send(out, format!("preview {request} {} {}", size.0, size.1), rgba)
@@ -199,8 +195,6 @@ impl ToWindow {
         Ok(match words.0.next() {
             Some("list") => ToWindow::List(words.rest(input)?),
             Some("prepare") => ToWindow::Prepare,
-            #[cfg(target_os = "macos")]
-            Some("retire") => ToWindow::Retire,
             Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
                 let request = words.preview_request()?;
@@ -290,6 +284,14 @@ impl ToTray {
     }
 }
 
+/// One Mac picker lives until the tray closes its channel. The count survives
+/// the window so a late idle notification cannot retire a newer one.
+#[cfg(target_os = "macos")]
+pub struct WindowSession {
+    pub input: Receiver<ToWindow>,
+    pub shows: u64,
+}
+
 /// The tray's end.
 pub struct Picker {
     on_message: fn(u32, ToTray),
@@ -298,7 +300,7 @@ pub struct Picker {
     #[cfg(target_os = "macos")]
     window: Option<Sender<ToWindow>>,
     #[cfg(target_os = "macos")]
-    attached: bool,
+    sessions: Option<Sender<WindowSession>>,
     shows: u64,
     list: ListCursor,
 }
@@ -313,7 +315,7 @@ impl Picker {
             #[cfg(target_os = "macos")]
             window: None,
             #[cfg(target_os = "macos")]
-            attached: false,
+            sessions: None,
         }
     }
 
@@ -375,8 +377,8 @@ impl Picker {
         let show = matches!(message, ToWindow::Show(_));
         #[cfg(target_os = "macos")]
         {
-            if !self.attached { return Ok(()) }
-            self.window.as_ref().expect("connected before launch").send(message).map_err(|_| ErrorKind::BrokenPipe)?;
+            let Some(window) = &self.window else { return Ok(()) };
+            window.send(message).map_err(|_| ErrorKind::BrokenPipe)?;
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -392,10 +394,10 @@ impl Picker {
 
 #[cfg(target_os = "macos")]
 impl Picker {
-    pub fn connect(&mut self) -> (Sender<ToTray>, Receiver<ToWindow>) {
+    pub fn connect(&mut self) -> (Sender<ToTray>, Receiver<WindowSession>) {
         let (send, receive) = channel();
         let (give, listen) = channel();
-        self.window = Some(send);
+        self.sessions = Some(send);
         let on_message = self.on_message;
         std::thread::spawn(move || {
             for message in listen {
@@ -406,15 +408,20 @@ impl Picker {
     }
 
     pub fn load(&mut self) -> Result<(u32, bool), Error> {
-        let new = !std::mem::replace(&mut self.attached, true);
+        let new = self.window.is_none();
+        if new {
+            let (send, input) = channel();
+            let session = WindowSession { input, shows: self.shows };
+            self.sessions.as_ref().expect("connected before launch").send(session).map_err(|_| ErrorKind::BrokenPipe)?;
+            self.window = Some(send);
+            self.list = ListCursor::default();
+        }
         Ok((std::process::id(), new))
     }
 
     pub fn retire(&mut self, shows: u64) {
         if self.shows == shows {
-            self.send(ToWindow::Retire).ok();
-            self.list = ListCursor::default();
-            self.attached = false;
+            self.window = None;
         }
     }
 }
@@ -422,6 +429,28 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_late_idle_message_cannot_close_a_reopened_picker() {
+        let mut picker = Picker::new(|_, _| {});
+        let (_tray, sessions) = picker.connect();
+        let show = ToWindow::Show(Page::List(None));
+        picker.load().unwrap();
+        let first = sessions.try_recv().unwrap();
+        picker.send(show.clone()).unwrap();
+        picker.retire(first.shows + 1);
+        assert_eq!(first.input.try_recv().unwrap(), show);
+        assert_eq!(first.input.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+
+        picker.load().unwrap();
+        let next = sessions.try_recv().unwrap();
+        assert_eq!(next.shows, first.shows + 1);
+        picker.send(show.clone()).unwrap();
+        picker.retire(first.shows + 1);
+        assert!(!picker.load().unwrap().1);
+        assert_eq!(next.input.try_recv().unwrap(), show);
+    }
 
     #[test]
     fn messages_survive_the_pipe() {
