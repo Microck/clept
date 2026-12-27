@@ -67,7 +67,7 @@ try {
         $samples = & $timer open $tool.keys 21 "$work\open.bmp"
         if ($LASTEXITCODE) { throw 'Open failed' }
         $samples | Write-Output
-        $rows = @($samples | ConvertFrom-Json)
+        $rows = @($samples | ForEach-Object { $_ | ConvertFrom-Json })
         if ($rows.Count -ne 21 -or ($rows | Where-Object {
             $null -eq $_.drawn_ms -or $null -eq $_.escapes -or $_.top -notlike 'clept-window.exe/*'
         })) { throw "Could not verify every open of $variant" }
