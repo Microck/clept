@@ -80,8 +80,6 @@ pub fn front_changed() {
 }
 
 pub fn run() {
-    super::footprint("worker");
-    let mut last = Instant::now();
     let (wish, wishes) = channel();
     WISHES.get_or_init(|| wish);
     let pasteboard = NSPasteboard::generalPasteboard();
@@ -98,8 +96,6 @@ pub fn run() {
         autoreleasepool(|_| {
             let generation = clipboard.pasteboard.changeCount();
             if generation != clipboard.seen.get() {
-                eprintln!("observe {} {} {} {}", generation, generation - clipboard.seen.get(), last.elapsed().as_micros(), next.elapsed().as_micros());
-                last = start;
                 let (_, last) = burst.get_or_insert_with(|| (Activity::begin(ns_string!("Record clipboard changes")), start));
                 *last = start;
                 clipboard.look(generation);
@@ -128,20 +124,16 @@ impl Clipboard {
     /// Saves a new copy only after the pasteboard and its privacy marks have settled.
     fn look(&self, mut generation: isize) {
         for _ in 0..RETRIES {
-            let start=Instant::now();
             self.seen.set(generation);
             // Capture the source before the user switches apps. A new copy needs its own
             // source and a full settling interval, even on the last attempt.
             let sources = self.sources();
-            let source = start.elapsed().as_micros();
             std::thread::sleep(SETTLE);
-            let waited=start.elapsed().as_micros();
             if PAUSED.load(Relaxed) {
                 return;
             }
             let clip = self.read();
             generation = self.pasteboard.changeCount();
-            eprintln!("took {} {} {source} {waited} {}", self.seen.get(), generation, start.elapsed().as_micros());
             if generation != self.seen.get() {
                 continue;
             }
@@ -154,7 +146,6 @@ impl Clipboard {
                 return;
             }
             save(&clip);
-            eprintln!("saved {generation} {}", start.elapsed().as_micros());
             return;
         }
     }

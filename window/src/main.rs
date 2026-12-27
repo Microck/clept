@@ -316,11 +316,8 @@ impl History {
             }
             #[cfg(target_os = "macos")]
             ToWindow::Retire => {
-                clept::mac::footprint("retire");
                 self.index = Index::default();
                 self.programs = Vec::new();
-                clept::mac::footprint("empty");
-                clept::mac::footprint("released");
                 self.query.clear();
                 return false;
             }
@@ -344,8 +341,6 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
-                #[cfg(target_os = "macos")]
-                clept::mac::footprint("show");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -372,8 +367,6 @@ impl History {
     }
 
     fn hide(&mut self) {
-        #[cfg(target_os = "macos")]
-        clept::mac::footprint("hide");
         self.open = false;
         (self.close)();
         // Drop the pixels and stop decoding rows that will never use them.
@@ -1234,8 +1227,6 @@ fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
         #[cfg(target_os = "macos")]
         let app = app.script_fallback(*b"Hani", HAN_FONT)
             .release_gpu_when_closed()
-            .on_window(|_| clept::mac::footprint("window"))
-            .on_frame_drawn(|_| clept::mac::footprint("frame"))
             .on_reopen(|_, _, _| { clept::mac::open_list(); true })
             .on_quit(|_, _| clept::mac::quit());
         // Windows starts text services when the picker takes focus. Give
