@@ -1,11 +1,29 @@
 //! Presentation and memory use of the Windows list.
 
 use std::mem::size_of_val;
+use std::sync::OnceLock;
 
+use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
+
+/// Rune normally discovers the Windows emoji face after the first frame. If the
+/// first page needs it, map the same system file before laying out those rows.
+pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {
+    static EMOJI: OnceLock<Option<rune::text::FontBlob>> = OnceLock::new();
+    if EMOJI.get().is_some() {
+        return;
+    }
+    let mut page = history.first_page(history.size.get().1);
+    if page.any(|(at, _)| history.index.row(at).preview.chars().any(is_pictographic))
+        && let Some(font) = EMOJI.get_or_init(|| blobs::load_blob(&windows_fast_path::fonts_dir().join("seguiemj.ttf")))
+        && let Some(family) = tx.add_static_font(font.as_ref()).first()
+    {
+        tx.set_emoji_family(Some(family));
+    }
+}
 
 /// Rune keeps the list concealed until it has painted it. Let that first frame appear at once.
 pub fn prepare_picker(window: &rune::WindowHandle) {

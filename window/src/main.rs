@@ -312,6 +312,8 @@ impl History {
                     self.query.clear();
                 }
                 self.search();
+                #[cfg(windows)]
+                windows::prepare_emoji(self, tx);
             }
             ToWindow::Prepare => {
                 self.prepare_fonts();
