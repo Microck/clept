@@ -342,8 +342,6 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
-                #[cfg(target_os = "macos")]
-                clept::mac::milestone("show");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -370,21 +368,6 @@ impl History {
     }
 
     fn hide(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            clept::mac::milestone("hide");
-            static DRAWN: std::sync::Once = std::sync::Once::new();
-            if self.open {
-                DRAWN.call_once(|| {
-                    let marks = rune::marks::marks();
-                    if let Some(&(_, start)) = marks.iter().find(|(k, _)| *k == "clept.main") {
-                        for (k, t) in marks {
-                            eprintln!("marks {} {k} {}", std::process::id(), t.saturating_duration_since(start).as_micros());
-                        }
-                    }
-                });
-            }
-        }
         self.open = false;
         (self.close)();
         // Drop the pixels and stop decoding rows that will never use them.
@@ -1166,8 +1149,6 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
                     let opened = put(&list, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     tx.request_urgent_frame();
-                    #[cfg(target_os = "macos")]
-                    clept::mac::milestone("placed");
                     #[cfg(windows)]
                     if list.is_minimized() != Some(true) {
                         s.focus_after_paint.set(true);
@@ -1182,12 +1163,6 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
     }
     #[cfg(target_os = "macos")]
     window.close();
-    #[cfg(target_os = "macos")]
-    {
-        clept::mac::milestone("retire");
-        std::thread::sleep(Duration::from_secs(2));
-        clept::mac::milestone("idle");
-    }
     #[cfg(not(target_os = "macos"))]
     window.quit();
 }
@@ -1203,10 +1178,7 @@ pub(crate) const FONTS: &[&[u8]] = &[
 
 fn main() {
     #[cfg(target_os = "macos")]
-    rune::marks::mark("clept.main");
-    #[cfg(target_os = "macos")]
     clept::mac::run(run);
-
     #[cfg(not(target_os = "macos"))]
     run();
 }
@@ -1247,10 +1219,8 @@ fn run(#[cfg(target_os = "macos")] sessions: mpsc::Receiver<clept::picker::Windo
             let owner = tray.handle();
             std::thread::spawn(move || {
                 for (id, session) in sessions.into_iter().enumerate() {
-                    clept::mac::milestone("session");
                     owner.update_if(move |_, _| {
                         // A new shortcut can already be queued while the previous window closes.
-                        clept::mac::milestone("make");
                         rune::open_window(picker(format!("picker-{id}"), session));
                         false
                     });
@@ -1280,8 +1250,6 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         .init({
             let me = me.clone();
             move || {
-                #[cfg(target_os = "macos")]
-                clept::mac::milestone("state");
                 let mut history = History::new(Box::new(move || me.hide()));
                 history.idle = Idle::start(shows);
                 history
@@ -1298,9 +1266,7 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         .pointer_dispatch(PointerDispatch::Immediate)
         .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
     #[cfg(target_os = "macos")]
-    let app = app.script_fallback(*b"Hani", HAN_FONT)
-        .on_window(|_| clept::mac::milestone("window"))
-        .on_frame_drawn(|rt| clept::mac::milestone(if rt.state.open { "frame" } else { "hidden" }));
+    let app = app.script_fallback(*b"Hani", HAN_FONT);
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
     // Send the frame before focus starts text services. Waiting for presentation
