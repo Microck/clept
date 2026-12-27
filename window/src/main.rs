@@ -246,7 +246,7 @@ struct History {
     /// Where the pointer was, as Windows also reports it when it did not move.
     pointer: Option<(f32, f32)>,
     over: Option<Over>,
-    /// The width and height of the list when it was last drawn.
+    /// The saved size until the first layout, then the size Rune drew.
     size: Cell<(f32, f32)>,
     /// The size before the user first dragged an edge since the list opened. macOS moves an edge without
     /// telling the grips, so there it is the size that the list opened with.
@@ -323,6 +323,10 @@ impl History {
                 asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
             }
             ToWindow::Settings(panel) => {
+                if self.size.get() == (0.0, 0.0) {
+                    let (width, height) = panel.settings.size;
+                    self.size.set((width.into(), height.into()));
+                }
                 for program in &panel.programs {
                     if !self.programs.iter().any(|existing| existing.file.eq_ignore_ascii_case(&program.file)) {
                         self.programs.push(program.clone());
@@ -1547,7 +1551,6 @@ mod tests {
 
     #[test]
     fn preview_work_starts_on_open_and_stays_within_the_first_page() {
-        let mut list = list((560.0, 240.0));
         let store = Store::memory();
         let clip = Clip { kind: Kind::Image, size: (64, 64), text: String::new(), formats: vec![("png".into(), vec![1, 2, 3])] };
         for i in 1..=12 {
@@ -1555,13 +1558,24 @@ mod tests {
             image.formats[0].1.push(i);
             store.save(&image, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
         }
+        // A newly started picker can receive the shortcut before its first layout.
+        let mut list = Runtime::new(History::new(Box::new(|| ())), view, (1120.0, 240.0), Env::default());
+        let mut panel = super::Panel::default();
+        panel.settings.size = (1120, 240);
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel), tx));
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
+        list.update_if(show);
+        let pending = list.state.previews.get_mut();
+        assert_eq!(pending.len(), 3);
+        assert!(pending.iter().all(|asked| asked.request.fit == (320, 56)));
+        list.state.hide();
         assert!(!list.update_if(|s, tx| s.receive(ToWindow::Prepare, tx)));
         list.frame(0.0);
         assert!(!list.state.open);
         assert_eq!(list.state.index.matches().len(), 12);
         assert!(list.state.previews.borrow().is_empty());
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
+        list.update_if(show);
         // Two pictures and part of the third fit below the field before the first frame.
         let hashes: Vec<_> = list.state.previews.borrow().iter().map(|asked| asked.request.hash).collect();
         assert_eq!(hashes, [0, 1, 2].map(|i| list.state.row(i).hash));
