@@ -1,6 +1,6 @@
 //! The history window: a search field over the list of clips. settings.rs is the other window.
 //!
-//! The tray program starts it, and they talk through its pipes (src/picker.rs). The window only shows
+//! The tray starts it and sends updates (src/picker.rs). The window only shows
 //! what the tray sends. The tray has the history, and it alone touches the clipboard: on Linux a copy
 //! lives only as long as the program that made it.
 //!
@@ -1135,17 +1135,15 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 
 }
 
 /// Follows the tray until its pipe closes.
-fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
+#[cfg(not(target_os = "macos"))]
+fn listen(window: AppHandle<History>) {
     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
     #[cfg(target_os = "linux")]
     let hosted = linux::List::start();
-    #[cfg(not(target_os = "macos"))]
     let mut pipe = std::io::stdin().lock();
-    #[cfg(not(target_os = "macos"))]
-    let input = std::iter::from_fn(|| ToWindow::receive(&mut pipe).ok());
     #[cfg(target_os = "linux")]
     let mut first_height = Some(Settings::default().size.1);
-    for message in input {
+    while let Ok(message) = ToWindow::receive(&mut pipe) {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
         // Resolve first-page fonts while Rune connects to the display. Move the
@@ -1164,35 +1162,36 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
                 _ => {}
             }
         }
-        let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
-        let list = window.clone();
-        window.update_if(move |s, tx| {
-            let changed = s.receive(message, tx);
-            if let Some(spot) = shows {
-                // Asked for again while it is open, it stays, as its own text cursor is the one in use.
-                // Rune's `open` would also give it back the size it had before a drag.
-                if list.is_visible() {
-                    list.focus();
-                } else {
-                    let opened = put(&list, tx, spot, &s.panel.settings);
-                    s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
-                    tx.request_urgent_frame();
-                    #[cfg(windows)]
-                    if list.is_minimized() != Some(true) {
-                        s.focus_after_paint.set(true);
-                        list.show();
-                        return changed;
-                    }
-                    list.open();
-                }
-            }
-            changed
-        });
+        deliver(&window, message);
     }
-    #[cfg(target_os = "macos")]
-    window.close();
-    #[cfg(not(target_os = "macos"))]
     window.quit();
+}
+
+fn deliver(window: &AppHandle<History>, message: ToWindow) {
+    let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
+    let list = window.clone();
+    window.update_if(move |s, tx| {
+        let changed = s.receive(message, tx);
+        if let Some(spot) = shows {
+            // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+            // Rune's `open` would also give it back the size it had before a drag.
+            if list.is_visible() {
+                list.focus();
+            } else {
+                let opened = put(&list, tx, spot, &s.panel.settings);
+                s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                tx.request_urgent_frame();
+                #[cfg(windows)]
+                if list.is_minimized() != Some(true) {
+                    s.focus_after_paint.set(true);
+                    list.show();
+                    return changed;
+                }
+                list.open();
+            }
+        }
+        changed
+    });
 }
 
 /// Inter Regular (all Unicode glyphs, without unused stylistic sets or TrueType hints) plus
@@ -1227,7 +1226,7 @@ fn main() {
     run();
 }
 
-fn run(#[cfg(target_os = "macos")] sessions: mpsc::Receiver<clept::picker::WindowSession>) {
+fn run() {
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]
@@ -1245,46 +1244,47 @@ fn run(#[cfg(target_os = "macos")] sessions: mpsc::Receiver<clept::picker::Windo
     // Let the reader drain the history pipe while Rune connects to the desktop.
     // AppHandle queues updates until the event loop starts.
     #[cfg(not(target_os = "macos"))]
-    let list = picker("clept");
+    let first = picker("clept", 0);
+    #[cfg(target_os = "macos")]
+    let first = menu();
     // An accessory has no Dock icon and does not take over the menu bar. Only macOS has them.
     // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
     // megabytes for as long as the window is loaded (docs/build-record.md).
-    rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| {
-        #[cfg(not(target_os = "macos"))]
-        { [list] }
+    rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| [first]);
+}
 
-        #[cfg(target_os = "macos")]
-        {
-            let tray = App::new(AppSpec::new("Clept", (1.0, 1.0), || (), |_, _| el()))
-                .windowless()
-                .task_pool_keep_threads(0)
-                .on_reopen(|_, _, _| { clept::mac::open_list(); true })
-                .on_quit(|_, _| clept::mac::quit());
-            let owner = tray.handle();
-            std::thread::spawn(move || {
-                for (id, session) in sessions.into_iter().enumerate() {
-                    owner.update_if(move |_, _| {
-                        // A new shortcut can already be queued while the previous window closes.
-                        rune::open_window(picker(format!("picker-{id}"), session));
-                        false
-                    });
-                }
-                owner.quit();
-            });
-            [WindowSpec::from_app("tray", tray)]
+#[cfg(target_os = "macos")]
+fn menu() -> WindowSpec<Option<AppHandle<History>>> {
+    use clept::picker::WindowEvent;
+
+    let tray = App::new(AppSpec::new("Clept", (1.0, 1.0), || None, |_, _| el()))
+        .windowless()
+        .task_pool_keep_threads(0)
+        .on_reopen(|_, _, _| { clept::mac::open_list(); true })
+        .on_quit(|_, _| clept::mac::quit());
+    let owner = tray.handle();
+    // The menu owns the picker handle. Queue its messages and lifetime changes
+    // together so a shortcut can reopen while the previous panel is closing.
+    clept::mac::connect(move |event| owner.update_if(move |window, _| {
+        match event {
+            WindowEvent::Start(shows) => {
+                let spec = picker(format!("picker-{shows}"), shows);
+                *window = Some(spec.app.handle());
+                rune::open_window(spec);
+            }
+            WindowEvent::Message(message) => deliver(window.as_ref().expect("active picker"), message),
+            WindowEvent::Retire => window.take().expect("active picker").close(),
         }
-    });
+        false
+    }));
+    WindowSpec::from_app("tray", tray)
 }
 
 fn window_points((width, height): (u16, u16)) -> (f32, f32) {
     (width.into(), height.into())
 }
 
-fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::picker::WindowSession) -> WindowSpec<History> {
-    #[cfg(target_os = "macos")]
-    let shows = session.shows;
-    #[cfg(not(target_os = "macos"))]
-    let shows = 0;
+fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
     // Until the settings come, and then it need not change for most.
     let mut spec = AppSpec::new("Clept", window_points(Settings::default().size), || unreachable!("App::init makes the state"), view);
     spec.fonts = FONTS;
@@ -1329,8 +1329,6 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
             }
         }
     });
-    #[cfg(target_os = "macos")]
-    std::thread::spawn(move || listen(me, session.input));
     #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || listen(me));
     #[cfg(target_os = "macos")]

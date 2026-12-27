@@ -14,11 +14,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 
 use block2::RcBlock;
 use clept::palette::CLEPT;
-use clept::picker::{ToTray, WindowSession};
+use clept::picker::{ToTray, WindowEvent};
 use clept::settings::{Hotkey, HotkeyKey, Program};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -94,7 +94,7 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
-pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: Prepare) {
+pub fn run(start: impl FnOnce(), prepare: Prepare) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
     if arguments.next().as_deref() == Some(palette::ARGUMENT) {
@@ -107,8 +107,6 @@ pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: Prepare) {
         return show_running();
     }
     let tray = Tray::new(main, prepare);
-    let (to_tray, sessions) = tray::connect();
-    TO_TRAY.set(to_tray).unwrap();
     // Rune installs its own application delegate. Observe launch to set up the menu.
     let center = NSNotificationCenter::defaultCenter();
     unsafe {
@@ -116,8 +114,12 @@ pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: Prepare) {
             &tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
         );
     }
-    start(sessions);
+    start();
     unsafe { center.removeObserver(&tray) };
+}
+
+pub fn connect(post: impl Fn(WindowEvent) + Send + 'static) {
+    TO_TRAY.set(tray::connect(post)).unwrap();
 }
 
 pub fn tell(message: ToTray) {

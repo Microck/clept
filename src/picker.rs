@@ -1,12 +1,12 @@
 //! The tray and picker exchange the same messages on every desktop. On macOS they share a process and
-//! transfer ownership through channels. On Windows and Linux they send a line of words through a pipe,
+//! queue updates for each other. On Windows and Linux they send a line of words through a pipe,
 //! followed by the number of bytes named in the line.
 
 use std::io::{BufRead, Error, ErrorKind, Read, Write};
 #[cfg(not(target_os = "macos"))]
 use std::{io::BufReader, process::{Child, Command, Stdio}};
 #[cfg(target_os = "macos")]
-use std::sync::mpsc::{Sender, Receiver, channel};
+use std::sync::mpsc::{Sender, channel};
 
 use crate::preview::Preview;
 use crate::settings::{Program, Settings};
@@ -284,12 +284,14 @@ impl ToTray {
     }
 }
 
-/// One Mac picker lives until the tray closes its channel. The count survives
-/// the window so a late idle notification cannot retire a newer one.
+/// The Mac menu processes these in order. The show count survives the
+/// window so a late idle notification cannot retire a newer one.
 #[cfg(target_os = "macos")]
-pub struct WindowSession {
-    pub input: Receiver<ToWindow>,
-    pub shows: u64,
+#[derive(Debug, PartialEq, Eq)]
+pub enum WindowEvent {
+    Start(u64),
+    Message(ToWindow),
+    Retire,
 }
 
 /// Xlib otherwise parses the whole Compose table each time the picker starts.
@@ -322,9 +324,9 @@ pub struct Picker {
     #[cfg(not(target_os = "macos"))]
     child: Option<Child>,
     #[cfg(target_os = "macos")]
-    window: Option<Sender<ToWindow>>,
+    active: bool,
     #[cfg(target_os = "macos")]
-    sessions: Option<Sender<WindowSession>>,
+    post: Option<Box<dyn Fn(WindowEvent) + Send>>,
     shows: u64,
     list: ListCursor,
 }
@@ -337,9 +339,9 @@ impl Picker {
             #[cfg(not(target_os = "macos"))]
             child: None,
             #[cfg(target_os = "macos")]
-            window: None,
+            active: false,
             #[cfg(target_os = "macos")]
-            sessions: None,
+            post: None,
         }
     }
 
@@ -406,8 +408,10 @@ impl Picker {
         let show = matches!(message, ToWindow::Show(_));
         #[cfg(target_os = "macos")]
         {
-            let Some(window) = &self.window else { return Ok(()) };
-            window.send(message).map_err(|_| ErrorKind::BrokenPipe)?;
+            if !self.active {
+                return Ok(());
+            }
+            self.post(WindowEvent::Message(message));
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -423,34 +427,36 @@ impl Picker {
 
 #[cfg(target_os = "macos")]
 impl Picker {
-    pub fn connect(&mut self) -> (Sender<ToTray>, Receiver<WindowSession>) {
-        let (send, receive) = channel();
+    pub fn connect(&mut self, post: impl Fn(WindowEvent) + Send + 'static) -> Sender<ToTray> {
         let (give, listen) = channel();
-        self.sessions = Some(send);
+        self.post = Some(Box::new(post));
         let on_message = self.on_message;
         std::thread::spawn(move || {
             for message in listen {
                 on_message(std::process::id(), message);
             }
         });
-        (give, receive)
+        give
+    }
+
+    fn post(&self, event: WindowEvent) {
+        self.post.as_ref().expect("connected before launch")(event);
     }
 
     pub fn load(&mut self) -> Result<(u32, bool), Error> {
-        let new = self.window.is_none();
+        let new = !self.active;
         if new {
-            let (send, input) = channel();
-            let session = WindowSession { input, shows: self.shows };
-            self.sessions.as_ref().expect("connected before launch").send(session).map_err(|_| ErrorKind::BrokenPipe)?;
-            self.window = Some(send);
+            self.post(WindowEvent::Start(self.shows));
+            self.active = true;
             self.list = ListCursor::default();
         }
         Ok((std::process::id(), new))
     }
 
     pub fn retire(&mut self, shows: u64) {
-        if self.shows == shows {
-            self.window = None;
+        if self.active && self.shows == shows {
+            self.post(WindowEvent::Retire);
+            self.active = false;
         }
     }
 }
@@ -463,22 +469,24 @@ mod tests {
     #[test]
     fn a_late_idle_message_cannot_close_a_reopened_picker() {
         let mut picker = Picker::new(|_, _| {});
-        let (_tray, sessions) = picker.connect();
+        let (post, events) = channel();
+        let _tray = picker.connect(move |event| post.send(event).unwrap());
         let show = ToWindow::Show(Page::List(None));
-        picker.load().unwrap();
-        let first = sessions.try_recv().unwrap();
+        assert!(picker.load().unwrap().1);
         picker.send(show.clone()).unwrap();
-        picker.retire(first.shows + 1);
-        assert_eq!(first.input.try_recv().unwrap(), show);
-        assert_eq!(first.input.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        picker.retire(1);
+        picker.send(ToWindow::List(vec![])).unwrap();
+        assert_eq!(events.try_recv(), Ok(WindowEvent::Start(0)));
+        assert_eq!(events.try_recv(), Ok(WindowEvent::Message(show.clone())));
+        assert_eq!(events.try_recv(), Ok(WindowEvent::Retire));
 
-        picker.load().unwrap();
-        let next = sessions.try_recv().unwrap();
-        assert_eq!(next.shows, first.shows + 1);
+        assert!(picker.load().unwrap().1);
         picker.send(show.clone()).unwrap();
-        picker.retire(first.shows + 1);
+        picker.retire(1);
         assert!(!picker.load().unwrap().1);
-        assert_eq!(next.input.try_recv().unwrap(), show);
+        assert_eq!(events.try_recv(), Ok(WindowEvent::Start(1)));
+        assert_eq!(events.try_recv(), Ok(WindowEvent::Message(show)));
+        assert_eq!(events.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     }
 
     #[test]

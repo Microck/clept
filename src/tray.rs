@@ -146,8 +146,8 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn connect() -> (std::sync::mpsc::Sender<ToTray>, std::sync::mpsc::Receiver<clept::picker::WindowSession>) {
-    lock(&PICKER).connect()
+pub fn connect(post: impl Fn(clept::picker::WindowEvent) + Send + 'static) -> std::sync::mpsc::Sender<ToTray> {
+    lock(&PICKER).connect(post)
 }
 
 /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
