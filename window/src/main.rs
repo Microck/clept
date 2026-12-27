@@ -359,8 +359,6 @@ impl History {
             ToWindow::Show(Page::List(_)) => {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
-                #[cfg(target_os = "macos")]
-                clept::mac::footprint("show");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -1221,13 +1219,6 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
     }
     #[cfg(target_os = "macos")]
     window.close();
-    #[cfg(target_os = "macos")]
-    {
-        clept::mac::footprint("retire");
-        std::thread::sleep(Duration::from_secs(2));
-        clept::mac::footprint("idle");
-        clept::mac::footprint("reclaim");
-    }
     #[cfg(not(target_os = "macos"))]
     window.quit();
 }
@@ -1334,9 +1325,7 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         .pointer_dispatch(PointerDispatch::Immediate)
         .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
     #[cfg(target_os = "macos")]
-    let app = app.script_fallback(*b"Hani", HAN_FONT)
-        .on_window(|_| clept::mac::footprint("window"))
-        .on_frame_drawn(|rt| clept::mac::footprint(if rt.state.open { "frame" } else { "hidden" }));
+    let app = app.script_fallback(*b"Hani", HAN_FONT);
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
     #[cfg(windows)]

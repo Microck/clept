@@ -94,28 +94,6 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
-// This disposable run records only timing and allocation counters.
-pub fn footprint(stage: &str) {
-    unsafe extern "C" {
-        fn proc_pid_rusage(pid: i32, flavor: i32, usage: *mut u64) -> i32;
-        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut usize);
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-    }
-    let pid = std::process::id();
-    let mut usage = [0u64; 12];
-    let mut stats = [0usize; 4];
-    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
-    unsafe {
-        if stage == "reclaim" {
-            let released = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
-            eprintln!("released {pid} {released}");
-        }
-        let status = proc_pid_rusage(pid as i32, 0, usage.as_mut_ptr());
-        malloc_zone_statistics(std::ptr::null_mut(), stats.as_mut_ptr());
-        eprintln!("at {pid} {ts} {stage} {status} {} {} {}", usage[9], stats[1], NSThread::currentThread().qualityOfService().0);
-    }
-}
-
 pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: fn(Vec<u8>, f32)) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
@@ -216,7 +194,6 @@ impl Drop for Interaction {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
-    footprint("shortcut");
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
@@ -434,11 +411,9 @@ impl Tray {
         worker.setQualityOfService(NSQualityOfService::UserInitiated);
         worker.start();
         hotkey::listen();
-        footprint("menu");
         // The menu already owns the event loop. Open a picker session only on demand.
         tray::set_hotkey();
         self.show_icon();
-        footprint("icon");
         self.watch();
         if tray::hotkey_works() && first_run {
             // It names the hotkey, so the list would only say the same again.
@@ -453,7 +428,6 @@ impl Tray {
             std::thread::spawn(move || {
                 if let Ok(bytes) = tray::store().list() {
                     prepare(bytes, settings().size.1.into());
-                    footprint("font");
                 }
             });
         }

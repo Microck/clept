@@ -100,11 +100,6 @@ pub fn run() {
         // AppKit leaves objects behind that only this throws away.
         autoreleasepool(|_| {
             let generation = clipboard.pasteboard.changeCount();
-            let lag = next.elapsed().as_micros();
-            let step = generation - clipboard.seen.get();
-            if lag > 75_000 || step > 1 {
-                eprintln!("poll {} {lag} {step} {}", std::process::id(), start.elapsed().as_micros());
-            }
             if generation != clipboard.seen.get() {
                 let (_, last) = burst.get_or_insert_with(|| (Activity::begin(ns_string!("Record clipboard changes")), start));
                 *last = start;
@@ -170,22 +165,15 @@ impl Clipboard {
     fn look(&self, mut generation: isize) {
         for _ in 0..RETRIES {
             self.seen.set(generation);
-            let began = Instant::now();
             // Capture the source before the user switches apps. A new copy needs its own
             // source and a full settling interval, even on the last attempt.
             let sources = self.sources();
-            let identified = began.elapsed().as_micros();
             self.settle.wait();
-            let waited = began.elapsed().as_micros();
             if PAUSED.load(Relaxed) {
                 return;
             }
             let clip = self.read();
             generation = self.pasteboard.changeCount();
-            let read = began.elapsed().as_micros();
-            if read > 65_000 || generation != self.seen.get() || !matches!(&clip, Ok(Some(_))) {
-                eprintln!("read {} {identified} {waited} {read} {} {}", std::process::id(), generation - self.seen.get(), matches!(&clip, Ok(Some(_))));
-            }
             if generation != self.seen.get() {
                 continue;
             }
@@ -198,10 +186,6 @@ impl Clipboard {
                 return;
             }
             save(&clip);
-            let took = began.elapsed().as_micros();
-            if took > read + 25_000 {
-                eprintln!("save {} {read} {took}", std::process::id());
-            }
             return;
         }
     }
