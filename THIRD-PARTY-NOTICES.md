@@ -2,6 +2,12 @@
 
 Clept contains the work of others, under these licences.
 
+## 7zDec from the LZMA SDK (Windows Setup.exe)
+
+```text
+LZMA SDK is written and placed in the public domain by Igor Pavlov.
+```
+
 ## adler2 2.0.1, linux-raw-sys 0.12.1, rustix 1.1.7
 
 ```text

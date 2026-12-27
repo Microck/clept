@@ -75,6 +75,7 @@ add("Unicode's tables, inside Blood's runtime", (ROOT / "core/unicode-license.tx
 add("Inter, the font", (ROOT / "assets/fonts/Inter-LICENSE.txt").read_text())
 add("Hugeicons, the icons", (ROOT / "assets/icons/hugeicons-license.md").read_text())
 add("NSIS installer stub (Windows Setup.exe)", (ROOT / "packaging/windows/nsis-license.txt").read_text())
+add("7zDec from the LZMA SDK (Windows Setup.exe)", "LZMA SDK is written and placed in the public domain by Igor Pavlov.")
 cursors = (rune / "THIRD_PARTY_NOTICES.md").read_text().split("## 3. Chromium Windows Cursor Bitmaps")[1]
 add("Mouse pointers from Chromium, inside Rune", cursors.split("```text\n")[1].split("```")[0])
 

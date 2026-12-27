@@ -76,7 +76,9 @@ target/release/clept.exe
 
 ## Packaging
 
-The release workflow packages Windows as both a per-user NSIS installer (`packaging/windows/installer.nsi`) and a portable zip. The Windows binaries are not signed yet, so Windows may warn about them the first time.
+After building the Blood core, run `pwsh -File scripts/package-windows.ps1` from the project root with PowerShell 7.4 or newer, 7-Zip and NSIS on your path. It writes the per-user installer and portable ZIP to `dist`. Both packages contain the same programs, licence and notices. Windows may warn about these unsigned programs on first use.
+
+The script installs a pinned Rust nightly with `rust-src` to compile the Windows standard library for size. A panic ends a packaged program immediately, without formatting a panic report. The regular development build still uses the stable compiler above. Setup uses the [7-Zip SDK](https://github.com/ip7z/7zip/releases/tag/26.06) to unpack its contents, so users do not need to install 7-Zip.
 
 ## macOS
 

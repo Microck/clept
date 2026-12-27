@@ -47,37 +47,27 @@ jobs:
           # clang and lld-link, which Blood calls.
           echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
       - run: scripts/build-core.sh
-      - run: cargo build --release --locked -p clept-window
-      - run: cargo build --release --locked
       - name: Installer and portable zip
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'clept' }).version
-          $prefix = "clept-$version-windows-x64"
-          $exe = (Resolve-Path target/release/clept.exe).Path
-          $win = (Resolve-Path target/release/clept-window.exe).Path
-          $license = (Resolve-Path LICENSE).Path
-          $notices = (Resolve-Path THIRD-PARTY-NOTICES.md).Path
-          $icon = (Resolve-Path assets/icon.ico).Path
-          New-Item -ItemType Directory -Force dist, portable | Out-Null
-          Copy-Item $exe, $win, $license, $notices portable/
-          $zip = "$PWD\dist\$prefix-portable.zip"
-          $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-          if (-not $sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) { $sevenZip = 'C:\Program Files\7-Zip\7z.exe' }
-          if ($sevenZip) {
-            Push-Location portable
-            & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zip clept.exe clept-window.exe LICENSE THIRD-PARTY-NOTICES.md | Out-Host
-            Pop-Location
-            if ($LASTEXITCODE) { throw "7z exited with $LASTEXITCODE" }
-          } else {
-            Compress-Archive portable/* $zip
-          }
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
-          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
-          makensis -V3 "-DVERSION=$version" "-DEXE=$exe" "-DWINDOW=$win" `
-            "-DLICENSE=$license" "-DNOTICES=$notices" "-DICON=$icon" `
-            "-DOUTPUT=$PWD\dist\$prefix-Setup.exe" packaging/windows/installer.nsi
-          if ($LASTEXITCODE) { throw "makensis exited with $LASTEXITCODE" }
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;C:\Program Files\7-Zip"
+          ./scripts/package-windows.ps1
+      - name: Compare the installed files with the portable package
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\Clept 安装"
+          $setup = Get-Item dist/*-Setup.exe
+          $install = Start-Process $setup.FullName -ArgumentList "/S /D=$folder" -PassThru -Wait
+          if ($install.ExitCode) { throw "Setup failed ($($install.ExitCode))" }
+          Expand-Archive dist/*-portable.zip portable
+          foreach ($file in 'clept.exe', 'clept-window.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
+            if ((Get-FileHash "$folder\$file").Hash -ne (Get-FileHash "portable\$file").Hash) {
+              throw "Setup and the ZIP disagree on $file"
+            }
+          }
+          Get-ChildItem $folder | Select-Object Name, Length
+          "CLEPT_EXE=$folder\clept.exe" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows-x64
