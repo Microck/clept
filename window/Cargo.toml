@@ -55,8 +55,8 @@ libc = "0.2"
 rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7" }
 rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
 rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
+rune-x11 = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-x11rb = { version = "0.14", default-features = false }

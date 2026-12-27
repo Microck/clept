@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use clept::picker::{Page, Spot, ToWindow};
 use clept::settings::{SIZE_MIN, Settings};
-use rune::raw_window_handle::RawWindowHandle;
+use rune::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use rune::text::TextSystem;
 use rune::{App, AppSpec, CpuFirst, Cx, El, Env, Ime, Key, KeyEvent, PhysicalInput, ResizeEdge, RunOptions, Runtime, Tx, WindowHandle, WindowOptions, WindowSpec, col, row, text};
 use rune_dbus::{PollSource, TryRecv, WakeReceiver, WakeSender, poll_until, wake_channel};
@@ -34,6 +34,8 @@ use rune_host::platform::preferences;
 use rune_host::render::cpu_boot::{CpuPainter, Scene, Target};
 use rune_window::keyboard::PhysicalKey;
 use rune_window::platform::scancode::PhysicalKeyExtScancode;
+use rune_x11::XcbConn;
+use rune_x11::xproto::{AtomEnum, PropMode};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
@@ -74,7 +76,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
-use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 
 use crate::{History, PANEL, colours, place, view};
 
@@ -222,23 +223,24 @@ impl Shown {
     }
 }
 
-/// On X11 the window manager chooses the place of each window that opens, unless the window says that the user
-/// did. Rune does not say so when it places the list. Once is enough, as Rune changes nothing of this later.
+/// Ask the X11 window manager to honour the user's placement. Use Rune's own
+/// connection so the hint follows its size limits and precedes its first map.
 pub fn keep_place(list: &WindowHandle) {
-    let id = list.with_raw_handle(|handle| match handle.as_raw() {
-        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
-        RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
-        _ => None,
+    let Ok(RawWindowHandle::Xcb(window)) = list.with_raw_handle(|h| h.as_raw()) else { return };
+    let id = window.window.get();
+    let placed = list.with_raw_display_handle(|handle| -> Result<(), Box<dyn std::error::Error>> {
+        let RawDisplayHandle::Xcb(display) = handle.as_raw() else { return Ok(()) };
+        // The display owns the connection for the duration of this callback.
+        let x = unsafe { XcbConn::borrow_raw(display.connection.ok_or("no X11 connection")?.as_ptr())? };
+        let (name, kind) = (AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS);
+        // ICCCM 4.1.2.3. Keep all 18 words of Rune's hints, setting just USPosition.
+        let reply = x.get_property(false, id, name, kind, 0, 18)?.reply()?;
+        let mut hints: Vec<_> = reply.value32().ok_or("no size hints")?.collect();
+        if hints.len() != 18 { return Err("invalid size hints".into()) }
+        hints[0] |= 1;
+        Ok(x.change_property32(PropMode::REPLACE, id, name, kind, &hints)?.check()?)
     });
-    let Ok(Some(id)) = id else { return };
-    let say = || -> Result<(), Box<dyn std::error::Error>> {
-        let (x, _) = x11rb::connect(None)?;
-        let mut hints = WmSizeHints::get_normal_hints(&x, id)?.reply()?.unwrap_or_default();
-        // Only that there is a place counts, not which one.
-        hints.position = Some((WmSizeHintsSpecification::UserSpecified, 0, 0));
-        Ok(hints.set_normal_hints(&x, id)?.check()?)
-    };
-    if let Err(why) = say() {
+    if let Ok(Err(why)) = placed {
         eprintln!("clept-window: the window manager chooses the place of the list: {why}");
     }
 }

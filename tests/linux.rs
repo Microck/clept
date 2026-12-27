@@ -636,11 +636,17 @@ fn delete_is_for_selected_search_text_first() {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn the_list_opens_at_the_pointer_or_near_the_top() {
+    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+
     let open = |at_cursor: bool| {
         // Small, so that it fits below the pointer on a small screen too.
         let run = Running::start(Some(Settings { size: SIZE_MIN, at_cursor, ..Settings::default() }));
         run.desktop.point_at(200, 100);
         let area = run.desktop.hotkey();
+        let window = run.desktop.windows(run.desktop.atoms._NET_ACTIVE_WINDOW)[0];
+        let hints = WmSizeHints::get_normal_hints(&run.desktop.x, window).unwrap().reply().unwrap().unwrap();
+        assert!(matches!(hints.position, Some((WmSizeHintsSpecification::UserSpecified, ..))));
+        assert_eq!(hints.min_size, Some((area[2], area[3])));
         run.desktop.press(&[ESCAPE]);
         run.desktop.until_closed();
         let screen = run.desktop.x.get_geometry(run.desktop.root).unwrap().reply().unwrap();

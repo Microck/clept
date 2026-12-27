@@ -158,12 +158,12 @@ dependencies = [
  "rune-host",
  "rune-kit-core",
  "rune-window",
+ "rune-x11",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "windows-sys",
- "x11rb",
 ]
 
 [[package]]
