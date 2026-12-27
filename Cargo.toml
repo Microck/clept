@@ -65,24 +65,15 @@ x11rb = { version = "0.14", default-features = false, features = ["xfixes", "xte
 embed-resource = "3"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
 
-# Keep the CPU painter vectorized. Text shaping, layout, image decoding and
-# encrypted history reads also benefit from inlining and vectorization.
+# Keep the CPU painter vectorized, along with image decoding and encrypted history reads.
 [profile.release.package]
-"*" = { opt-level = "z" }
 rune-cpu-boot = { opt-level = 3 }
-rune-el = { opt-level = "s" }
-rune-font = { opt-level = "s" }
-rune-layout = { opt-level = "s" }
-rune-runtime-paint = { opt-level = "s" }
-rune-shape = { opt-level = "s" }
-rune-text = { opt-level = "s" }
-rune-text-raster = { opt-level = "s" }
 miniz_oxide = { opt-level = "s" }
 png = { opt-level = "s" }
 chacha20 = { opt-level = "s" }
