@@ -448,8 +448,14 @@ fn copy_burst(delay: u64, count: usize) {
     let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
     let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
     wait(delay);
+    // Another process can keep the history busy through several pasteboard changes.
+    let lock = std::fs::File::options().read(true).write(true).open(run.dir.join("history/lock")).unwrap();
+    lock.lock().unwrap();
     let text = |n| format!("copy {n} · 東京");
     for n in 0..count {
+        if n == 6 {
+            lock.unlock().unwrap();
+        }
         if n % 10 == 0 {
             // A different green channel each time so deduplication cannot hide a missed copy.
             let mut image = tiff();

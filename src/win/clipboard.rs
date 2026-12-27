@@ -107,7 +107,7 @@ fn capture(hwnd: HWND) {
     if SKIP_NEXT.swap(false, Relaxed) {
         return;
     }
-    save(&clip);
+    save(clip);
 }
 
 fn put(hwnd: HWND, clip: &Clip, plain: bool) -> Result<(), &'static str> {

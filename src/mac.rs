@@ -128,6 +128,7 @@ pub fn tell(message: ToTray) {
 }
 
 pub fn quit() {
+    tray::finish();
     palette::turn(false);
 }
 

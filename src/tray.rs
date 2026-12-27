@@ -4,10 +4,9 @@
 //!
 //! The thread with the icon and the hotkey is called the tray's thread. Others keep it from waiting: one
 //! has the clipboard, so a program that is slow to hand over its copy never delays the hotkey, one hears
-//! the window, and one makes the small pictures for it.
+//! the window, one writes accepted copies in order, and one makes the small pictures for the window.
 
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -24,8 +23,11 @@ use crate::system::{self, COMPUTER, alert, ask, clipboard};
 /// Settings and history, both in here.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
-/// Another one takes its place when the user starts or stops saving to disk.
-static STORE: Mutex<Option<Arc<Store>>> = Mutex::new(None);
+static HISTORY: Mutex<History> = Mutex::new(History {
+    store: None, queue: VecDeque::new(), pending: 0, bytes: 0, closed: false,
+});
+static TO_WRITE: Condvar = Condvar::new();
+static WRITTEN: Condvar = Condvar::new();
 /// Whoever holds this may then wait for the store, and never the other way round.
 static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
 static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new()));
@@ -49,8 +51,34 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+struct History {
+    store: Option<Arc<Store>>,
+    queue: VecDeque<CopyToSave>,
+    /// Includes the writer and any copy waiting for space.
+    pending: usize,
+    bytes: usize,
+    closed: bool,
+}
+
+struct CopyToSave {
+    clip: Clip,
+    time: u64,
+    limits: Limits,
+    bytes: usize,
+}
+
+/// A read, clear or switch to another store must follow all earlier copies.
+fn written() -> MutexGuard<'static, History> {
+    WRITTEN.wait_while(lock(&HISTORY), |history| history.pending != 0).unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(crate) fn store() -> Arc<Store> {
-    lock(&STORE).clone().expect("start opens it first")
+    written().store.clone().expect("start opens it first")
+}
+
+pub fn finish() {
+    lock(&HISTORY).closed = true;
+    drop(written());
 }
 
 pub fn settings() -> Settings {
@@ -106,8 +134,9 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
         alert(&format!("Clept cannot save its settings.\n\n{why}"));
         return None;
     }
-    *lock(&STORE) = Some(store.into());
+    lock(&HISTORY).store = Some(store.into());
     *lock(&SETTINGS) = Some(settings);
+    std::thread::spawn(write_history);
     std::thread::spawn(make_previews);
     Some(first_run)
 }
@@ -357,17 +386,10 @@ fn change_settings(new: Settings) {
     let moves = new.memory_only != old.memory_only;
     let replacement = if moves { open_store(new.memory_only) } else { None };
     if !moves || replacement.is_some() {
-        match new.save(&settings_file()) {
-            Ok(()) => {
-                *lock(&SETTINGS) = Some(new);
-                if let Some(store) = replacement {
-                    *lock(&STORE) = Some(store.into());
-                }
-                if !RECORDING.load(Relaxed) {
-                    set_hotkey();
-                }
-            }
-            Err(why) => alert(&format!("Clept could not save its settings.\n\n{why}")),
+        if let Err(why) = save_settings(new, replacement) {
+            alert(&format!("Clept could not save its settings.\n\n{why}"));
+        } else if !RECORDING.load(Relaxed) {
+            set_hotkey();
         }
     }
     // Also when nothing changed, as the window already shows what the user wanted.
@@ -376,6 +398,17 @@ fn change_settings(new: Settings) {
     if moves {
         picker.refresh_list(&store());
     }
+}
+
+fn save_settings(new: Settings, replacement: Option<Store>) -> std::io::Result<()> {
+    // Keep copies on their original side of a switch to or from memory-only mode.
+    let switch = replacement.map(|store| (written(), store));
+    new.save(&settings_file())?;
+    *lock(&SETTINGS) = Some(new);
+    if let Some((mut history, store)) = switch {
+        history.store = Some(store.into());
+    }
+    Ok(())
 }
 
 /// On the same thread as change_settings(), so it never meets a history that is in use again.
@@ -432,25 +465,59 @@ pub fn wants_from(programs: impl IntoIterator<Item = PathBuf>) -> bool {
     true
 }
 
-pub fn save(clip: &Clip) {
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// The clipboard can change again while a slow disk or another process holds the
+/// history lock. Queue only copies that have already passed the privacy checks.
+pub fn save(clip: Clip) {
     if clip.formats.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > ITEM_MAX {
         return;
     }
-    record(|store, now, limits| store.save(clip, now, limits));
+    let bytes = clip.text.capacity() + clip.formats.iter().map(|(_, bytes)| bytes.capacity()).sum::<usize>();
+    let mut history = lock(&HISTORY);
+    if history.closed {
+        return;
+    }
+    let limits = lock(&SETTINGS).as_ref().expect("start loads them first").limits();
+    let copy = CopyToSave { clip, time: now(), limits, bytes };
+    history.pending += 1;
+    // Bound a burst of tiny items as well as images. A single large copy
+    // can reserve more space than it uses, so always admit the first.
+    let full = |h: &mut History| h.queue.len() >= 32 || (h.bytes != 0 && h.bytes + bytes > ITEM_MAX);
+    let mut history = WRITTEN.wait_while(history, full).unwrap_or_else(PoisonError::into_inner);
+    history.bytes += bytes;
+    history.queue.push_back(copy);
+    TO_WRITE.notify_one();
 }
 
-fn record(update: impl FnOnce(&Store, u64, Limits) -> Result<(), Error>) {
-    thread_local! {
-        static FAILED: Cell<bool> = const { Cell::new(false) };
+fn write_history() {
+    loop {
+        let (store, copy) = {
+            let mut history = TO_WRITE.wait_while(lock(&HISTORY), |h| h.queue.is_empty()).unwrap_or_else(PoisonError::into_inner);
+            (history.store.clone().unwrap(), history.queue.pop_front().unwrap())
+        };
+        let result = store.save(&copy.clip, copy.time, copy.limits);
+        drop(copy.clip);
+        let mut history = lock(&HISTORY);
+        history.bytes -= copy.bytes;
+        history.pending -= 1;
+        WRITTEN.notify_all();
+        drop(history);
+        report_write(result);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let result = update(&store(), now, settings().limits());
+}
+
+fn report_write(result: Result<(), Error>) {
     // A full disk would fail every copy, and one message about it is enough.
-    if FAILED.replace(result.is_err()) {
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    if FAILED.swap(result.is_err(), Relaxed) {
         return;
     }
     if let Err(why) = result {
-        alert(&format!("Clept could not save what you copied.\n\n{why:?}"));
+        // The main thread can be waiting for the next write while the alert is open.
+        std::thread::spawn(move || alert(&format!("Clept could not save what you copied.\n\n{why:?}")));
     }
 }
 
@@ -476,7 +543,7 @@ pub fn restore(
     }
     // Move the original items, preserving their formats even when the paste joined them.
     for hash in hashes {
-        record(|store, now, limits| store.promote(hash, now, limits));
+        report_write(store().promote(hash, now(), settings().limits()));
     }
 }
 

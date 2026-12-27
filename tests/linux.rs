@@ -448,6 +448,23 @@ fn settings_keep_the_picker_alive_until_both_windows_close() {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn copies_stay_in_order_while_the_history_is_locked() {
+    let run = Running::start(Some(Settings::default()));
+    let lock = std::fs::File::options().read(true).write(true).open(run.dir.join("history/lock")).unwrap();
+    lock.lock().unwrap();
+    for text in ["first", "second", "third", "fourth"] {
+        run.copy_text(text);
+        wait(300);
+    }
+    drop(lock);
+    run.copy_text("last");
+    until("the last copy", || (run.kept().first()?.text == "last").then_some(()));
+    let texts = run.kept().into_iter().map(|clip| clip.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["last", "fourth", "third", "second", "first"]);
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn copies_are_kept_and_put_back() {
     let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
     let text = "Mañana, 👩‍👩‍👧";

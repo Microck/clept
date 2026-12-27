@@ -224,7 +224,7 @@ impl Clipboard {
             if SKIP_NEXT.swap(false, Relaxed) {
                 return;
             }
-            save(&clip);
+            save(clip);
             return;
         }
     }

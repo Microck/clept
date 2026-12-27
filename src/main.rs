@@ -20,6 +20,7 @@ use win as system;
 #[cfg(any(windows, target_os = "linux"))]
 fn main() {
     system::run();
+    tray::finish();
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

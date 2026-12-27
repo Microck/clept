@@ -121,7 +121,7 @@ pub fn copied(offer: &mut Offer, from: Option<String>) {
         // Its tick in the menu goes.
         return desktop().icon.changed();
     }
-    save(&clip);
+    save(clip);
 }
 
 /// Puts clips on the clipboard, one after the other, and pastes them.
