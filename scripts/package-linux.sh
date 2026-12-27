@@ -12,7 +12,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 arch=$(uname -m)
 name=clept-$version-linux-$arch
 
-cargo build --release --locked --workspace
+cargo build --config .cargo/linux.toml --release --locked --workspace
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

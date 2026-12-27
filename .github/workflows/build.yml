@@ -217,14 +217,14 @@ jobs:
           path: target/clept-*-linux-${{ matrix.arch }}.tar.xz
           if-no-files-found: error
           retention-days: 7
-      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --release --locked --workspace
+      - run: cargo clippy --config .cargo/linux.toml --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --config .cargo/linux.toml --release --locked --workspace
       - working-directory: core
         run: blood test
       - name: Tests on the desktop (X11)
         timeout-minutes: 15
         run: |
-          cargo test --release --locked --test linux --no-run
+          cargo test --config .cargo/linux.toml --release --locked --test linux --no-run
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           cat <<'EOF' > "$RUNNER_TEMP/test-x11.sh"
@@ -249,7 +249,7 @@ jobs:
           openbox >/dev/null 2>&1 &
           wm=$!
           sleep 1
-          cargo test --release --locked --test linux -- --ignored --test-threads=1
+          cargo test --config .cargo/linux.toml --release --locked --test linux -- --ignored --test-threads=1
           EOF
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash "$RUNNER_TEMP/test-x11.sh"
 
