@@ -109,6 +109,8 @@ scripts/build-core.sh
 scripts/bundle-macos.sh
 ```
 
+The bundle script installs the same pinned Rust nightly and `rust-src` as the Windows package script. It builds the standard library for size and stops immediately on panic. Development and tests still use stable Rust.
+
 The second command makes `target/Clept.app`, plus `target/clept-<version>-macos-arm64.dmg` if `dmgbuild` is installed (or a `.zip` otherwise). Move `Clept.app` to Applications before you start it, as macOS remembers what you allowed by where the program is.
 
 The bundle is signed ad hoc, which is enough for the Mac that built it. Every build then has another signature, so macOS asks for your password before the new one may read the key to the history, and forgets that you allowed Clept in Accessibility. With a certificate of your own in the keychain, name it in `CLEPT_SIGN_AS` and neither happens.
