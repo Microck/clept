@@ -146,7 +146,8 @@ fn show_running() {
 struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 impl Activity {
-    fn begin(options: NSActivityOptions, reason: &NSString) -> Activity {
+    fn begin(reason: &NSString) -> Activity {
+        let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
         Activity(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, reason))
     }
 }
@@ -160,7 +161,7 @@ impl Drop for Activity {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
-    let _opening = Activity::begin(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, ns_string!("Open clipboard history"));
+    let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);

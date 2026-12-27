@@ -110,6 +110,7 @@ version = "0.1.1"
 dependencies = [
  "block2",
  "chacha20poly1305",
+ "dispatch2",
  "embed-resource",
  "libc",
  "objc2",
@@ -216,6 +217,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
 ]
 

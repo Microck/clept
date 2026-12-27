@@ -7,12 +7,17 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use block2::RcBlock;
 use clept::palette::{Answer, Request, ask as ask_palette};
 use clept::store::{Clip, Kind};
+use dispatch2::{
+    DispatchObject, DispatchRetained, DispatchSemaphore, DispatchSource, DispatchTime,
+    _dispatch_source_type_timer, dispatch_source_timer_flags_t,
+};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSPasteboard, NSWorkspace};
 use objc2_core_graphics::*;
-use objc2_foundation::{NSActivityOptions, NSURL, ns_string};
+use objc2_foundation::{NSURL, ns_string};
 
 use super::formats::{is_private, read, types, write};
 use super::hotkey::PASTE_KEY;
@@ -85,7 +90,7 @@ pub fn run() {
     let pasteboard = NSPasteboard::generalPasteboard();
     // What was there before Clept is not new.
     let seen = Cell::new(pasteboard.changeCount());
-    let clipboard = Clipboard { pasteboard, seen };
+    let clipboard = Clipboard { pasteboard, seen, settle: SettleTimer::new() };
     let mut next = Instant::now() + EVERY;
     let mut burst = None;
     loop {
@@ -96,12 +101,7 @@ pub fn run() {
         autoreleasepool(|_| {
             let generation = clipboard.pasteboard.changeCount();
             if generation != clipboard.seen.get() {
-                // Coalescing both the poll and SETTLE can put the read after the next copy.
-                // Request precise timers only until the burst ends.
-                let (_, last) = burst.get_or_insert_with(|| {
-                    let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | NSActivityOptions::LatencyCritical;
-                    (Activity::begin(options, ns_string!("Record clipboard changes")), start)
-                });
+                let (_, last) = burst.get_or_insert_with(|| (Activity::begin(ns_string!("Record clipboard changes")), start));
                 *last = start;
                 clipboard.look(generation);
             } else if burst.as_ref().is_some_and(|(_, last)| start.duration_since(*last) >= Duration::from_secs(1)) {
@@ -119,10 +119,45 @@ pub fn run() {
     }
 }
 
+/// macOS can delay a background thread's 30 ms sleep by over 150 ms. By then a
+/// second copy may have replaced the first. Only the privacy wait needs a strict
+/// deadline. The timer is disarmed between copies and never polls the pasteboard.
+struct SettleTimer {
+    timer: DispatchRetained<DispatchSource>,
+    ready: DispatchRetained<DispatchSemaphore>,
+}
+
+impl SettleTimer {
+    fn new() -> SettleTimer {
+        let ready = DispatchSemaphore::new(0);
+        let signal = ready.clone();
+        let fire = RcBlock::new(move || { signal.signal(); });
+        let strict = dispatch_source_timer_flags_t::DISPATCH_TIMER_STRICT.0;
+        // Dispatch copies the block, which owns only a thread-safe semaphore.
+        let timer = unsafe {
+            let timer = DispatchSource::new((&raw const _dispatch_source_type_timer).cast_mut(), 0, strict as usize, None);
+            timer.set_event_handler_with_block(RcBlock::as_ptr(&fire));
+            timer
+        };
+        timer.activate();
+        SettleTimer { timer, ready }
+    }
+
+    fn wait(&self) {
+        let deadline = Instant::now() + SETTLE;
+        // Dispatch can fire early. Never shorten the time allowed for a private mark.
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            self.timer.set_timer(left.try_into().unwrap(), DispatchTime::FOREVER.0, 0);
+            self.ready.wait(DispatchTime::FOREVER);
+        }
+    }
+}
+
 struct Clipboard {
     pasteboard: Retained<NSPasteboard>,
     /// How many changes macOS had counted at the last look.
     seen: Cell<isize>,
+    settle: SettleTimer,
 }
 
 impl Clipboard {
@@ -133,7 +168,7 @@ impl Clipboard {
             // Capture the source before the user switches apps. A new copy needs its own
             // source and a full settling interval, even on the last attempt.
             let sources = self.sources();
-            std::thread::sleep(SETTLE);
+            self.settle.wait();
             if PAUSED.load(Relaxed) {
                 return;
             }

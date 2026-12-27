@@ -448,24 +448,34 @@ fn copy_burst(delay: u64, count: usize) {
     let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
     let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
     wait(delay);
-    run.copy(&[("public.tiff", &tiff())]);
     let text = |n| format!("copy {n} · 東京");
     for n in 0..count {
+        if n % 10 == 0 {
+            // A different green channel each time so deduplication cannot hide a missed copy.
+            let mut image = tiff();
+            image[9] = (n / 10) as u8;
+            if n > 0 { wait(300) }
+            run.copy(&[("public.tiff", &image)]);
+        }
         wait(300);
         run.copy_text(&text(n));
     }
-    assert_eq!(run.newest(count + 1).text, text(count - 1));
+    let total = count + count.div_ceil(10);
+    assert_eq!(run.newest(total).text, text(count - 1));
     let clips = run.kept();
-    assert_eq!(clips.last().unwrap().kind, Kind::Image);
-    for (n, clip) in clips[..count].iter().rev().enumerate() {
-        assert_eq!(clip.text, text(n));
+    let mut clips = clips.iter().rev();
+    for n in 0..count {
+        if n % 10 == 0 {
+            assert_eq!(clips.next().unwrap().kind, Kind::Image);
+        }
+        assert_eq!(clips.next().unwrap().text, text(n));
     }
     run.copy(&[(TEXT, b"ignored"), ("org.nspasteboard.source", b"com.apple.TextEdit")]);
     wait(300);
     run.copy(&[(TEXT, b"private"), ("org.nspasteboard.ConcealedType", b"")]);
     wait(300);
     run.copy_text("next");
-    assert_eq!(run.newest(count + 2).text, "next");
+    assert_eq!(run.newest(total + 1).text, "next");
 }
 
 #[test]
