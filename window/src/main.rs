@@ -268,8 +268,6 @@ struct History {
     #[cfg(target_os = "macos")]
     interaction: Option<clept::mac::Interaction>,
     #[cfg(windows)]
-    list_window: Option<WindowHandle>,
-    #[cfg(windows)]
     focus_after_paint: Cell<bool>,
     idle: Option<Idle>,
     /// Takes the list off the screen.
@@ -303,8 +301,6 @@ impl History {
             open: false,
             #[cfg(target_os = "macos")]
             interaction: None,
-            #[cfg(windows)]
-            list_window: None,
             #[cfg(windows)]
             focus_after_paint: Cell::new(false),
             idle: None,
@@ -1080,8 +1076,7 @@ fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
 
 /// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
 /// no other can ask for the screens. Answers with that size.
-fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, history: &History) -> Option<(f32, f32)> {
-    let settings = &history.panel.settings;
+fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
     let displays = rune::displays();
     let whole = |display: &Display| area(display, (display.position, display.size));
     let has = |display: &&Display, spot: Spot| {
@@ -1095,16 +1090,6 @@ fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, history: &His
     let [x, y, width, height] = place(spot.filter(|_| settings.at_cursor), settings.size, area(display, display.work_area()), scale);
     let points = |length: i32| (f64::from(length) / scale) as f32;
     let size = (points(width), points(height));
-    // On Windows even a move to the same point invalidates the retained surface.
-    // Check where the hidden window is now, as the desktop can move it too.
-    #[cfg(windows)]
-    if let Some(frame) = history.list_window.as_ref().and_then(WindowHandle::placement)
-        && !frame.maximized && !frame.minimized && !frame.full_screen
-        && frame.position == (x, y) && frame.content_size == (width as u32, height as u32)
-        && frame.scale == scale
-    {
-        return Some(size);
-    }
     // On the first shortcut the window doesn't have a scale yet. Keep the
     // position in desktop pixels on X11 and Windows, and in points on the Mac.
     tx.resize_window_instant(size);
@@ -1202,7 +1187,7 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
                 if list.is_visible() {
                     list.focus();
                 } else {
-                    let opened = put(&list, tx, spot, s);
+                    let opened = put(&list, tx, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     tx.request_urgent_frame();
                     #[cfg(windows)]
@@ -1328,18 +1313,6 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     let app = app.script_fallback(*b"Hani", HAN_FONT);
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
-    #[cfg(windows)]
-    let app = app.on_window({
-        let list = me.clone();
-        move |window| {
-            windows::prepare_picker(window);
-            let handle = window.clone();
-            list.update_if(move |s, _| {
-                s.list_window = Some(handle);
-                false
-            });
-        }
-    });
     // Send the frame before focus starts text services. Waiting for presentation
     // feedback can cost two seconds when the foreground program stops responding.
     #[cfg(windows)]
@@ -1370,6 +1343,8 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
     #[cfg(target_os = "linux")]
     let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
+    #[cfg(windows)]
+    let app = app.on_window(windows::prepare_picker);
     WindowSpec::from_app(key, app).options(options)
 }
 
