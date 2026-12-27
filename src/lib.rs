@@ -25,6 +25,12 @@ pub mod preview;
 pub mod settings;
 pub mod store;
 
+#[cfg(unix)]
+pub fn stamp(point: &str) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
+    eprintln!("stamp {} {} {}", std::process::id(), now, point);
+}
+
 /// What Linux desktops know Clept by: its desktop file, its windows, and its name on the bus.
 #[cfg(target_os = "linux")]
 pub const ID: &str = "io.github.microck.clept";

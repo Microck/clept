@@ -163,6 +163,8 @@ impl Drop for Activity {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
+    clept::stamp("hotkey");
+    eprintln!("qos {}", NSThread::currentThread().qualityOfService().0);
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);

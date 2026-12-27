@@ -162,6 +162,8 @@ impl Thread {
     fn hear(&mut self, event: Event) -> Result<(), Failure> {
         match event {
             Event::XfixesSelectionNotify(copied) if copied.owner != self.window => {
+                clept::stamp(if self.look.is_some() { "replaced" } else { "notify" });
+                eprintln!("event {} {} {}", copied.timestamp, copied.selection_timestamp, copied.owner != 0);
                 self.own.clear();
                 self.look = (copied.owner != x11rb::NONE).then(|| Instant::now() + SETTLE);
                 // Now, as the program may be gone by the time its copy is read. Many copy from a hidden
@@ -190,7 +192,9 @@ impl Thread {
     // ---- other programs' copies ---------------------------------------------------
 
     fn look(&mut self) -> Result<(), Failure> {
+        clept::stamp("reading");
         let Some(types) = self.ask(self.atoms.TARGETS)? else { return Ok(()) };
+        clept::stamp("types");
         let atoms: Vec<Atom> = types.as_chunks().0.iter().map(|&bytes| u32::from_ne_bytes(bytes)).collect();
         let types: Vec<String> = atoms.iter().map(|&atom| self.name_of(atom)).collect();
         let (on_copy, source) = (self.on_copy, self.source.take());
@@ -200,6 +204,7 @@ impl Thread {
         };
         let mut offer = Offer { types: &types, read: &mut read };
         on_copy(&mut offer, source);
+        clept::stamp("done");
         Ok(())
     }
 
