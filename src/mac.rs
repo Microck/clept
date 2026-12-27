@@ -377,9 +377,8 @@ impl Tray {
         worker.setQualityOfService(NSQualityOfService::UserInitiated);
         worker.start();
         hotkey::listen();
-        if !tray::load() {
-            return false;
-        }
+        // The menu already owns the event loop. Open a picker session only on demand.
+        tray::set_hotkey();
         self.show_icon();
         self.watch();
         if tray::hotkey_works() && first_run {

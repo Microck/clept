@@ -261,11 +261,13 @@ fn window_process() -> Option<i32> {
     String::from_utf8(found.stdout).unwrap().lines().next().map(|id| id.parse().unwrap())
 }
 
+fn is_panel(window: &Window, process: i32) -> bool {
+    window.process == process && window.layer != 0 && window.place.size.height >= f64::from(SIZE_MIN.1)
+}
+
 fn panel() -> Option<Window> {
     let process = window_process()?;
-    windows().into_iter().find(|window| {
-        window.process == process && window.layer != 0 && window.place.size.height >= f64::from(SIZE_MIN.1)
-    })
+    windows().into_iter().find(|window| is_panel(window, process))
 }
 
 fn list() -> Option<CGRect> {
@@ -390,6 +392,7 @@ fn the_shortcut_reopens_after_the_hidden_window_exits() {
     let run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
     run.copy_text("first");
     run.newest(1);
+    assert!(!window_list(CGWindowListOption::OptionAll).iter().any(|w| is_panel(w, run.clept.id() as i32)));
     let before = hotkey();
     let number = panel().unwrap().number;
     press(&[ESCAPE]);

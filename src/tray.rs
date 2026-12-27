@@ -119,6 +119,7 @@ pub fn connect() -> (std::sync::mpsc::Sender<ToTray>, std::sync::mpsc::Receiver<
 
 /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
 /// told. Only from the tray's thread, like all below that say so: the hotkey belongs to it.
+#[cfg(not(target_os = "macos"))]
 pub fn load() -> bool {
     // Before the window's process starts, as that one gets to know whether it worked.
     set_hotkey();
