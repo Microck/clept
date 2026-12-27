@@ -210,18 +210,7 @@ fn copy(types: &[(&str, &[u8])]) {
                     } else if let Some((kind, bytes)) = found {
                         x.change_property8(PropMode::REPLACE, to, property, *kind, bytes).unwrap();
                     }
-                    let given = request.target == atoms.TARGETS || found.is_some();
-                    let answer = SelectionNotifyEvent {
-                        response_type: SELECTION_NOTIFY_EVENT,
-                        sequence: 0,
-                        time: request.time,
-                        requestor: to,
-                        selection: request.selection,
-                        target: request.target,
-                        property: if given { property } else { NONE },
-                    };
-                    x.send_event(false, to, EventMask::NO_EVENT, answer).unwrap();
-                    x.flush().unwrap();
+                    answer(&x, request, request.target == atoms.TARGETS || found.is_some());
                 }
                 Event::SelectionClear(_) => return,
                 _ => {}
@@ -229,6 +218,20 @@ fn copy(types: &[(&str, &[u8])]) {
         }
     });
     has_it.recv().unwrap();
+}
+
+fn answer(x: &RustConnection, request: SelectionRequestEvent, given: bool) {
+    let answer = SelectionNotifyEvent {
+        response_type: SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: request.time,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property: if given { request.property } else { NONE },
+    };
+    x.send_event(false, request.requestor, EventMask::NO_EVENT, answer).unwrap();
+    x.flush().unwrap();
 }
 
 fn hidden_window(x: &RustConnection, screen: usize) -> Window {
@@ -499,6 +502,28 @@ fn copies_are_kept_and_put_back() {
     run.pick(&[DELETE, ENTER, ESCAPE]);
     until("the text to go", || (run.count() == 3).then_some(()));
     assert_eq!(run.newest(3).kind, Kind::Files);
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn a_new_copy_has_its_own_privacy_hint() {
+    let run = Running::start(Some(Settings::default()));
+    let Desktop { x, window, atoms, .. } = &run.desktop;
+    x.set_selection_owner(*window, atoms.CLIPBOARD, CURRENT_TIME).unwrap().check().unwrap();
+    let request = until("Clept to ask for the first copy's types", || match x.poll_for_event().unwrap()? {
+        Event::SelectionRequest(request) if request.target == atoms.TARGETS => Some(request),
+        _ => None,
+    });
+
+    // The second owner takes over before the first owner answers. Reading
+    // its text with the first owner's types would miss the password hint.
+    copy(&[(TEXT, b"private"), (PRIVATE, b"secret")]);
+    let text = x.intern_atom(false, TEXT.as_bytes()).unwrap().reply().unwrap().atom;
+    x.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[text]).unwrap();
+    answer(x, request, true);
+    wait(400);
+    run.copy_text("public");
+    assert_eq!(run.newest(1).text, "public");
 }
 
 /// A red and a blue pixel.

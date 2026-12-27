@@ -64,6 +64,8 @@ struct Thread {
     since: Timestamp,
     transfers: Vec<Transfer>,
     look: Option<Instant>,
+    /// Only this window may receive the copy currently being read.
+    requestor: Option<Window>,
     /// The program that made the last copy.
     source: Option<String>,
     programs: Arc<Mutex<Programs>>,
@@ -115,6 +117,7 @@ impl Thread {
             since: x11rb::CURRENT_TIME,
             transfers: Vec::new(),
             look: None,
+            requestor: None,
             source: None,
             programs,
             sees_windows,
@@ -163,6 +166,7 @@ impl Thread {
         match event {
             Event::XfixesSelectionNotify(copied) if copied.owner != self.window => {
                 self.own.clear();
+                self.requestor = None;
                 self.look = (copied.owner != x11rb::NONE).then(|| Instant::now() + SETTLE);
                 // Now, as the program may be gone by the time its copy is read. Many copy from a hidden
                 // window without a name, and then the program in front is the best guess.
@@ -190,6 +194,19 @@ impl Thread {
     // ---- other programs' copies ---------------------------------------------------
 
     fn look(&mut self) -> Result<(), Failure> {
+        // A late reply or INCR chunk must never land in the next copy's
+        // property. Keep the same requestor only while reading this offer.
+        let window = self.x.generate_id()?;
+        let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        self.x.create_window(0, window, self.root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &events)?;
+        self.requestor = Some(window);
+        let read = self.read_copy();
+        self.requestor = None;
+        self.x.destroy_window(window)?;
+        read
+    }
+
+    fn read_copy(&mut self) -> Result<(), Failure> {
         let Some(types) = self.ask(self.atoms.TARGETS)? else { return Ok(()) };
         let atoms: Vec<Atom> = types.as_chunks().0.iter().map(|&bytes| u32::from_ne_bytes(bytes)).collect();
         let types: Vec<String> = atoms.iter().map(|&atom| self.name_of(atom)).collect();
@@ -210,22 +227,22 @@ impl Thread {
 
     /// The clipboard as one type, or None when the program does not deliver it.
     fn ask(&mut self, kind: Atom) -> Result<Option<Vec<u8>>, Failure> {
+        let Some(window) = self.requestor else { return Ok(None) };
         let atoms = self.atoms;
-        self.x.delete_property(self.window, atoms.CLEPT)?;
-        self.x.convert_selection(self.window, atoms.CLIPBOARD, kind, atoms.CLEPT, x11rb::CURRENT_TIME)?;
+        self.x.convert_selection(window, atoms.CLIPBOARD, kind, atoms.CLEPT, x11rb::CURRENT_TIME)?;
         let answered = self.wait_for(|event| match event {
-            Event::SelectionNotify(answer) if answer.target == kind => Some(answer.property != x11rb::NONE),
+            Event::SelectionNotify(answer) if answer.requestor == window && answer.target == kind => Some(answer.property == atoms.CLEPT),
             _ => None,
         })?;
         if answered != Some(true) {
             return Ok(None);
         }
-        let first = self.x.get_property(true, self.window, atoms.CLEPT, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+        let first = self.x.get_property(true, window, atoms.CLEPT, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
         if first.type_ != atoms.INCR {
             return Ok(Some(first.value).filter(|bytes| bytes.len() <= ITEM_MAX));
         }
         // Deleting the property asked for the first part. An empty one ends it.
-        let (mut bytes, window) = (Vec::new(), self.window);
+        let mut bytes = Vec::new();
         loop {
             let came = self.wait_for(|event| match event {
                 Event::PropertyNotify(changed) if (changed.window, changed.atom) == (window, atoms.CLEPT) => {
@@ -236,7 +253,7 @@ impl Thread {
             if came.is_none() {
                 return Ok(None);
             }
-            let part = self.x.get_property(true, self.window, atoms.CLEPT, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
+            let part = self.x.get_property(true, window, atoms.CLEPT, AtomEnum::ANY, 0, u32::MAX / 4)?.reply()?;
             if part.type_ == AtomEnum::NONE.into() {
                 continue;
             }
@@ -253,11 +270,16 @@ impl Thread {
     /// Does whatever else the server says meanwhile. None when the other program stays silent.
     fn wait_for<T>(&mut self, wanted: impl Fn(&Event) -> Option<T>) -> Result<Option<T>, Failure> {
         let until = Instant::now() + SILENCE;
+        let requestor = self.requestor;
         loop {
             while let Some(event) = self.x.poll_for_event()? {
                 match wanted(&event) {
                     Some(found) => return Ok(Some(found)),
                     None => self.hear(event)?,
+                }
+                // The new copy needs its own source, types and privacy check.
+                if self.requestor != requestor {
+                    return Ok(None);
                 }
             }
             if Instant::now() >= until {
