@@ -26,7 +26,7 @@ use clept::preview::Preview;
 use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
-    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, DisplayTarget, Drag, El, GrowthSpec, HelpLook, Key, KeyEvent, KeyboardDispatch, Mods, OverlayPlacement,
+    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Key, KeyEvent, KeyboardDispatch, Mods,
     OwnedIcon, Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
     text_input,
 };
@@ -1060,7 +1060,7 @@ fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
 
 /// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
 /// no other can ask for the screens. Answers with that size.
-fn put(list: &AppHandle<History>, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
+fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
     let displays = rune::displays();
     let whole = |display: &Display| area(display, (display.position, display.size));
     let has = |display: &&Display, spot: Spot| {
@@ -1073,17 +1073,16 @@ fn put(list: &AppHandle<History>, spot: Option<Spot>, settings: &Settings) -> Op
     let scale = if cfg!(target_os = "macos") { 1.0 } else { display.scale };
     let [x, y, width, height] = place(spot.filter(|_| settings.at_cursor), settings.size, area(display, display.work_area()), scale);
     let points = |length: i32| (f64::from(length) / scale) as f32;
-    let (left, top) = whole(display).0;
-    list.place(
-        display.id.clone().map_or(DisplayTarget::Primary, DisplayTarget::Id),
-        OverlayPlacement::Rect {
-            x: points(x - left),
-            y: points(y - top),
-            width: points(width),
-            height: points(height),
-        },
-    );
-    Some((points(width), points(height)))
+    let size = (points(width), points(height));
+    // On the first shortcut the window doesn't have a scale yet. Keep the
+    // position in desktop pixels on X11 and Windows, and in points on the Mac.
+    tx.resize_window_instant(size);
+    if cfg!(target_os = "macos") {
+        list.set_logical_position((x.into(), y.into()));
+    } else {
+        list.set_position((x, y));
+    }
+    Some(size)
 }
 
 /// The left and top, and the width and height.
@@ -1154,7 +1153,7 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
                 if list.is_visible() {
                     list.focus();
                 } else {
-                    let opened = put(&list, spot, &s.panel.settings);
+                    let opened = put(&list, tx, spot, &s.panel.settings);
                     s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
                     tx.request_urgent_frame();
                     #[cfg(windows)]

@@ -385,11 +385,12 @@ fn history_window() -> Option<HWND> {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn the_shortcut_reopens_after_the_hidden_window_exits() {
-    let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
+    let run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
     run.copy(&[(CF_TEXT16, bytes16("first"))]);
     run.newest(1);
     hotkey();
     let window = history_window().unwrap();
+    let before = place(window);
     close_list();
     wait(3_000);
     until("the idle window to exit", || (unsafe { IsWindow(window) } == 0).then_some(()));
@@ -399,6 +400,8 @@ fn the_shortcut_reopens_after_the_hidden_window_exits() {
     // The first key can arrive as soon as the relaunched picker takes focus.
     focus_list(&[VK_LWIN, b'V' as u16]);
     chord(&[VK_DOWN]);
+    let after = place(history_window().unwrap());
+    assert_eq!((after.left, after.top, after.right, after.bottom), (before.left, before.top, before.right, before.bottom));
     chord(&[VK_RETURN]);
     until("the earlier clip", || (read(run.owner, CF_TEXT16)? == bytes16("first")).then_some(()));
 }
