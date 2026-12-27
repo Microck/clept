@@ -12,7 +12,7 @@ use clept::store::{Clip, Kind};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSPasteboard, NSWorkspace};
 use objc2_core_graphics::*;
-use objc2_foundation::{NSURL, ns_string};
+use objc2_foundation::{NSActivityOptions, NSURL, ns_string};
 
 use super::formats::{is_private, read, types, write};
 use super::hotkey::PASTE_KEY;
@@ -96,7 +96,12 @@ pub fn run() {
         autoreleasepool(|_| {
             let generation = clipboard.pasteboard.changeCount();
             if generation != clipboard.seen.get() {
-                let (_, last) = burst.get_or_insert_with(|| (Activity::begin(ns_string!("Record clipboard changes")), start));
+                // Coalescing both the poll and SETTLE can put the read after the next copy.
+                // Request precise timers only until the burst ends.
+                let (_, last) = burst.get_or_insert_with(|| {
+                    let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep | NSActivityOptions::LatencyCritical;
+                    (Activity::begin(options, ns_string!("Record clipboard changes")), start)
+                });
                 *last = start;
                 clipboard.look(generation);
             } else if burst.as_ref().is_some_and(|(_, last)| start.duration_since(*last) >= Duration::from_secs(1)) {
