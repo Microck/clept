@@ -1,9 +1,14 @@
-# Linux packages have room to inline the font and layout code used on first open.
+# Inline the font, keyboard and display code on the first open.
 [profile.release.package]
 rune-font = { opt-level = 3 }
 rune-shape = { opt-level = 3 }
+rune-text-fonts = { opt-level = 3 }
 rune-text-raster = { opt-level = 3 }
+rune-unicode = { opt-level = 3 }
+rune-x11 = { opt-level = 3 }
+rune-xkb = { opt-level = 3 }
 rune-text = { opt-level = "s" }
+rune-unix = { opt-level = "s" }
 rune-window = { opt-level = "s" }
 rune-layout = { opt-level = "s" }
 rune-el = { opt-level = "s" }
