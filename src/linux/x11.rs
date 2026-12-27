@@ -64,6 +64,8 @@ struct Thread {
     since: Timestamp,
     transfers: Vec<Transfer>,
     look: Option<Instant>,
+    serial: usize,
+    observed: Instant,
     /// The program that made the last copy.
     source: Option<String>,
     programs: Arc<Mutex<Programs>>,
@@ -115,6 +117,8 @@ impl Thread {
             since: x11rb::CURRENT_TIME,
             transfers: Vec::new(),
             look: None,
+            serial: 0,
+            observed: Instant::now(),
             source: None,
             programs,
             sees_windows,
@@ -162,6 +166,10 @@ impl Thread {
     fn hear(&mut self, event: Event) -> Result<(), Failure> {
         match event {
             Event::XfixesSelectionNotify(copied) if copied.owner != self.window => {
+                let gap = self.observed.elapsed().as_micros();
+                self.observed = Instant::now();
+                self.serial += 1;
+                eprintln!("selection {} {gap} {} {} {}", self.serial, copied.timestamp, copied.owner != x11rb::NONE, self.look.is_some());
                 self.own.clear();
                 self.look = (copied.owner != x11rb::NONE).then(|| Instant::now() + SETTLE);
                 // Now, as the program may be gone by the time its copy is read. Many copy from a hidden
@@ -190,16 +198,26 @@ impl Thread {
     // ---- other programs' copies ---------------------------------------------------
 
     fn look(&mut self) -> Result<(), Failure> {
+        let event = self.serial;
+        let start = self.observed;
+        let ready = start.elapsed().as_micros();
         let Some(types) = self.ask(self.atoms.TARGETS)? else { return Ok(()) };
         let atoms: Vec<Atom> = types.as_chunks().0.iter().map(|&bytes| u32::from_ne_bytes(bytes)).collect();
         let types: Vec<String> = atoms.iter().map(|&atom| self.name_of(atom)).collect();
         let (on_copy, source) = (self.on_copy, self.source.take());
+        let targets = start.elapsed().as_micros();
+        let mut read_at = 0;
+        let mut received = false;
         let mut read = |name: &str| {
             let at = types.iter().position(|offered| offered == name)?;
-            self.ask(atoms[at]).ok()?
+            let reply = self.ask(atoms[at]).ok()?;
+            read_at = start.elapsed().as_micros();
+            received = reply.is_some();
+            reply
         };
         let mut offer = Offer { types: &types, read: &mut read };
         on_copy(&mut offer, source);
+        eprintln!("stages {event} {ready} {targets} {read_at} {received} {} {}", start.elapsed().as_micros(), self.serial);
         Ok(())
     }
 

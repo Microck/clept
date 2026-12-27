@@ -356,6 +356,8 @@ impl History {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
                 self.open = true;
+                #[cfg(unix)]
+                rune::marks::mark("clept.shown");
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
                 self.query.focused = true;
@@ -381,6 +383,17 @@ impl History {
     }
 
     fn hide(&mut self) {
+        #[cfg(unix)]
+        if self.open {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| {
+                let now = Instant::now();
+                for (event, at) in rune::marks::marks() {
+                    eprintln!("stage {event} {}", now.saturating_duration_since(at).as_micros());
+                }
+                eprintln!("counters {:?}", rune::marks::metrics());
+            });
+        }
         self.open = false;
         #[cfg(target_os = "macos")]
         self.interaction.take();
@@ -687,6 +700,8 @@ fn age(time: u64, now: u64) -> String {
 }
 
 fn view(s: &History, cx: &mut Cx<History>) -> El {
+    #[cfg(unix)]
+    if s.open { rune::marks::mark("clept.view"); }
     let (width, height) = cx.window_size();
     s.size.set((width, height));
     let dark = cx.system_dark();
@@ -997,6 +1012,8 @@ fn describe<'a>(clip: &Row<'a>) -> (&'a str, String) {
 }
 
 fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> El {
+    #[cfg(unix)]
+    if s.open { rune::marks::mark("clept.row"); }
     let clip = s.row(at);
     let hash = clip.hash;
     let picked = at == s.picked;
@@ -1218,6 +1235,8 @@ pub(crate) const FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
+    #[cfg(unix)]
+    rune::marks::mark("clept.main");
     #[cfg(target_os = "macos")]
     clept::mac::run(run, |bytes, height| {
         let sample = font_sample(&Index::from_bytes(bytes), height);
