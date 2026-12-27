@@ -1268,6 +1268,8 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         let list = me.clone();
         move |rt| {
             if rt.state.focus_after_paint.take() && rt.state.open {
+                // Submit the UI thread's last BitBlt before activation starts the input services.
+                unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
                 list.focus();
             }
         }
