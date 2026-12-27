@@ -260,9 +260,12 @@ impl Index {
 
     /// Appending to an ASCII query can only exclude rows. For other edits start
     /// from the whole list, since lowercasing can depend on the following letter.
-    pub fn filter(&mut self, query: &str) {
+    /// Returns whether the ordered set of matches may have changed.
+    pub fn filter(&mut self, query: &str) -> bool {
+        let before = self.matches().len();
+        let narrows = self.query.is_ascii() && query.starts_with(&self.query);
         if !query.is_empty() {
-            if self.query.is_empty() || !self.query.is_ascii() || !query.starts_with(&self.query) {
+            if self.query.is_empty() || !narrows {
                 self.filtered.clone_from(&self.offsets);
             }
             Self::filter_rows(&self.bytes, query, &mut self.filtered);
@@ -270,6 +273,7 @@ impl Index {
             self.filtered.clear();
         }
         query.clone_into(&mut self.query);
+        !narrows || self.matches().len() != before
     }
 
     pub fn matches(&self) -> &[u32] {

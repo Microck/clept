@@ -308,12 +308,13 @@ impl History {
         }
     }
 
-    fn replace_list(&mut self, index: Index) {
-        self.index = index;
+    fn replace_list(&mut self, mut index: Index) {
         if !self.open {
             self.query.clear();
         }
-        self.search();
+        index.filter(&self.query.text);
+        self.index = index;
+        self.rows_changed();
     }
 
     /// False when a late reply no longer affects anything on screen.
@@ -410,7 +411,12 @@ impl History {
     }
 
     fn search(&mut self) {
-        self.index.filter(&self.query.text);
+        if self.index.filter(&self.query.text) {
+            self.rows_changed();
+        }
+    }
+
+    fn rows_changed(&mut self) {
         self.found_version += 1;
         self.picked = self.picked.min(self.index.matches().len().saturating_sub(1));
     }
@@ -508,9 +514,9 @@ impl History {
         // The marked ones are deleted even when the query hides every row.
         let moves = self.picked < self.index.matches().len() && gone(&self.picked);
         self.index.omit(hashes);
-        self.found_version += 1;
         self.marked.retain(|marked| !hashes.contains(marked));
-        self.picked = at.min(self.index.matches().len().saturating_sub(1));
+        self.picked = at;
+        self.rows_changed();
         if moves {
             self.move_to(self.picked, tx);
         }
@@ -928,7 +934,8 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
             clip_row(s, at, &colours(dark), scale, now)
         })
         .virtual_overscan(OVERSCAN, 0.1)
-        // Navigation and thumbnail replies leave the order and heights intact.
+        // Navigation, thumbnail replies and searches that keep every match
+        // leave the order and heights intact.
         // Rune can skip rebuilding every key in the history on those frames.
         .virtual_rows_version(s.found_version)
         .virtual_row_heights(|s: &History, at| s.height(at))
@@ -1485,6 +1492,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_search_that_keeps_the_same_rows_can_reuse_their_keys() {
+        let mut list = list((560.0, 420.0));
+        let store = Store::memory();
+        for name in ["apple", "apricot", "pear"] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
+        }
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
+        list.frame(0.0);
+        let version = list.state.found_version;
+        list.paste("a");
+        list.frame(0.0);
+        assert_eq!(list.state.found_version, version);
+        list.paste("p");
+        list.frame(0.0);
+        assert_eq!(list.state.index.matches().len(), 2);
+        list.paste("p");
+        list.frame(0.0);
+        let apple = super::row_key(list.state.row(0).hash);
+        assert!(list.core_mut().find(&apple).is_some());
+        let version = list.state.found_version;
+        list.paste("le");
+        list.frame(0.0);
+        assert_eq!(list.state.found_version, version);
+        list.key(KeyEvent { key: Key::Command('a'), mods: Mods::CMD });
+        list.paste("pear");
+        list.frame(0.0);
+        assert_eq!(list.state.row(0).preview, "pear");
+        assert!(list.core_mut().find(&apple).is_none());
+    }
+
+    #[test]
     fn a_full_history_replaces_the_row_keys_even_when_the_count_stays_the_same() {
         let mut list = list((560.0, 420.0));
         let store = Store::memory();
@@ -1561,8 +1601,7 @@ mod tests {
                 let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
                 store.save(&clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
             }
-            list.state.index = Index::from_bytes(store.list().unwrap());
-            list.state.search();
+            list.state.replace_list(Index::from_bytes(store.list().unwrap()));
             list.frame(0.0);
             list.pointer_move_with(x, y, PointerKind::Mouse, 0, None);
             list.key(KeyEvent { key: Key::Down, mods: Mods::default() });
