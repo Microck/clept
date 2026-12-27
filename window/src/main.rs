@@ -265,6 +265,8 @@ struct History {
     /// Whether the list window is currently open. Keeps hidden frames and startup text preparation
     /// from asking the tray for image previews.
     open: bool,
+    #[cfg(windows)]
+    focus_after_paint: Cell<bool>,
     idle: Option<Idle>,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
@@ -295,6 +297,8 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
+            #[cfg(windows)]
+            focus_after_paint: Cell::new(false),
             idle: None,
             close,
         }
@@ -1148,13 +1152,8 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
                     tx.request_urgent_frame();
                     #[cfg(windows)]
                     if list.is_minimized() != Some(true) {
-                        // Let Windows present the list before starting text services.
+                        s.focus_after_paint.set(true);
                         list.show();
-                        tx.after_presented(move |s: &mut History, outcome, _| {
-                            if s.open && matches!(outcome, rune::PresentedOutcome::Presented(_)) {
-                                list.focus();
-                            }
-                        });
                         return changed;
                     }
                     list.open();
@@ -1268,6 +1267,18 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     let app = app.script_fallback(*b"Hani", HAN_FONT);
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
+    // Send the frame before focus starts text services. Waiting for presentation
+    // feedback can cost two seconds when the foreground program stops responding.
+    #[cfg(windows)]
+    let app = app.on_frame_drawn({
+        let list = me.clone();
+        move |rt| {
+            if rt.state.focus_after_paint.take() && rt.state.open {
+                unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
+                list.focus();
+            }
+        }
+    });
     #[cfg(target_os = "macos")]
     std::thread::spawn(move || listen(me, session.input));
     #[cfg(not(target_os = "macos"))]
