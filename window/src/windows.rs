@@ -9,6 +9,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
 
+// Unranked 2x2 experiment. Remove after dispatch.
+pub fn experiment() -> &'static str {
+    static MODE: OnceLock<String> = OnceLock::new();
+    MODE.get_or_init(|| std::env::var("CLEPT_PRESENT_TRACE").unwrap_or_default())
+}
+
+pub fn opening_priority(raise: bool) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
+    };
+    if matches!(experiment(), "priority" | "both") {
+        let priority = if raise { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
+        assert_ne!(unsafe { SetThreadPriority(GetCurrentThread(), priority) }, 0);
+    }
+}
+
 /// Rune normally discovers the Windows emoji face after the first frame. If the
 /// first page needs it, map the same system file before laying out those rows.
 pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {

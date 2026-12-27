@@ -382,6 +382,8 @@ impl History {
 
     fn hide(&mut self) {
         self.open = false;
+        #[cfg(windows)]
+        windows::opening_priority(false);
         #[cfg(target_os = "macos")]
         self.interaction.take();
         (self.close)();
@@ -1191,6 +1193,7 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
                     tx.request_urgent_frame();
                     #[cfg(windows)]
                     if list.is_minimized() != Some(true) {
+                        windows::opening_priority(true);
                         s.focus_after_paint.set(true);
                         list.show();
                         return changed;
@@ -1325,15 +1328,31 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     // Send the frame before focus starts text services. Waiting for presentation
     // feedback can cost two seconds when the foreground program stops responding.
     #[cfg(windows)]
-    let app = app.on_frame_drawn({
+    let app = {
+        let handle = std::rc::Rc::new(RefCell::new(None::<rune::WindowHandle>));
+        let active = handle.clone();
         let list = me.clone();
-        move |rt| {
+        app.on_window(move |w| {
+            windows::prepare_picker(w);
+            handle.replace(Some(w.clone()));
+        })
+        .on_frame_drawn(move |rt| {
             if rt.state.focus_after_paint.take() && rt.state.open {
                 unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
-                list.focus();
+                windows::opening_priority(false);
+                if matches!(windows::experiment(), "direct" | "both") {
+                    let native = active.borrow().as_ref().unwrap().clone();
+                    native.with_raw_handle(|handle| {
+                        if let rune::raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw() {
+                            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(raw.hwnd.get() as _) };
+                        }
+                    }).unwrap();
+                } else {
+                    list.focus();
+                }
             }
-        }
-    });
+        })
+    };
     #[cfg(target_os = "macos")]
     std::thread::spawn(move || listen(me, session.input));
     #[cfg(not(target_os = "macos"))]
@@ -1352,8 +1371,6 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
     #[cfg(target_os = "linux")]
     let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
-    #[cfg(windows)]
-    let app = app.on_window(windows::prepare_picker);
     WindowSpec::from_app(key, app).options(options)
 }
 

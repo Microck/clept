@@ -48,36 +48,28 @@ try {
     & $timer display 1920x1080
     if ($LASTEXITCODE) { throw 'Display setup failed' }
     Start-CleptProfile
-    Write-CleptMemory 'empty'
-    & $timer fill 50 300
+    Get-CimInstance Win32_Processor | Format-Table Name, NumberOfLogicalProcessors
+    & $timer fill 500 300
     if ($LASTEXITCODE) { throw 'Copy failed' }
-    Start-Sleep 5
-    Write-CleptMemory 'filled'
+    Start-Sleep 10
     Stop-CleptProfile
-    Start-CleptProfile
-    Write-CleptMemory 'restarted'
-    & $timer open $tool.keys 5 "$work\open.bmp"
-    if ($LASTEXITCODE) { throw 'Open failed' }
-    Write-CleptMemory 'dismissed'
-    & $timer search $tool.keys $tool.focus 3 50 "$work\search.bmp"
-    if ($LASTEXITCODE) { throw 'Search failed' }
-    Write-CleptMemory 'searched'
-    Start-Sleep 12
-    Write-CleptMemory 'rested'
-    Start-Sleep 48
-    Write-CleptMemory 'idle'
-    & $timer open $tool.keys 3 "$work\reopen.bmp"
-    if ($LASTEXITCODE) { throw 'Reopen failed' }
-    Write-CleptMemory 'reopened'
-    # Compare reopening the retained window with launching the same window from scratch.
-    $picker = Get-CleptProcess | Where-Object ProcessName -eq 'clept-window'
-    if (!$picker) { throw 'No picker to close' }
-    $picker | Stop-Process -Force
-    if (!$picker.WaitForExit(10000)) { throw 'Picker did not close' }
-    Write-CleptMemory 'tray-only'
-    & $timer open $tool.keys 3 "$work\relaunch.bmp"
-    if ($LASTEXITCODE) { throw 'Relaunch failed' }
-    Write-CleptMemory 'relaunched'
+    # Each activation policy appears once at each position and follows each other policy once.
+    $order = @('current','direct','both','priority', 'direct','priority','current','both',
+               'priority','both','direct','current', 'both','current','priority','direct')
+    foreach ($variant in $order) {
+        $env:CLEPT_PRESENT_TRACE = $variant
+        Write-Host "Series $variant"
+        Start-CleptProfile
+        Write-CleptMemory $variant
+        $samples = & $timer open $tool.keys 21 "$work\open.bmp"
+        if ($LASTEXITCODE) { throw 'Open failed' }
+        $samples | Write-Output
+        $rows = @($samples | ForEach-Object { $_ | ConvertFrom-Json })
+        if ($rows.Count -ne 21 -or ($rows | Where-Object {
+            $null -eq $_.drawn_ms -or $_.escapes -ne 1 -or $_.top -notlike 'clept-window.exe/*'
+        })) { throw "Could not verify every open of $variant" }
+        Stop-CleptProfile
+    }
 } finally {
     Stop-CleptProfile
 }
