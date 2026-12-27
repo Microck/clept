@@ -1193,12 +1193,16 @@ fn run(#[cfg(target_os = "macos")] sessions: mpsc::Receiver<clept::picker::Windo
             return;
         }
     }
+    // Let the reader drain the history pipe while Rune connects to the desktop.
+    // AppHandle queues updates until the event loop starts.
+    #[cfg(not(target_os = "macos"))]
+    let list = picker("clept");
     // An accessory has no Dock icon and does not take over the menu bar. Only macOS has them.
     // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
     // megabytes for as long as the window is loaded (docs/build-record.md).
     rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| {
         #[cfg(not(target_os = "macos"))]
-        { [picker("clept")] }
+        { [list] }
 
         #[cfg(target_os = "macos")]
         {
