@@ -24,8 +24,12 @@ pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// Unpacks a PNG to gray and alpha or to red, green, blue and alpha, 8 bits each.
 pub fn decoder(png: &[u8]) -> Option<png::Reader<std::io::Cursor<&[u8]>>> {
+    read_png(png, png::Transformations::normalize_to_color8() | png::Transformations::ALPHA)
+}
+
+fn read_png(png: &[u8], transform: png::Transformations) -> Option<png::Reader<std::io::Cursor<&[u8]>>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
-    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    decoder.set_transformations(transform);
     let reader = decoder.read_info().ok()?;
     let info = reader.info();
     (info.width > 0 && info.height > 0 && info.width as u64 * info.height as u64 <= PIXELS_MAX).then_some(reader)
@@ -37,7 +41,9 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
     if fit.0 == 0 || fit.1 == 0 {
         return None;
     }
-    let mut reader = decoder(png)?;
+    // Expand palettes and transparency, but avoid writing a full row of
+    // redundant alpha bytes for an opaque screenshot.
+    let mut reader = read_png(png, png::Transformations::normalize_to_color8())?;
     let (width, height) = (reader.info().width as u64, reader.info().height as u64);
     if reader.info().interlaced {
         return None;
@@ -50,7 +56,7 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
     };
     let (small_width, small_height) = (small(width, fit.0), small(height, fit.1));
 
-    let gray = reader.output_color_type().0 == png::ColorType::GrayscaleAlpha;
+    let color = reader.output_color_type().0;
     let mut rgba = Vec::with_capacity((small_width * small_height * 4) as usize);
     // Each column ends at the first pixel that belongs to the next one.
     // These boundaries are the same for every row, even when the ratio is fractional.
@@ -62,10 +68,13 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
         let bottom = (line * height).div_ceil(small_height);
         for _ in y..bottom {
             let row = reader.next_row().ok()??;
-            if gray {
-                add_row(&mut columns, row.data().as_chunks::<2>().0, |[g, a]| [g, g, g, a]);
-            } else {
-                add_row(&mut columns, row.data().as_chunks::<4>().0, |rgba| rgba);
+            let pixels = row.data();
+            match color {
+                png::ColorType::Grayscale => add_row(&mut columns, pixels.as_chunks::<1>().0, |[g]| [g, g, g, 255]),
+                png::ColorType::GrayscaleAlpha => add_row(&mut columns, pixels.as_chunks::<2>().0, |[g, a]| [g, g, g, a]),
+                png::ColorType::Rgb => add_row(&mut columns, pixels.as_chunks::<3>().0, |[r, g, b]| [r, g, b, 255]),
+                png::ColorType::Rgba => add_row(&mut columns, pixels.as_chunks::<4>().0, |rgba| rgba),
+                png::ColorType::Indexed => unreachable!("normalize_to_color8 expands palettes"),
             }
         }
         let mut left = 0;
@@ -121,6 +130,29 @@ mod tests {
         assert_eq!(same, Preview { size: (2, 2), rgba: shown });
         let gray = preview(&png((2, 1), png::ColorType::Grayscale, &[10, 30]), (1, 1)).unwrap();
         assert_eq!(gray, Preview { size: (1, 1), rgba: vec![20, 20, 20, 255] });
+    }
+
+    #[test]
+    fn opaque_and_paletted_images_keep_their_colours_and_transparency() {
+        let colours = [180, 90, 60, 20, 10, 0];
+        let rgb = png((2, 1), png::ColorType::Rgb, &colours);
+        assert_eq!(preview(&rgb, (1, 1)).unwrap().rgba, [100, 50, 30, 255]);
+        assert_eq!(decoder(&rgb).unwrap().output_color_type().0, png::ColorType::Rgba);
+        let gray = png((2, 1), png::ColorType::GrayscaleAlpha, &[20, 0, 60, 128]);
+        assert_eq!(preview(&gray, (1, 1)).unwrap().rgba, [60, 60, 60, 64]);
+
+        for transparent in [false, true] {
+            let mut indexed = Vec::new();
+            let mut encoder = png::Encoder::new(&mut indexed, 2, 1);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_palette(colours.as_slice());
+            if transparent {
+                encoder.set_trns([0, 255].as_slice());
+            }
+            encoder.write_header().unwrap().write_image_data(&[0, 1]).unwrap();
+            let expected = if transparent { [20, 10, 0, 127] } else { [100, 50, 30, 255] };
+            assert_eq!(preview(&indexed, (1, 1)).unwrap().rgba, expected);
+        }
     }
 
     #[test]

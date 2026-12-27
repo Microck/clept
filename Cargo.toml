@@ -80,6 +80,7 @@ rune-runtime-paint = { opt-level = "s" }
 rune-font = { opt-level = "s" }
 rune-shape = { opt-level = "s" }
 rune-text-raster = { opt-level = "s" }
+fdeflate = { opt-level = 3 }
 miniz_oxide = { opt-level = "s" }
 png = { opt-level = "s" }
 chacha20 = { opt-level = "s" }
