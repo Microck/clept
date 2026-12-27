@@ -114,11 +114,11 @@ pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
     let center = NSNotificationCenter::defaultCenter();
     unsafe {
         center.addObserver_selector_name_object(
-            &*tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
+            &tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
         );
     }
     start(to_window);
-    unsafe { center.removeObserver(&*tray) };
+    unsafe { center.removeObserver(&tray) };
 }
 
 pub fn tell(message: ToTray) {

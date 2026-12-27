@@ -430,33 +430,35 @@ fn search_after_a_pause_picks_the_filtered_row() {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn quick_copies_after_an_image_stay_in_order() {
-    // Vary the phase of the first copy relative to the pasteboard poll.
-    for delay in [0, 40, 80, 120] {
-        copy_burst(delay);
+    // Vary the phase of the first copy relative to the pasteboard poll. Keep one
+    // burst going for a minute so deferred timers can lose copies between polls.
+    for (delay, count) in [(0, 10), (40, 10), (80, 10), (120, 200)] {
+        copy_burst(delay, count);
     }
 }
 
-fn copy_burst(delay: u64) {
+fn copy_burst(delay: u64, count: usize) {
     let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
     let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
     wait(delay);
     run.copy(&[("public.tiff", &tiff())]);
-    for n in 0..10 {
+    let text = |n| format!("copy {n} · 東京");
+    for n in 0..count {
         wait(300);
-        run.copy_text(&format!("copy {n}"));
+        run.copy_text(&text(n));
     }
-    assert_eq!(run.newest(11).text, "copy 9");
+    assert_eq!(run.newest(count + 1).text, text(count - 1));
     let clips = run.kept();
     assert_eq!(clips.last().unwrap().kind, Kind::Image);
-    for (n, clip) in clips[..10].iter().rev().enumerate() {
-        assert_eq!(clip.text, format!("copy {n}"));
+    for (n, clip) in clips[..count].iter().rev().enumerate() {
+        assert_eq!(clip.text, text(n));
     }
     run.copy(&[(TEXT, b"ignored"), ("org.nspasteboard.source", b"com.apple.TextEdit")]);
     wait(300);
     run.copy(&[(TEXT, b"private"), ("org.nspasteboard.ConcealedType", b"")]);
     wait(300);
     run.copy_text("next");
-    assert_eq!(run.newest(12).text, "next");
+    assert_eq!(run.newest(count + 2).text, "next");
 }
 
 #[test]

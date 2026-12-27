@@ -110,6 +110,8 @@ The desktop timer reads the X11 root window on Ubuntu under Openbox and the main
 
 On macOS the timer requests a fresh display frame from `SCScreenshotManager` for every sample. Reusing the last frame of an `SCStream` can miss a lone change after the display has gone quiet. The capture time counts for every application.
 
+After all Linux and macOS measurements, the workflow counts Clept's encrypted clip files in its disposable history. The ten recall checks can miss losses elsewhere in a long series of copies. A short count fails the job even if every requested clip came back. The artifact records only the count, never the history.
+
 The settings come from `windows/tools.json` with these changes for the native releases.
 
 | Tool | Linux | macOS |
