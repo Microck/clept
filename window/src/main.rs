@@ -1238,7 +1238,10 @@ fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
 
 fn main() {
     #[cfg(target_os = "macos")]
-    clept::mac::run(run, |bytes, size| drop(prepare_layout(bytes, size)));
+    clept::mac::run(run, |bytes, size| {
+        drop(prepare_layout(bytes, size));
+        rune_host::window::rest::maybe_trim_heap();
+    });
     #[cfg(not(target_os = "macos"))]
     run();
 }
@@ -1326,7 +1329,11 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         .pointer_dispatch(PointerDispatch::Immediate)
         .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
     #[cfg(target_os = "macos")]
-    let app = app.script_fallback(*b"Hani", HAN_FONT);
+    let app = app
+        .script_fallback(*b"Hani", HAN_FONT)
+        // The frame buffer and list still belong to Rune inside on_close.
+        // On the next turn its idle worker can return those freed pages too.
+        .on_close(|_, _| clept::mac::on_main(|_| rune_host::window::rest::maybe_trim_heap()));
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
     // Send the frame before focus starts text services. Waiting for presentation
@@ -1346,7 +1353,8 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || listen(me));
     #[cfg(target_os = "macos")]
-    let options = WindowOptions::launcher_panel();
+    // Every pixel has a background, including the edges of the list.
+    let options = WindowOptions::launcher_panel().transparent(false);
     #[cfg(not(target_os = "macos"))]
     let options = WindowOptions::default()
         .visible(false)

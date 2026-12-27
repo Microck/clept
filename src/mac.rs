@@ -44,7 +44,7 @@ pub const COMPUTER: &str = "Mac";
 // ---- the main thread -------------------------------------------------------------
 
 /// Does something on the main thread soon, also while a menu or a question is open there.
-fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
+pub fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
     let work = Cell::new(Some(work));
     let block = RcBlock::new(move || {
         let main = MainThreadMarker::new().expect("its run loop calls this");

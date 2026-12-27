@@ -29,6 +29,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(not(windows))'.dependencies]
+rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
+
 # macOS (sbix) and Linux (CBDT) system emoji fonts hold PNG strikes; Windows Segoe UI Emoji uses COLR vectors.
 [target.'cfg(not(windows))'.dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"
@@ -53,7 +56,6 @@ features = ["aat"]
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7" }
-rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
 rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
 rune-x11 = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7" }
 wayland-client = "0.31"
