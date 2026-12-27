@@ -71,12 +71,12 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Keep the CPU painter vectorized and speed up text layout, image decoding and history reads.
+# Keep the CPU painter vectorized. Favor speed in scene drawing, fonts and history reads.
 [profile.release.package]
 rune-cpu-boot = { opt-level = 3 }
+rune-runtime-paint = { opt-level = "s" }
 rune-font = { opt-level = "s" }
 rune-shape = { opt-level = "s" }
-rune-text = { opt-level = "s" }
 rune-text-raster = { opt-level = "s" }
 miniz_oxide = { opt-level = "s" }
 png = { opt-level = "s" }
