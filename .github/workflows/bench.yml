@@ -74,7 +74,7 @@ jobs:
       actions: read
       contents: read
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -96,6 +96,126 @@ jobs:
           run-id: ${{ inputs.desktop_build }}
           name: bench-package
           path: bench-package
+      # The version and the components are in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        shell: bash
+        env:
+          VERSION: 0.0.22
+          SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+        run: |
+          cd "$(cygpath -u "$RUNNER_TEMP")"
+          curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
+          echo "$SHA256  blood.zip" | sha256sum -c
+          pwsh -NoProfile -Command "Expand-Archive -Force -Path blood.zip -DestinationPath blood"
+          cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
+          # clang and lld-link, which Blood calls.
+          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - run: scripts/build-core.sh
+        shell: bash
+      - name: Compare compiler settings on the same desktop
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
+          @'
+          """Compare release builds on one disposable Windows machine. This is an unranked experiment."""
+          from pathlib import Path
+          import os, subprocess as sp, shutil, json
+
+          assert os.environ["GITHUB_ACTIONS"] == "true" and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+          assert os.environ["GITHUB_REF"] == "refs/heads/perf/desktop"
+          compiler = "nightly-2026-12-26"
+          target = "x86_64-pc-windows-msvc"
+          work = Path(os.environ["RUNNER_TEMP"])/"settings-study"
+          work.mkdir()
+          os.environ["PATH"] += r";C:\Program Files (x86)\NSIS;C:\Program Files\7-Zip"
+          def run(*args, **kwargs):
+              sp.run(args, check=True, **kwargs)
+
+          package = Path("scripts/package-windows.ps1").read_text()
+          def build(name, *options, flags=()):
+              recipe = package.replace(" build --release --locked ", " build --release --locked "+" ".join(options)+" ")
+              if flags:
+                  recipe = recipe.replace('"-Zlocation-detail=none"]', '"-Zlocation-detail=none",'+','.join(json.dumps(f) for f in flags)+']')
+                  assert flags[0] in recipe
+              script = work/(name+".ps1")
+              script.write_text(recipe)
+              run("pwsh", "-NoProfile", "-File", str(script))
+              size=next(Path("dist").glob("*Setup.exe")).stat().st_size
+              exe=Path("target")/target/"release/clept-window.exe"
+              print("study", name, "setup",size,"picker",exe.stat().st_size,flush=True)
+              shutil.copyfile(next(Path("dist").glob("*portable.zip")),work/(name+".zip"))
+
+          build("stock")
+          run("rustup","component","add","llvm-tools","--toolchain",compiler)
+          root=Path(sp.check_output(["rustc","+"+compiler,"--print","sysroot"],text=True).strip())
+          profdata=root/"lib/rustlib"/target/"bin/llvm-profdata.exe"
+          assert profdata.is_file(), profdata
+          raw=work/"raw"
+          raw.mkdir()
+          # This worker exercises a real Rune window without the tray or clipboard. The release
+          # binary does not contain this code. Train only on these unrelated samples.
+          src=Path("window/src/main.rs")
+          before=src.read_bytes()
+          body=before.decode("utf-8")
+          i=body.index("    let mut pipe = std::io::stdin().lock();")
+          j=body.index("    window.quit();",i)
+          try:
+              src.write_text(body[:i]+"""
+              use clept::store::{Clip, Store, Limits};
+              use std::thread::sleep;
+              let store = Store::memory();
+              let phrases = [
+                  "Bring the book back on Thursday", "46.2128, 6.1453", "https://example.net/wiki/River",
+                  "9,257.35", "walk along the sea 🐳", "Краткая заметка",
+                  "café au lait", "山を歩く", "📨 appointments and reminders", "ls -lah ./docs/",
+                  "الكتاب", "Windows Terminal", "注文番号", "where are my headphones?",
+              ];
+              for i in 0..240 {
+                  let name = format!("{} · {}", phrases[i % phrases.len()], i);
+                  let clip = Clip { kind: Kind::Text, size: (0,0), text: name.clone(), formats: vec![("text".into(), name.into())] };
+                  store.save(&clip, 1, Limits { items: 300, bytes: 800_000, age_ms: 60_000 }).unwrap();
+              }
+              deliver(&window, ToWindow::List(store.list().unwrap()));
+              deliver(&window, ToWindow::Show(Page::List(None)));
+              sleep(Duration::from_millis(1300));
+              for query in ["a", "al", "alT", "", "46", "walk", "book", "", "café", "山", ""] {
+                  window.update(move |s,tx| {
+                      s.query.clear();
+                      s.query.insert(query);
+                      s.search();
+                      s.move_to(0,tx);
+                  });
+                  sleep(Duration::from_millis(130));
+              }
+              for at in [1,2,9,13,28,2,0] {
+                  window.update(move |s,tx| s.move_to(at,tx));
+                  sleep(Duration::from_millis(140));
+              }
+              window.update(|s,_| s.hide());
+              sleep(Duration::from_millis(250));
+              deliver(&window, ToWindow::Show(Page::List(None)));
+              sleep(Duration::from_millis(400));
+              unsafe extern "C" { fn __llvm_profile_write_file() -> i32; }
+              assert_eq!(unsafe { __llvm_profile_write_file() }, 0);
+          """+body[j:],encoding="utf-8")
+              config='target.'+target+'.rustflags='+json.dumps(["-Cprofile-generate="+raw.as_posix()])
+              run("cargo","+"+compiler,"build","--target",target,"--locked","--release","-p","clept-window",
+                  "--config",config,"--config",'profile.release.lto="off"')
+              exe=Path("target")/target/"release/clept-window.exe"
+              run(str(exe.resolve()),timeout=50,cwd=work)
+          finally:
+              src.write_bytes(before)
+          assert src.read_bytes()==before
+          trained=work/"study.profdata"
+          run(str(profdata),"merge","-o",str(trained),str(raw))
+          run(str(profdata),"show",str(trained))
+          build("guided",flags=["-Cprofile-use="+trained.as_posix()])
+          build("fonts","--config .cargo/linux.toml")
+          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/study.py"
+          python -X utf8 -u "$env:RUNNER_TEMP/study.py"
+          if ($LASTEXITCODE) { throw 'Build failed' }
       - run: bench/windows/profile.ps1
 
   desktop:
