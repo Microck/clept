@@ -1136,10 +1136,6 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
         let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
         let list = window.clone();
         window.update_if(move |s, tx| {
-            #[cfg(target_os = "macos")]
-            if matches!(message, ToWindow::Retire) {
-                list.close();
-            }
             let changed = s.receive(message, tx);
             if let Some(spot) = shows {
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
@@ -1248,10 +1244,14 @@ fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
         std::thread::spawn(move || listen(me, input));
         #[cfg(not(target_os = "macos"))]
         std::thread::spawn(move || listen(me));
-        // Let AppKit prepare the first panel while the app starts. Closing it
-        // after idle keeps the menu bar and hotkey on the same event loop.
+        // Keep the launcher's nonactivating panel and full-screen Spaces policy.
+        // Rune retains launcher windows on hide, even with release_gpu_when_closed.
         #[cfg(target_os = "macos")]
-        let options = WindowOptions::launcher_panel();
+        let options = WindowOptions::launcher_panel().macos(|mut panel| {
+            let spaces = panel.panel_collection_behavior();
+            panel.launcher = false;
+            panel.collection_behavior(spaces)
+        });
         #[cfg(not(target_os = "macos"))]
         let options = WindowOptions::default()
             .visible(false)

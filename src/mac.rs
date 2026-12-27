@@ -370,7 +370,12 @@ impl Tray {
         // Where macOS wants a program's data.
         let data = std::env::home_dir().map(|home| home.join("Library/Application Support"));
         let Some(first_run) = tray::start(data) else { return false };
-        std::thread::spawn(clipboard::run);
+        // A copy lasts only until the next one. Set the priority before starting:
+        // changing it on an already running Rust thread left it at the default.
+        // The block captures no state and runs entirely on the clipboard thread.
+        let worker = unsafe { NSThread::initWithBlock(NSThread::alloc(), &RcBlock::new(clipboard::run)) };
+        worker.setQualityOfService(NSQualityOfService::UserInitiated);
+        worker.start();
         hotkey::listen();
         if !tray::load() {
             return false;

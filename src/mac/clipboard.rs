@@ -12,7 +12,7 @@ use clept::store::{Clip, Kind};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSPasteboard, NSWorkspace};
 use objc2_core_graphics::*;
-use objc2_foundation::{NSQualityOfService, NSThread, NSURL, ns_string};
+use objc2_foundation::{NSURL, ns_string};
 
 use super::formats::{is_private, read, types, write};
 use super::hotkey::PASTE_KEY;
@@ -80,9 +80,6 @@ pub fn front_changed() {
 }
 
 pub fn run() {
-    // A copy lasts only until the next one. At utility priority macOS can
-    // defer both the next poll and the wait for privacy marks by over 150 ms.
-    NSThread::currentThread().setQualityOfService(NSQualityOfService::UserInitiated);
     let (wish, wishes) = channel();
     WISHES.get_or_init(|| wish);
     let pasteboard = NSPasteboard::generalPasteboard();
