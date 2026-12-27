@@ -301,16 +301,10 @@ pub fn show_settings() {
 }
 
 fn show(page: impl FnOnce(u32) -> Page) {
-    #[cfg(unix)]
-    clept::stamp("shortcut");
     let try_show = || {
         let mut picker = lock(&PICKER);
         let process = load_window(&mut picker)?;
-        #[cfg(unix)]
-        clept::stamp("loaded");
         let page = page(process);
-        #[cfg(unix)]
-        clept::stamp("sending");
         if page == Page::Settings {
             picker.send(panel())?;
         }

@@ -83,7 +83,6 @@ pub fn run() {
     // A copy lasts only until the next one. At utility priority macOS can
     // defer both the next poll and the wait for privacy marks by over 150 ms.
     NSThread::currentThread().setQualityOfService(NSQualityOfService::UserInitiated);
-    eprintln!("worker {}", NSThread::currentThread().qualityOfService().0);
     let (wish, wishes) = channel();
     WISHES.get_or_init(|| wish);
     let pasteboard = NSPasteboard::generalPasteboard();

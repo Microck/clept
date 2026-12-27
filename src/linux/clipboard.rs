@@ -121,7 +121,6 @@ pub fn copied(offer: &mut Offer, from: Option<String>) {
         // Its tick in the menu goes.
         return desktop().icon.changed();
     }
-    clept::stamp(if clip.kind == clept::store::Kind::Image { "image" } else { "copy" });
     save(&clip);
 }
 
