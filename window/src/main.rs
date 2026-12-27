@@ -289,12 +289,12 @@ impl History {
         }
     }
 
-    fn replace_list(&mut self, mut index: Index) {
+    fn replace_list(&mut self, index: Index) {
         if !self.open {
             self.query.clear();
         }
-        index.filter(&self.query.text);
         self.index = index;
+        self.index.filter(&self.query.text);
         self.rows_changed();
     }
 
@@ -1334,7 +1334,6 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
     #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || listen(me));
     #[cfg(target_os = "macos")]
-    // Every pixel has a background, including the edges of the list.
     let options = WindowOptions::launcher_panel().transparent(false);
     #[cfg(not(target_os = "macos"))]
     let options = WindowOptions::default()
