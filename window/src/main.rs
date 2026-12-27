@@ -969,7 +969,6 @@ fn font_sample(index: &Index, height: f32) -> String {
 /// Rune's idle text preparation waits for a first frame. Run on a worker
 /// so the system can load the same fonts without opening the picker.
 fn prepare_fonts(sample: &str) {
-    if sample.is_empty() { return }
     let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
     #[cfg(target_os = "macos")]
     text.set_script_fallback(*b"Hani", HAN_FONT);

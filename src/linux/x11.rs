@@ -227,13 +227,18 @@ impl Thread {
             .map(|&(name, _)| name.to_owned())
             .collect();
         let (on_copy, source) = (self.on_copy, self.source.take());
-        let mut read = |name: &str| {
-            let &(_, atom) = self.formats.iter().find(|&&(known, _)| known == name)?;
-            self.ask(atom).ok()?
-        };
+        let mut read = |name: &str| self.ask(self.atom_for(name).ok()?).ok()?;
         let mut offer = Offer { types: &types, read: &mut read };
         on_copy(&mut offer, source);
         Ok(())
+    }
+
+    fn atom_for(&self, name: &str) -> Result<Atom, Failure> {
+        match self.formats.iter().find(|&&(known, _)| known == name) {
+            Some(&(_, atom)) => Ok(atom),
+            // Some formats are only sent, such as GNOME's file list.
+            None => Ok(self.x.intern_atom(false, name.as_bytes())?.reply()?.atom),
+        }
     }
 
     /// The clipboard as one type, or None when the program does not deliver it.
@@ -313,9 +318,9 @@ impl Thread {
     }
 
     fn put(&mut self, types: Types) -> Result<bool, Failure> {
-        let mut own = Vec::new();
+        let mut own = Vec::with_capacity(types.len());
         for (name, bytes) in types {
-            own.push((self.x.intern_atom(false, name.as_bytes())?.reply()?.atom, bytes));
+            own.push((self.atom_for(&name)?, bytes));
         }
         // The server wants a time from an event, not CURRENT_TIME, so programs can tell which copy is
         // the later one. A change to nothing gives one.

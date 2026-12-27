@@ -85,6 +85,10 @@ pub fn settings() -> Settings {
     lock(&SETTINGS).clone().expect("start loads them first")
 }
 
+fn limits() -> Limits {
+    lock(&SETTINGS).as_ref().expect("start loads them first").limits()
+}
+
 /// The hotkey needs one bit, without copying the list of ignored programs.
 pub fn at_cursor() -> bool {
     lock(&SETTINGS).as_ref().expect("start loads them first").at_cursor
@@ -480,8 +484,7 @@ pub fn save(clip: Clip) {
     if history.closed {
         return;
     }
-    let limits = lock(&SETTINGS).as_ref().expect("start loads them first").limits();
-    let copy = CopyToSave { clip, time: now(), limits, bytes };
+    let copy = CopyToSave { clip, time: now(), limits: limits(), bytes };
     history.pending += 1;
     // Bound a burst of tiny items as well as images. A single large copy
     // can reserve more space than it uses, so always admit the first.
@@ -543,7 +546,7 @@ pub fn restore(
     }
     // Move the original items, preserving their formats even when the paste joined them.
     for hash in hashes {
-        report_write(store().promote(hash, now(), settings().limits()));
+        report_write(store().promote(hash, now(), limits()));
     }
 }
 
