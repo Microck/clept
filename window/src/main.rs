@@ -308,6 +308,14 @@ impl History {
         }
     }
 
+    fn replace_list(&mut self, index: Index) {
+        self.index = index;
+        if !self.open {
+            self.query.clear();
+        }
+        self.search();
+    }
+
     /// False when a late reply no longer affects anything on screen.
     fn receive(&mut self, message: ToWindow, tx: &mut Tx) -> bool {
         if matches!(message, ToWindow::Show(_)) && let Some(idle) = &mut self.idle {
@@ -315,11 +323,7 @@ impl History {
         }
         match message {
             ToWindow::List(index) => {
-                self.index = Index::from_bytes(index);
-                if !self.open {
-                    self.query.clear();
-                }
-                self.search();
+                self.replace_list(Index::from_bytes(index));
                 #[cfg(windows)]
                 windows::prepare_emoji(self, tx);
             }
@@ -416,7 +420,7 @@ impl History {
     }
 
     fn height(&self, at: usize) -> f32 {
-        if self.index.kind(self.index.matches()[at]) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
+        row_height(self.index.kind(self.index.matches()[at]))
     }
 
     fn move_to(&mut self, at: usize, tx: &mut Tx) {
@@ -934,13 +938,17 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
     col().key("list").grow(1.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(rows).scroll_bar_styled(scroll_bar(&colours(dark)))
 }
 
+fn row_height(kind: Kind) -> f32 {
+    if kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT }
+}
+
 /// Include the last row even if only part of it fits.
 fn first_page(index: &Index, height: f32) -> impl Iterator<Item = (u32, Kind)> {
     let room = height - FIELD_HEIGHT - 1.0;
     index.matches().iter().scan(room, |left, &at| {
         if *left <= 0.0 { return None }
         let kind = index.kind(at);
-        *left -= if kind == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT };
+        *left -= row_height(kind);
         Some((at, kind))
     })
 }
@@ -952,7 +960,7 @@ fn font_sample(index: &Index, height: f32) -> String {
         let label = describe(&index.row(at)).0;
         if !label.is_ascii() {
             sample.push_str(label);
-            sample.push(' ');
+            sample.push('\n');
         }
     }
     sample
@@ -966,7 +974,11 @@ fn prepare_fonts(sample: &str) {
     #[cfg(target_os = "macos")]
     text.set_script_fallback(*b"Hani", HAN_FONT);
     // Shaping alone leaves glyph outlines and colour strikes on disk.
-    text.glyphs(sample, TEXT, 1.0, [0.0, 0.0], &mut Vec::new());
+    let mut glyphs = Vec::new();
+    for label in sample.lines() {
+        glyphs.clear();
+        text.glyphs(label, TEXT, 1.0, [0.0, 0.0], &mut glyphs);
+    }
     #[cfg(windows)]
     windows::prefetch_mapped_fonts();
 }
@@ -1144,9 +1156,27 @@ fn listen(window: AppHandle<History>, #[cfg(target_os = "macos")] input: mpsc::R
     let mut pipe = std::io::stdin().lock();
     #[cfg(not(target_os = "macos"))]
     let input = std::iter::from_fn(|| ToWindow::receive(&mut pipe).ok());
+    #[cfg(target_os = "linux")]
+    let mut first_height = Some(Settings::default().size.1);
     for message in input {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
+        // Resolve first-page fonts while Rune connects to the display. Move the
+        // checked index into the window without copying or parsing it twice.
+        #[cfg(target_os = "linux")]
+        if let Some(height) = &mut first_height {
+            match message {
+                ToWindow::Settings(ref panel) => *height = panel.settings.size.1,
+                ToWindow::List(bytes) => {
+                    let index = Index::from_bytes(bytes);
+                    linux::preload_fonts(font_sample(&index, (*height).into()));
+                    first_height = None;
+                    window.update(move |s, _| s.replace_list(index));
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
         let list = window.clone();
         window.update_if(move |s, tx| {
@@ -1189,7 +1219,10 @@ pub(crate) const FONTS: &[&[u8]] = &[
 
 fn main() {
     #[cfg(target_os = "macos")]
-    clept::mac::run(run, |index, height| prepare_fonts(&font_sample(index, height)));
+    clept::mac::run(run, |bytes, height| {
+        let sample = font_sample(&Index::from_bytes(bytes), height);
+        prepare_fonts(&sample);
+    });
     #[cfg(not(target_os = "macos"))]
     run();
 }
@@ -1578,14 +1611,17 @@ mod tests {
     #[test]
     fn font_preparation_stops_after_the_last_visible_label() {
         let store = Store::memory();
-        for label in ["off screen 文", "見える", "plain", "café"] {
+        for label in ["off screen 文", "보이는", "見える", "plain", "café"] {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: label.into(), formats: vec![("text".into(), label.into())] };
             store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
         }
         let index = Index::from_bytes(store.list().unwrap());
         let two = super::FIELD_HEIGHT + 1.0 + super::ROW_HEIGHT * 2.0;
-        assert_eq!(super::font_sample(&index, two), "café ");
-        assert_eq!(super::font_sample(&index, two + 1.0), "café 見える ");
+        assert_eq!(super::font_sample(&index, two), "café\n");
+        assert_eq!(super::font_sample(&index, two + 1.0), "café\n見える\n");
+        // Kana in one row must not select a Japanese font for the next row.
+        let four = two + 2.0 * super::ROW_HEIGHT;
+        assert_eq!(super::font_sample(&index, four).lines().collect::<Vec<_>>(), ["café", "見える", "보이는"]);
     }
 
     #[test]
