@@ -42,6 +42,8 @@ const CORNER: f32 = 12.0;
 const FIELD_HEIGHT: f32 = 51.0;
 const ROW_HEIGHT: f32 = 34.0;
 const PICTURE_ROW_HEIGHT: f32 = 64.0;
+/// The fraction of a page Rune lays out beyond either end of the viewport.
+const OVERSCAN: f32 = 0.25;
 /// A preview is no larger than this, or than some of them side by side when the list is wide.
 const PREVIEW: (f32, f32) = (160.0, 56.0);
 /// The width of the list that goes with each of them.
@@ -669,10 +671,11 @@ fn pin(hash: u64, pinned: bool) {
     tell(ToTray::Change { hashes: vec![hash], change: if pinned { Change::Unpin } else { Change::Pin } });
 }
 
-/// Previews kept while the list is open. Rune makes the rows of two and a half lists, and with fewer
-/// previews than that they would ask for theirs again and again.
+/// Keep every mounted image, including a partial row at either end. Otherwise
+/// layout can evict a thumbnail and ask for it again on the very next frame.
 fn previews_max(height: f32) -> usize {
-    (height / PICTURE_ROW_HEIGHT).ceil() as usize * 3 + 3
+    let mounted = (height - FIELD_HEIGHT) * (1.0 + 2.0 * OVERSCAN);
+    (mounted / PICTURE_ROW_HEIGHT).ceil() as usize + 2
 }
 
 /// The size to keep after a drag. A side that the user left alone may be shorter only because the screen
@@ -946,6 +949,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.index.hash(s.index.matches()[at])).into(), move |s: &History, at| {
             clip_row(s, at, &colours(dark), scale, now)
         })
+        .virtual_overscan(OVERSCAN, 0.1)
         // Navigation and thumbnail replies leave the order and heights intact.
         // Rune can skip rebuilding every key in the history on those frames.
         .virtual_rows_version(s.found_version)
@@ -1507,8 +1511,8 @@ mod tests {
     #[test]
     fn all_previews_that_are_asked_for_are_kept() {
         for height in [240.0, 420.0, 1040.0, 2100.0, 4300.0] {
-            // The list and 0.75 of it on both sides, and a row that begins outside at each end.
-            let made = (height - super::FIELD_HEIGHT) * 2.5 / super::PICTURE_ROW_HEIGHT + 2.0;
+            // A quarter of a page on each side, plus a partial row at either end.
+            let made = (height - super::FIELD_HEIGHT) * 1.5 / super::PICTURE_ROW_HEIGHT + 2.0;
             assert!(super::previews_max(height) as f32 > made, "{height}");
         }
     }
@@ -1550,6 +1554,18 @@ mod tests {
         // Two pictures and part of the third fit below the field before the first frame.
         let hashes: Vec<_> = list.state.previews.borrow().iter().map(|asked| asked.request.hash).collect();
         assert_eq!(hashes, [0, 1, 2].map(|i| list.state.row(i).hash));
+        // After jumping past the first page every mounted row still has its request.
+        list.frame(0.0);
+        list.update(|s, tx| s.move_to(8, tx));
+        list.frame(0.0);
+        let cached: Vec<_> = list.state.previews.borrow().iter().map(|asked| asked.request.hash).collect();
+        assert!(cached.len() <= 7 && cached.contains(&list.state.row(8).hash));
+        for at in 0..12 {
+            let hash = list.state.row(at).hash;
+            if list.core_mut().find(&super::row_key(hash)).is_some() {
+                assert!(cached.contains(&hash), "missing preview for mounted row {at}");
+            }
+        }
     }
 
     #[test]
