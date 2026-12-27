@@ -122,7 +122,10 @@ pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
 }
 
 pub fn tell(message: ToTray) {
-    TO_TRAY.get().unwrap().send(message).ok();
+    // A standalone view can request previews without a running tray.
+    if let Some(tray) = TO_TRAY.get() {
+        tray.send(message).ok();
+    }
 }
 
 pub fn quit() {

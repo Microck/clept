@@ -1,6 +1,6 @@
-//! The window process and how the tray talks to it. Each message is a line of words, and those that
-//! carry more give its length in the line and send it right after. Both programs use this file, so the
-//! two ends cannot drift apart.
+//! The tray and picker exchange the same messages on every desktop. On macOS they share a process and
+//! transfer ownership through channels. On Windows and Linux they send a line of words through a pipe,
+//! followed by the number of bytes named in the line.
 
 use std::io::{BufRead, Error, ErrorKind, Read, Write};
 #[cfg(not(target_os = "macos"))]
@@ -361,7 +361,7 @@ impl Picker {
             Ok(Some(bytes)) => bytes,
             Err(_) => Vec::new(),
         };
-        self.send(&ToWindow::List(bytes)).inspect_err(|_| self.list = ListCursor::default())
+        self.send(ToWindow::List(bytes)).inspect_err(|_| self.list = ListCursor::default())
     }
 
     /// A window may have removed a row before the tray tried and failed to delete it.
@@ -370,21 +370,21 @@ impl Picker {
         self.update_list(store).ok();
     }
 
-    /// Does nothing when the window's process is not running.
-    pub fn send(&mut self, message: &ToWindow) -> Result<(), Error> {
+    /// Does nothing while the picker is disconnected.
+    pub fn send(&mut self, message: ToWindow) -> Result<(), Error> {
+        let show = matches!(message, ToWindow::Show(_));
         #[cfg(target_os = "macos")]
-        if self.attached {
-            self.window.as_ref().unwrap().send(message.clone()).map_err(|_| ErrorKind::BrokenPipe)?;
-            if matches!(message, ToWindow::Show(_)) {
-                self.shows += 1;
-            }
+        {
+            if !self.attached { return Ok(()) }
+            self.window.as_ref().expect("connected before launch").send(message).map_err(|_| ErrorKind::BrokenPipe)?;
         }
         #[cfg(not(target_os = "macos"))]
-        if let Some(child) = &mut self.child {
+        {
+            let Some(child) = &mut self.child else { return Ok(()) };
             message.send(child.stdin.as_mut().expect("stdin is piped"))?;
-            if matches!(message, ToWindow::Show(_)) {
-                self.shows += 1;
-            }
+        }
+        if show {
+            self.shows += 1;
         }
         Ok(())
     }
@@ -412,7 +412,7 @@ impl Picker {
 
     pub fn retire(&mut self, shows: u64) {
         if self.shows == shows {
-            self.send(&ToWindow::Retire).ok();
+            self.send(ToWindow::Retire).ok();
             self.list = ListCursor::default();
             self.attached = false;
         }

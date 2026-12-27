@@ -127,7 +127,7 @@ pub fn load() -> bool {
     }
     let loaded = {
         let mut picker = lock(&PICKER);
-        load_window(&mut picker).and_then(|_| picker.send(&ToWindow::Prepare))
+        load_window(&mut picker).and_then(|_| picker.send(ToWindow::Prepare))
     };
     if let Err(why) = &loaded {
         alert(&format!("Clept cannot start its window.\n\n{why}"));
@@ -231,7 +231,7 @@ pub fn answer(message: ToTray) {
 /// Makes the message while nobody else can send, so an older one cannot arrive after it. When the
 /// window's process has just ended, the next show() starts another and tells it everything.
 fn tell(picker: &mut Picker, message: fn() -> ToWindow) {
-    picker.send(&message()).ok();
+    picker.send(message()).ok();
 }
 
 pub fn refresh_list() {
@@ -283,7 +283,7 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     let (process, is_new) = picker.load()?;
     if is_new {
         // Looking up every open program's name and counting files is only needed for settings.
-        picker.send(&ToWindow::Settings(preferences()))?;
+        picker.send(ToWindow::Settings(preferences()))?;
     }
     // Load the list while the new window is hidden. Later presses need only check for changes.
     picker.update_list(&store())?;
@@ -306,11 +306,11 @@ fn show(page: impl FnOnce(u32) -> Page) {
         let process = load_window(&mut picker)?;
         let page = page(process);
         if page == Page::Settings {
-            picker.send(&panel())?;
+            picker.send(panel())?;
         }
         #[cfg(not(target_os = "macos"))]
         system::hand_over_keyboard(process);
-        picker.send(&ToWindow::Show(page))
+        picker.send(ToWindow::Show(page))
     };
     if let Err(why) = try_show() {
         alert(&format!("Clept cannot open its window.\n\n{why}"));
@@ -347,7 +347,7 @@ fn make_previews() {
         let png = store().image(request.hash, request.time, request.pinned);
         let preview = png.ok().and_then(|bytes| preview::preview(&bytes, request.fit));
         if lock(&PREVIEWS).finish(request) {
-            lock(&PICKER).send(&ToWindow::Preview { request, preview }).ok();
+            lock(&PICKER).send(ToWindow::Preview { request, preview }).ok();
         }
     }
 }
