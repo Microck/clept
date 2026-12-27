@@ -170,8 +170,13 @@ jobs:
           path: bench-package
       - name: Measure Clept
         run: |
+          $env:CLEPT_TRACE_ROOT = $env:RUNNER_TEMP
           bench-package/measure.ps1 -Tool clept -Count ${{ matrix.count }} -Timer bench-package -Output run `
             -Package bench-package/Setup.exe -Commit $env:GITHUB_SHA
+      - name: Inspect first and repeat opens (diagnostic build)
+        if: always()
+        run: |
+          Get-Content "$env:RUNNER_TEMP/latency-*.log" | Sort-Object { [long](($_ -split ' ')[2]) }
       - name: Compare with the rivals
         run: python bench/gate.py check run --commit $env:GITHUB_SHA --report run/gate-report.json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
