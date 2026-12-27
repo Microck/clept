@@ -159,6 +159,39 @@ impl Drop for Activity {
     }
 }
 
+/// A menu bar app stays at utility priority even while its nonactivating panel
+/// has the keyboard. Give the main thread interactive priority only for the list.
+pub struct Interaction {
+    _active: Activity,
+    previous: Option<(libc::qos_class_t, i32)>,
+}
+
+impl Interaction {
+    pub fn begin() -> Interaction {
+        use libc::qos_class_t::*;
+        let mut class = QOS_CLASS_UNSPECIFIED;
+        let mut priority = 0;
+        // Never change a priority that cannot be restored when the panel closes.
+        let raised = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) == 0
+                && !matches!(class, QOS_CLASS_UNSPECIFIED | QOS_CLASS_USER_INTERACTIVE)
+                && libc::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0
+        };
+        Interaction {
+            _active: Activity::begin(ns_string!("Browse clipboard history")),
+            previous: raised.then_some((class, priority)),
+        }
+    }
+}
+
+impl Drop for Interaction {
+    fn drop(&mut self) {
+        if let Some((class, priority)) = self.previous {
+            unsafe { libc::pthread_set_qos_class_self_np(class, priority) };
+        }
+    }
+}
+
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
     let _opening = Activity::begin(ns_string!("Open clipboard history"));

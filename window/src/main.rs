@@ -265,6 +265,8 @@ struct History {
     /// Whether the list window is currently open. Keeps hidden frames and startup text preparation
     /// from asking the tray for image previews.
     open: bool,
+    #[cfg(target_os = "macos")]
+    interaction: Option<clept::mac::Interaction>,
     #[cfg(windows)]
     focus_after_paint: Cell<bool>,
     idle: Option<Idle>,
@@ -297,6 +299,8 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
+            #[cfg(target_os = "macos")]
+            interaction: None,
             #[cfg(windows)]
             focus_after_paint: Cell::new(false),
             idle: None,
@@ -342,6 +346,8 @@ impl History {
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
             ToWindow::Show(Page::List(_)) => {
+                #[cfg(target_os = "macos")]
+                self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -369,6 +375,8 @@ impl History {
 
     fn hide(&mut self) {
         self.open = false;
+        #[cfg(target_os = "macos")]
+        self.interaction.take();
         (self.close)();
         // Drop the pixels and stop decoding rows that will never use them.
         let previews = self.previews.get_mut();
