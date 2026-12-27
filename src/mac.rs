@@ -94,6 +94,24 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
+
+// Diagnostic for the disposable Mac run. No clipboard contents or paths.
+pub fn milestone(stage: &str) {
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, usage: *mut u64) -> i32;
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut usize);
+    }
+    let pid = std::process::id();
+    let mut usage = [0u64; 12];
+    let mut stats = [0usize; 4];
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
+    unsafe {
+        let status = proc_pid_rusage(pid as i32, 0, usage.as_mut_ptr());
+        malloc_zone_statistics(std::ptr::null_mut(), stats.as_mut_ptr());
+        eprintln!("at {pid} {ts} {stage} {status} {} {} {}", usage[9], stats[1], NSThread::currentThread().qualityOfService().0);
+    }
+}
+
 pub fn run(start: impl FnOnce(Receiver<WindowSession>)) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
@@ -160,12 +178,14 @@ impl Drop for Activity {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
+    milestone("shortcut");
     let _opening = Activity::begin(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);
     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
     // After the list, as nothing may delay that.
+    milestone("sent");
     clipboard::look();
 }
 
@@ -375,9 +395,11 @@ impl Tray {
         worker.setQualityOfService(NSQualityOfService::UserInitiated);
         worker.start();
         hotkey::listen();
+        milestone("menu");
         // The menu already owns the event loop. Open a picker session only on demand.
         tray::set_hotkey();
         self.show_icon();
+        milestone("icon");
         self.watch();
         if tray::hotkey_works() && first_run {
             // It names the hotkey, so the list would only say the same again.
