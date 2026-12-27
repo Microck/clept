@@ -1217,12 +1217,22 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
 ];
 
+/// Exercise the same text styles, icons and row layout as the first open. The
+/// closed list never requests thumbnails and the worker drops it after one frame.
+#[cfg(target_os = "macos")]
+fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
+    let mut history = History::new(Box::new(|| ()));
+    history.replace_list(Index::from_bytes(bytes));
+    let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
+    text.set_script_fallback(*b"Hani", HAN_FONT);
+    let mut list = rune::Runtime::with_text(history, view, window_points(size), rune::Env::default(), text);
+    list.frame(0.0);
+    list
+}
+
 fn main() {
     #[cfg(target_os = "macos")]
-    clept::mac::run(run, |bytes, height| {
-        let sample = font_sample(&Index::from_bytes(bytes), height);
-        prepare_fonts(&sample);
-    });
+    clept::mac::run(run, |bytes, size| drop(prepare_layout(bytes, size)));
     #[cfg(not(target_os = "macos"))]
     run();
 }
@@ -1622,6 +1632,23 @@ mod tests {
         // Kana in one row must not select a Japanese font for the next row.
         let four = two + 2.0 * super::ROW_HEIGHT;
         assert_eq!(super::font_sample(&index, four).lines().collect::<Vec<_>>(), ["café", "見える", "보이는"]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn preparing_the_mac_list_lays_out_real_rows_without_requesting_pictures() {
+        let store = Store::memory();
+        let picture = Clip { kind: Kind::Image, size: (4, 4), text: String::new(), formats: vec![("png".into(), vec![1])] };
+        store.save(&picture, 1, Limits { items: 10, bytes: 4096, age_ms: 60_000 }).unwrap();
+        let bytes = store.list().unwrap();
+        std::thread::spawn(move || {
+            let mut list = super::prepare_layout(bytes, (640, 320));
+            let key = super::row_key(list.state.row(0).hash);
+            assert!(list.core_mut().find(&key).is_some());
+            assert_eq!(list.state.size.get(), (640.0, 320.0));
+            assert!(!list.state.open);
+            assert!(list.state.previews.borrow().is_empty());
+        }).join().unwrap();
     }
 
     #[test]

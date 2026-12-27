@@ -20,7 +20,7 @@ use block2::RcBlock;
 use clept::palette::CLEPT;
 use clept::picker::{ToTray, WindowSession};
 use clept::settings::{Hotkey, HotkeyKey, Program};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
@@ -94,7 +94,7 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
-pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: fn(Vec<u8>, f32)) {
+pub fn run(start: impl FnOnce(Receiver<WindowSession>), prepare: Prepare) {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
     if arguments.next().as_deref() == Some(palette::ARGUMENT) {
@@ -294,9 +294,11 @@ pub fn open_programs() -> BTreeSet<PathBuf> {
 
 // ---- the menu bar icon -----------------------------------------------------------
 
+type Prepare = fn(Vec<u8>, (u16, u16));
+
 struct Parts {
     item: OnceCell<Retained<NSStatusItem>>,
-    prepare: fn(Vec<u8>, f32),
+    prepare: Prepare,
 }
 
 define_class!(
@@ -394,7 +396,7 @@ define_class!(
 );
 
 impl Tray {
-    fn new(main: MainThreadMarker, prepare: fn(Vec<u8>, f32)) -> Retained<Tray> {
+    fn new(main: MainThreadMarker, prepare: Prepare) -> Retained<Tray> {
         let parts = Parts { item: OnceCell::new(), prepare };
         unsafe { msg_send![super(Tray::alloc(main).set_ivars(parts)), init] }
     }
@@ -422,12 +424,11 @@ impl Tray {
             }
         } else {
             palette::turn(tray::at_cursor());
-            // The first shortcut should not have to read cold font files. Keep
-            // the menu responsive and leave the panel unopened until then.
+            // A worker can lay out the first page without opening an AppKit panel.
             let prepare = self.ivars().prepare;
             std::thread::spawn(move || {
                 if let Ok(bytes) = tray::store().list() {
-                    prepare(bytes, settings().size.1.into());
+                    autoreleasepool(|_| prepare(bytes, settings().size));
                 }
             });
         }
