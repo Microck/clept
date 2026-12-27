@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -49,10 +49,21 @@ enum Wish {
     Look,
 }
 
-static WISHES: OnceLock<Sender<Wish>> = OnceLock::new();
+static WISHES: OnceLock<Inbox> = OnceLock::new();
 
-/// The program in front and the one before it. A copy is noticed up to EVERY later, and by then the user
-/// may have gone to another program.
+struct Inbox {
+    sender: Sender<Wish>,
+    ready: DispatchRetained<DispatchSemaphore>,
+}
+
+impl Inbox {
+    fn post(&self, wish: Wish) {
+        self.sender.send(wish).ok();
+        self.ready.signal();
+    }
+}
+
+/// The user may switch programs between a copy and the next poll.
 static IN_FRONT: Mutex<InFront> = Mutex::new(InFront { now: None, before: None });
 
 struct InFront {
@@ -73,7 +84,7 @@ pub fn look() {
 
 fn wish(wish: Wish) {
     if let Some(wishes) = WISHES.get() {
-        wishes.send(wish).ok();
+        wishes.post(wish);
     }
 }
 
@@ -85,16 +96,17 @@ pub fn front_changed() {
 }
 
 pub fn run() {
-    let (wish, wishes) = channel();
-    WISHES.get_or_init(|| wish);
+    let (sender, wishes) = channel();
+    let timer = ClipboardTimer::new();
+    WISHES.get_or_init(|| Inbox { sender, ready: timer.ready.clone() });
     let pasteboard = NSPasteboard::generalPasteboard();
     // What was there before Clept is not new.
     let seen = Cell::new(pasteboard.changeCount());
-    let clipboard = Clipboard { pasteboard, seen, settle: SettleTimer::new() };
+    let clipboard = Clipboard { pasteboard, seen, timer };
     let mut next = Instant::now() + EVERY;
     let mut burst = None;
     loop {
-        let wish = wishes.recv_timeout(next.saturating_duration_since(Instant::now()));
+        let wish = clipboard.timer.poll(&wishes, next, burst.is_some());
         // Reading an image and saving it can take a whole interval. Count that time too.
         let start = Instant::now();
         // AppKit leaves objects behind that only this throws away.
@@ -108,27 +120,39 @@ pub fn run() {
                 burst = None;
             }
             match wish {
-                Ok(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
+                Some(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
                 // The hotkey can arrive while a previous look is saving. Check what the
                 // picker actually received, even when this look found nothing new.
-                Ok(Wish::Look) => update_list(),
-                _ => {}
+                Some(Wish::Look) => update_list(),
+                None => {}
             }
         });
         next = start + if burst.is_some() { ACTIVE } else { EVERY };
     }
 }
 
-/// macOS can delay a background thread's 30 ms sleep by over 150 ms. By then a
-/// second copy may have replaced the first. Only the privacy wait needs a strict
-/// deadline. The timer is disarmed between copies and never polls the pasteboard.
-struct SettleTimer {
+#[test]
+fn a_request_during_the_privacy_wait_stays_queued_and_cannot_end_it() {
+    let timer = ClipboardTimer::new();
+    let (sender, wishes) = channel();
+    let inbox = Inbox { sender, ready: timer.ready.clone() };
+    inbox.post(Wish::Look);
+    let start = Instant::now();
+    timer.settle();
+    assert!(start.elapsed() >= SETTLE);
+    assert!(matches!(timer.poll(&wishes, Instant::now(), false), Some(Wish::Look)));
+    assert!(timer.poll(&wishes, Instant::now(), false).is_none());
+}
+
+/// macOS can defer a background sleep by over 150 ms. Use one deadline for
+/// each poll or privacy wait. A request can wake the thread during either.
+struct ClipboardTimer {
     timer: DispatchRetained<DispatchSource>,
     ready: DispatchRetained<DispatchSemaphore>,
 }
 
-impl SettleTimer {
-    fn new() -> SettleTimer {
+impl ClipboardTimer {
+    fn new() -> Self {
         let ready = DispatchSemaphore::new(0);
         let signal = ready.clone();
         let fire = RcBlock::new(move || { signal.signal(); });
@@ -140,15 +164,30 @@ impl SettleTimer {
             timer
         };
         timer.activate();
-        SettleTimer { timer, ready }
+        Self { timer, ready }
     }
 
-    fn wait(&self) {
+    fn wait(&self, left: Duration, leeway_ns: u64) {
+        self.timer.set_timer(left.try_into().unwrap(), DispatchTime::FOREVER.0, leeway_ns);
+        self.ready.wait(DispatchTime::FOREVER);
+    }
+
+    fn poll(&self, wishes: &Receiver<Wish>, next: Instant, active: bool) -> Option<Wish> {
+        // Check the queue first. A privacy wait may have consumed the wakeup.
+        loop {
+            if let Ok(wish) = wishes.try_recv() {
+                return Some(wish);
+            }
+            // While idle, let macOS group this wakeup with other work for up to 50 ms.
+            self.wait(next.checked_duration_since(Instant::now())?, if active { 0 } else { 50_000_000 });
+        }
+    }
+
+    fn settle(&self) {
         let deadline = Instant::now() + SETTLE;
         // Dispatch can fire early. Never shorten the time allowed for a private mark.
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            self.timer.set_timer(left.try_into().unwrap(), DispatchTime::FOREVER.0, 0);
-            self.ready.wait(DispatchTime::FOREVER);
+            self.wait(left, 0);
         }
     }
 }
@@ -157,7 +196,7 @@ struct Clipboard {
     pasteboard: Retained<NSPasteboard>,
     /// How many changes macOS had counted at the last look.
     seen: Cell<isize>,
-    settle: SettleTimer,
+    timer: ClipboardTimer,
 }
 
 impl Clipboard {
@@ -168,7 +207,7 @@ impl Clipboard {
             // Capture the source before the user switches apps. A new copy needs its own
             // source and a full settling interval, even on the last attempt.
             let sources = self.sources();
-            self.settle.wait();
+            self.timer.settle();
             if PAUSED.load(Relaxed) {
                 return;
             }
