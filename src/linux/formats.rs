@@ -22,8 +22,14 @@ const TEXTS: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain
 const RICH: [&str; 2] = ["text/html", "text/rtf"];
 
 const URIS: &str = "text/uri-list";
+const IMAGE: &str = "image/png";
 /// What file managers read, as only this one says whether the files were cut or copied.
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
+
+/// X11 assigns numbers to these names when the clipboard connects.
+pub fn readable() -> impl Iterator<Item = &'static str> {
+    [OWN, PRIVATE, URIS, IMAGE].into_iter().chain(TEXTS).chain(RICH)
+}
 
 /// The types that another program offers, and a way to read one: None when it does not deliver, or
 /// more than ITEM_MAX.
@@ -58,21 +64,21 @@ impl Offer<'_> {
         if let Some(name) = TEXTS.into_iter().find(|name| self.has(name)) {
             return self.text(name);
         }
-        let png = self.has("image/png").then(|| (self.read)("image/png")).flatten()?;
+        let png = self.has(IMAGE).then(|| (self.read)(IMAGE)).flatten()?;
         let size = decoder(&png).map(|reader| (reader.info().width, reader.info().height))?;
         Some(Clip { kind: Kind::Image, size, text: String::new(), formats: vec![(PNG.to_owned(), png)] })
     }
 
     fn text(&mut self, name: &str) -> Option<Clip> {
         let bytes = (self.read)(name)?;
-        let text = match String::from_utf8(bytes) {
+        let mut text = match String::from_utf8(bytes) {
             Ok(text) => text,
             // By its definition STRING is Latin-1, whose bytes are the first 256 characters.
             Err(wrong) if name == "STRING" => wrong.as_bytes().iter().map(|&byte| byte as char).collect(),
             Err(wrong) => String::from_utf8_lossy(wrong.as_bytes()).into_owned(),
         };
         // Some programs count the zero of C as part of the text.
-        let text = text.trim_end_matches('\0').to_owned();
+        text.truncate(text.trim_end_matches('\0').len());
         if text.is_empty() {
             return None;
         }
@@ -157,7 +163,7 @@ pub fn for_linux(clip: &Clip, plain: bool) -> Types {
                 // Terminals and editors get the paths.
                 types.extend(TEXTS.map(|name| (name.to_owned(), shared.clone())));
             }
-            PNG => types.push(("image/png".to_owned(), shared)),
+            PNG => types.push((IMAGE.to_owned(), shared)),
             rich => types.push((rich.to_owned(), shared)),
         }
     }

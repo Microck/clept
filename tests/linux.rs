@@ -453,8 +453,8 @@ fn copies_are_kept_and_put_back() {
     let text = "Mañana, 👩‍👩‍👧";
     let (html, rtf) = (b"<b>hi</b>", br"{\rtf1 {\b hi}}");
 
-    // Text, with its formatting.
-    copy(&[(TEXT, text.as_bytes()), (HTML, html), (RTF, rtf)]);
+    // Text and formatting among types Clept does not read.
+    copy(&[("application/x-editor", b"style"), (RTF, rtf), (TEXT, text.as_bytes()), (HTML, html)]);
     let kept = run.newest(1);
     assert_eq!((kept.kind, kept.text.as_str()), (Kind::Text, text));
     let formats = [("text", text.as_bytes()), (HTML, html), (RTF, rtf)];

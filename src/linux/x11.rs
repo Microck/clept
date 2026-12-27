@@ -16,7 +16,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::clipboard::{Clipboard, Command, OnCopy, Programs, SETTLE, SILENCE, Types, is_clept, lock, paste_keys};
-use super::formats::Offer;
+use super::formats::{Offer, readable};
 use crate::tray::ITEM_MAX;
 
 /// How long the user may hold on to Enter and the keys pressed with it.
@@ -59,6 +59,7 @@ struct Thread {
     /// Never shown. The clipboard belongs to windows.
     window: Window,
     atoms: Atoms,
+    formats: Vec<(&'static str, Atom)>,
     /// What this program has on the clipboard, and since when.
     own: Vec<(Atom, Arc<Vec<u8>>)>,
     since: Timestamp,
@@ -97,7 +98,18 @@ impl Thread {
     fn new(commands: WakeReceiver<Command>, programs: Arc<Mutex<Programs>>, sees_windows: bool, on_copy: OnCopy) -> Result<Thread, Failure> {
         let (x, screen) = x11rb::connect(None)?;
         let root = x.setup().roots[screen].root;
-        let atoms = Atoms::new(&x)?.reply()?;
+        // Atom IDs last for the whole connection. Resolve them in one batch
+        // so each new copy needs no round trips to name its offered types.
+        let atoms = Atoms::new(&x)?;
+        let mut names = Vec::new();
+        for name in readable() {
+            names.push((name, x.intern_atom(false, name.as_bytes())?));
+        }
+        let atoms = atoms.reply()?;
+        let mut formats = Vec::with_capacity(names.len());
+        for (name, reply) in names {
+            formats.push((name, reply.reply()?.atom));
+        }
         let window = x.generate_id()?;
         let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
         x.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &events)?.check()?;
@@ -113,6 +125,7 @@ impl Thread {
             root,
             window,
             atoms,
+            formats,
             own: Vec::new(),
             since: x11rb::CURRENT_TIME,
             transfers: Vec::new(),
@@ -207,22 +220,20 @@ impl Thread {
     }
 
     fn read_copy(&mut self) -> Result<(), Failure> {
-        let Some(types) = self.ask(self.atoms.TARGETS)? else { return Ok(()) };
-        let atoms: Vec<Atom> = types.as_chunks().0.iter().map(|&bytes| u32::from_ne_bytes(bytes)).collect();
-        let types: Vec<String> = atoms.iter().map(|&atom| self.name_of(atom)).collect();
+        let Some(targets) = self.ask(self.atoms.TARGETS)? else { return Ok(()) };
+        let offered = targets.as_chunks::<4>().0;
+        let types: Vec<String> = self.formats.iter()
+            .filter(|(_, atom)| offered.contains(&atom.to_ne_bytes()))
+            .map(|&(name, _)| name.to_owned())
+            .collect();
         let (on_copy, source) = (self.on_copy, self.source.take());
         let mut read = |name: &str| {
-            let at = types.iter().position(|offered| offered == name)?;
-            self.ask(atoms[at]).ok()?
+            let &(_, atom) = self.formats.iter().find(|&&(known, _)| known == name)?;
+            self.ask(atom).ok()?
         };
         let mut offer = Offer { types: &types, read: &mut read };
         on_copy(&mut offer, source);
         Ok(())
-    }
-
-    fn name_of(&self, atom: Atom) -> String {
-        let reply = self.x.get_atom_name(atom).ok().and_then(|cookie| cookie.reply().ok());
-        reply.map(|reply| String::from_utf8_lossy(&reply.name).into_owned()).unwrap_or_default()
     }
 
     /// The clipboard as one type, or None when the program does not deliver it.
