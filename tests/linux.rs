@@ -76,6 +76,7 @@ struct Running {
     clept: Child,
     desktop: Desktop,
     dir: PathBuf,
+    key: clept::files::Secret,
 }
 
 impl Drop for Running {
@@ -90,10 +91,6 @@ impl Drop for Running {
 fn clept() -> Command {
     let folder = std::env::var_os("CLEPT_BIN").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release"), PathBuf::from);
     Command::new(folder.join("clept"))
-}
-
-fn key() -> clept::files::Secret {
-    clept::key::load().unwrap().unwrap_or_else(|| clept::key::create().unwrap())
 }
 
 fn wait(ms: u64) {
@@ -119,7 +116,9 @@ impl Running {
     /// Without settings it is the first run.
     fn start(settings: Option<Settings>) -> Running {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        key();
+        // Use the same key for the whole run. Polling the history every 5 ms
+        // must not open a new Secret Service session each time.
+        let key = clept::key::load().unwrap().unwrap_or_else(|| clept::key::create().unwrap());
         let dir = std::env::temp_dir().join(format!("clept test {}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
@@ -132,7 +131,7 @@ impl Running {
         until("the window's process", || window_process().then_some(()));
         // The hotkey comes before that process, and what was on the clipboard counts as old until now.
         wait(500);
-        Running { _turn: turn, clept, desktop: Desktop::new(), dir }
+        Running { _turn: turn, clept, desktop: Desktop::new(), dir, key }
     }
 
     fn copy_text(&self, text: &str) {
@@ -144,7 +143,7 @@ impl Running {
     }
 
     fn history(&self) -> (Store, Index) {
-        let store = Store::open(&self.dir.join("history"), &key()).unwrap();
+        let store = Store::open(&self.dir.join("history"), &self.key).unwrap();
         let index = Index::from_bytes(store.list().unwrap());
         (store, index)
     }
