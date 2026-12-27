@@ -109,8 +109,7 @@ pub fn run(start: impl FnOnce(Receiver<ToWindow>)) {
     let tray = Tray::new(main);
     let (to_tray, to_window) = tray::connect();
     TO_TRAY.set(to_tray).unwrap();
-    // Rune installs its own application delegate. Observe the launch so the menu is
-    // ready even though the picker has no native window until the first shortcut.
+    // Rune installs its own application delegate. Observe launch to set up the menu.
     let center = NSNotificationCenter::defaultCenter();
     unsafe {
         center.addObserver_selector_name_object(

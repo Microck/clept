@@ -122,9 +122,6 @@ pub fn connect() -> (std::sync::mpsc::Sender<ToTray>, std::sync::mpsc::Receiver<
 pub fn load() -> bool {
     // Before the window's process starts, as that one gets to know whether it worked.
     set_hotkey();
-    if cfg!(target_os = "macos") {
-        return true;
-    }
     let loaded = {
         let mut picker = lock(&PICKER);
         load_window(&mut picker).and_then(|_| picker.send(ToWindow::Prepare))

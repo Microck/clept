@@ -1230,7 +1230,6 @@ fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
             .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
         #[cfg(target_os = "macos")]
         let app = app.script_fallback(*b"Hani", HAN_FONT)
-            .windowless()
             .release_gpu_when_closed()
             .on_reopen(|_, _, _| { clept::mac::open_list(); true })
             .on_quit(|_, _| clept::mac::quit());
@@ -1249,15 +1248,10 @@ fn run(#[cfg(target_os = "macos")] input: mpsc::Receiver<ToWindow>) {
         std::thread::spawn(move || listen(me, input));
         #[cfg(not(target_os = "macos"))]
         std::thread::spawn(move || listen(me));
-        // Keep the nonactivating panel and its active Space, including full screen.
-        // A relaunched picker can already have a shortcut in the pipe. Draw that
-        // list directly instead of preparing an empty launcher frame first.
+        // Let AppKit prepare the first panel while the app starts. Closing it
+        // after idle keeps the menu bar and hotkey on the same event loop.
         #[cfg(target_os = "macos")]
-        let options = WindowOptions::launcher_panel().macos(|mut panel| {
-            let spaces = panel.panel_collection_behavior();
-            panel.launcher = false;
-            panel.collection_behavior(spaces)
-        });
+        let options = WindowOptions::launcher_panel();
         #[cfg(not(target_os = "macos"))]
         let options = WindowOptions::default()
             .visible(false)
