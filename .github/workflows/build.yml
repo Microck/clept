@@ -86,25 +86,6 @@ jobs:
         timeout-minutes: 15
         run: cargo test --release --locked --test windows -- --ignored --test-threads=1
 
-      - name: Time the frozen foreground test on the installed build
-        shell: pwsh
-        timeout-minutes: 12
-        run: |
-          $env:CLEPT_TRACE_ROOT = $env:RUNNER_TEMP
-          $failed = 0
-          foreach ($trial in 1..10) {
-            Write-Host "Foreground trial $trial"
-            cargo test --release --locked --test windows -- --exact the_list_opens_where_the_user_types --ignored
-            if ($LASTEXITCODE) { $failed++ }
-            Start-Sleep -Milliseconds 400
-          }
-          if ($failed) { throw "$failed desktop failures" }
-      - name: Read the foreground timeline
-        if: always()
-        shell: pwsh
-        run: |
-          Get-Content "$env:RUNNER_TEMP/latency-*.log" | Sort-Object { [long](($_ -split ' ')[2]) }
-
   macos:
     if: ${{ !inputs.package_only }}
     runs-on: macos-15

@@ -232,8 +232,6 @@ fn open_with(keys: &[u16]) {
 fn focus_list(keys: &[u16]) {
     chord(keys);
     until("the list in front", || (history_window()? == unsafe { GetForegroundWindow() }).then_some(()));
-    #[cfg(windows)]
-    clept::stamp("front");
 }
 
 fn settings_window() -> Option<HWND> {
@@ -604,15 +602,9 @@ fn the_list_opens_where_the_user_types() {
     unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let near = |list: i32, spot: i32| assert!((0..=10).contains(&(list - spot)), "the list at {list}, and the text at {spot}");
     let open = || {
-        #[cfg(windows)]
-        clept::stamp("press");
         hotkey();
-        #[cfg(windows)]
-        clept::stamp("ready");
         let list = place(history_window().unwrap());
         close_list();
-        #[cfg(windows)]
-        clept::stamp("gone");
         list
     };
     let run = Running::start(Some(Settings::default()));
@@ -666,8 +658,6 @@ fn the_list_opens_where_the_user_types() {
     hang.send(()).unwrap();
     wait(300);
     unsafe { SetCursorPos(310, 210) };
-    #[cfg(windows)]
-    clept::stamp("frozen");
     let start = Instant::now();
     let list = open();
     assert!(start.elapsed() < Duration::from_secs(2), "the hanging program held up the list for {:?}", start.elapsed());

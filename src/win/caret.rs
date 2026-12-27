@@ -90,8 +90,6 @@ impl Asked {
         match self {
             Self::Here(spot) => spot,
             Self::Waiting(since, answer) => {
-                #[cfg(windows)]
-                clept::stamp("waiting");
                 let left = PATIENCE.saturating_sub(since.elapsed());
                 answer.recv_timeout(left).ok().flatten().unwrap_or_else(pointer)
             }
@@ -139,8 +137,6 @@ fn spot_at(at: RECT, front: HWND) -> Option<Spot> {
 }
 
 fn assisted_caret(front: HWND, focus: HWND) -> Option<Spot> {
-    #[cfg(windows)]
-    clept::stamp("assist");
     // These need COM, and this is all it takes for every thread from now on.
     static COM: Once = Once::new();
     COM.call_once(|| _ = unsafe { CoIncrementMTAUsage() });

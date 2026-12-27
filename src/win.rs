@@ -170,12 +170,8 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
 
 /// `front` is the window the user types in, or null when nobody knows.
 fn open_list(front: HWND) {
-    #[cfg(windows)]
-    clept::stamp("entered");
     // It can answer while the list is on its way to the window, so the user hardly waits for it.
     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
-    #[cfg(windows)]
-    clept::stamp("caret");
     tray::show_list(|picker| {
         // A second hotkey in the picker still belongs to the original window.
         let mut process = 0;
