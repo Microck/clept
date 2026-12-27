@@ -278,8 +278,6 @@ fn panel() -> ToWindow {
 /// Answers the id of the window's process.
 fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     let (process, is_new) = picker.load()?;
-    #[cfg(windows)]
-    clept::stamp("spawn");
     if is_new {
         // Looking up every open program's name and counting files is only needed for settings.
         picker.send(ToWindow::Settings(preferences()))?;
@@ -300,21 +298,15 @@ pub fn show_settings() {
 }
 
 fn show(page: impl FnOnce(u32) -> Page) {
-    #[cfg(windows)]
-    clept::stamp("shortcut");
     let try_show = || {
         let mut picker = lock(&PICKER);
         let process = load_window(&mut picker)?;
-        #[cfg(windows)]
-        clept::stamp("loaded");
         let page = page(process);
         if page == Page::Settings {
             picker.send(panel())?;
         }
         #[cfg(not(target_os = "macos"))]
         system::hand_over_keyboard(process);
-        #[cfg(windows)]
-        clept::stamp("sending");
         picker.send(ToWindow::Show(page))
     };
     if let Err(why) = try_show() {

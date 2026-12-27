@@ -363,8 +363,6 @@ impl Picker {
             Ok(Some(bytes)) => bytes,
             Err(_) => Vec::new(),
         };
-        #[cfg(windows)]
-        crate::stamp("read");
         self.send(ToWindow::List(bytes)).inspect_err(|_| self.list = ListCursor::default())
     }
 
