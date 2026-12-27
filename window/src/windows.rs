@@ -17,7 +17,11 @@ pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {
         return;
     }
     let mut page = history.first_page(history.size.get().1);
-    if page.any(|(at, _)| history.index.row(at).preview.chars().any(is_pictographic))
+    let needs_emoji = page.any(|(at, _)| {
+        let preview = history.index.row(at).preview;
+        !preview.is_ascii() && preview.chars().any(is_pictographic)
+    });
+    if needs_emoji
         && let Some(font) = EMOJI.get_or_init(|| blobs::load_blob(&windows_fast_path::fonts_dir().join("seguiemj.ttf")))
         && let Some(family) = tx.add_static_font(font.as_ref()).first()
     {

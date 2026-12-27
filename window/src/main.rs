@@ -330,8 +330,7 @@ impl History {
             }
             ToWindow::Settings(panel) => {
                 if self.size.get() == (0.0, 0.0) {
-                    let (width, height) = panel.settings.size;
-                    self.size.set((width.into(), height.into()));
+                    self.size.set(window_points(panel.settings.size));
                 }
                 for program in &panel.programs {
                     if !self.programs.iter().any(|existing| existing.file.eq_ignore_ascii_case(&program.file)) {
@@ -1233,14 +1232,17 @@ fn run(#[cfg(target_os = "macos")] sessions: mpsc::Receiver<clept::picker::Windo
     });
 }
 
+fn window_points((width, height): (u16, u16)) -> (f32, f32) {
+    (width.into(), height.into())
+}
+
 fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::picker::WindowSession) -> WindowSpec<History> {
     #[cfg(target_os = "macos")]
     let shows = session.shows;
     #[cfg(not(target_os = "macos"))]
     let shows = 0;
-    let points = |(width, height): (u16, u16)| (f32::from(width), f32::from(height));
     // Until the settings come, and then it need not change for most.
-    let mut spec = AppSpec::new("Clept", points(Settings::default().size), || unreachable!("App::init makes the state"), view);
+    let mut spec = AppSpec::new("Clept", window_points(Settings::default().size), || unreachable!("App::init makes the state"), view);
     spec.fonts = FONTS;
     let app = App::new(spec);
     let me = app.handle();
@@ -1293,7 +1295,7 @@ fn picker(key: impl Into<String>, #[cfg(target_os = "macos")] session: clept::pi
         // This popup closes on blur. Keep it out of Alt+Tab and the taskbar without
         // asking Explorer to remove its button every time it opens.
         .windows(|w| w.tool_window(true));
-    let options = options.resizable(true).min_size(points(SIZE_MIN));
+    let options = options.resizable(true).min_size(window_points(SIZE_MIN));
     // By this name GNOME's extension knows the list from the settings (gnome/extension.js).
     #[cfg(target_os = "linux")]
     let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
