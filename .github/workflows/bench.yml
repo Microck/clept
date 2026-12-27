@@ -74,7 +74,7 @@ jobs:
       actions: read
       contents: read
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -90,6 +90,20 @@ jobs:
               $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
               $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
           Write-Host "Profiling $($build.head_sha)"
+          if ($build.head_sha -ne '1ed5e54b61983ff1fdca5088e2724dde7e9e7089') { throw 'Expected the reference build' }
+          $candidates = @{
+            '52154184211' = 'ce334f91efa80f95037582715b190c9d02f35dec'
+          }
+          foreach ($run in $candidates.Keys) {
+            $other = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$run" | ConvertFrom-Json
+            if ($other.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+                $other.head_branch -ne $env:GITHUB_REF_NAME -or $other.path -ne $build.path -or
+                $other.event -ne 'workflow_dispatch' -or $other.head_sha -ne $candidates[$run]) {
+              throw "Unexpected source $run"
+            }
+            gh run download $run -n release-windows-x64 -D $run
+            if ($LASTEXITCODE) { throw "Could not download $run" }
+          }
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
