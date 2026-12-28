@@ -92,21 +92,23 @@ pub static WAYLAND: LazyLock<bool> = LazyLock::new(|| {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) || std::env::var_os("WAYLAND_SOCKET").is_some()
 });
 
-/// Fill Rune's fontconfig cache before layout. A miss defers that script
-/// to the second frame. Rune chooses the language separately for each label.
-pub fn preload_fonts(sample: String) {
+/// Load the first page's dictionaries and fonts while Rune connects to the display.
+pub fn preload_text(sample: String) {
     use rune::text::fonts::{fallback::is_pictographic, language, locale::Language};
     use rune::text::fonts::system_fonts::{SYMBOL_FAMILIES, blobs, fontconfig, is_cjk};
 
     let emoji = sample.chars().any(is_pictographic);
     if !emoji && !sample.chars().any(is_cjk) { return }
     std::thread::spawn(move || {
+        // Rune loads the system ICU library on the first complex word break.
+        drop(rune::text::segmenter::words(&sample));
         if emoji {
             blobs::preload_paths(fontconfig::family_files(SYMBOL_FAMILIES));
             if let Some((_, paths)) = fontconfig::emoji() {
                 blobs::preload_paths(paths);
             }
         }
+        // Rune picks a fallback language for each label separately.
         let chosen = language::chosen_tag().and_then(|tag| Language::parse(&tag).ok());
         let mut chars = Vec::new();
         for label in sample.lines() {

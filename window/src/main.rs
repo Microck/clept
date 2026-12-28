@@ -1165,15 +1165,13 @@ fn listen(window: AppHandle<History>) {
     while let Ok(message) = ToWindow::receive(&mut pipe) {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
-        // Resolve first-page fonts while Rune connects to the display. Move the
-        // checked index into the window without copying or parsing it twice.
         #[cfg(target_os = "linux")]
         if let Some(height) = &mut first_height {
             match message {
                 ToWindow::Settings(ref panel) => *height = panel.settings.size.1,
                 ToWindow::List(bytes) => {
                     let index = Index::from_bytes(bytes);
-                    linux::preload_fonts(font_sample(&index, (*height).into()));
+                    linux::preload_text(font_sample(&index, (*height).into()));
                     first_height = None;
                     window.update(move |s, _| s.replace_list(index));
                     continue;
