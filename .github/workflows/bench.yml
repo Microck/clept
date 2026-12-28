@@ -68,6 +68,89 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-controls:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [macos-15, macos-26]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check temporary keychains on a throwaway runner
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_REF" == refs/heads/perf/desktop ]]
+          sw_vers
+          cd "$RUNNER_TEMP"
+          python3 -u - <<'PY'
+          import os, secrets, subprocess, tempfile
+          from pathlib import Path
+          for name in ("login.keychain-db", "trial.keychain-db", "trial.keychain"):
+              for size in (32, 16):
+                  home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+                  path = home / "Library/Keychains" / name
+                  path.parent.mkdir(parents=True)
+                  env = {k:os.environ[k] for k in ("PATH","USER","LOGNAME","TMPDIR","LANG") if k in os.environ}
+                  env["HOME"] = str(home)
+                  secret = secrets.token_hex(size)
+                  def step(*args):
+                      status = subprocess.run(["security",*args,str(path)], env=env, capture_output=True, timeout=15)
+                      print(name, size, args[0], status.returncode, [x.name for x in path.parent.iterdir()])
+                      return status.returncode==0
+                  if not step("create-keychain","-p",secret):
+                      continue
+                  try:
+                      if step("set-keychain-settings","-lut","21600") and step("unlock-keychain","-p",secret):
+                          if step("lock-keychain") and step("unlock-keychain","-p",secret):
+                              print("lock-unlock verified",name,size)
+                  finally:
+                      step("delete-keychain")
+          PY
+      - name: Observe ordinary background sleep intervals without accessing the clipboard
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > awake.m <<'OBJC'
+          #import <Cocoa/Cocoa.h>
+          void runApp(void) {
+              @autoreleasepool {
+                  NSApplication *app = NSApplication.sharedApplication;
+                  [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+                  NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+                  item.button.title = @"T";
+                  [app run];
+              }
+          }
+          OBJC
+          cat > intervals.rs <<'RUST'
+          use std::{thread, time::{Duration,Instant}};
+          unsafe extern "C" { fn runApp(); }
+          fn main() {
+              assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(),Ok("github-hosted"));
+              thread::spawn(|| {
+                  thread::sleep(Duration::from_secs(20));
+                  for i in 0..400 {
+                      let start = Instant::now();
+                      let mut times = Vec::new();
+                      for ms in [50,50,50,30,50] {
+                          thread::sleep(Duration::from_millis(ms));
+                          times.push(start.elapsed().as_micros());
+                      }
+                      println!("interval {i} {times:?}");
+                  }
+                  std::process::exit(0);
+              });
+              unsafe { runApp() };
+          }
+          RUST
+          clang -fobjc-arc -c awake.m -o awake.o
+          rustc --edition 2024 -O intervals.rs -C link-arg=awake.o -l framework=Cocoa
+          caffeinate -di ./intervals
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +195,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
