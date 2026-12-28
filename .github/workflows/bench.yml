@@ -69,12 +69,12 @@ defaults:
 
 jobs:
   profile:
-    if: ${{ inputs.desktop_build == '52333385994' && inputs.desktop_mode == 'profile' && github.ref == 'refs/heads/perf/desktop' }}
+    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
       actions: read
       contents: read
-    runs-on: macos-15
-    timeout-minutes: 35
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -89,119 +89,14 @@ jobs:
           if ($build.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
               $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
               $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
-          if ($build.head_sha -ne '629d12cc18830e8a444166767efc4eaf8abea912') { throw 'Expected the verified picker build' }
-          "PROFILE_SHA=$($build.head_sha)" >> $env:GITHUB_ENV
           Write-Host "Profiling $($build.head_sha)"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.desktop_build }}
-          name: release-macos-arm64
-          path: package
-      - name: Inspect the menu process after its picker has exited on this disposable machine
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/perf/desktop
-          rustup toolchain install
-          (
-            cd bench/desktop
-            clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
-            libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
-            ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
-            rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
-          )
-          PYTHONPATH=bench/desktop caffeinate -di python3 -u - <<'PY'
-          import json, os, plistlib, subprocess, tempfile, time
-          from pathlib import Path
-          import packages, measure
-
-          target="macos-arm64"
-          apps=packages.runner(target)
-          assert all(packages.permissions().values())
-          apps.mkdir()
-          packages.EVIDENCE.mkdir()
-          pkg=packages.install("clept", {"commit": os.environ["PROFILE_SHA"]}, apps)
-          (packages.EVIDENCE/"clept.json").write_text(json.dumps(pkg))
-          folder=(apps/"clept").resolve()
-          app,=folder.glob("*.app")
-          # Only the extracted profiling copy can be inspected. Nothing is signed for distribution or uploaded.
-          entitlement=Path(os.environ["RUNNER_TEMP"])/"debug.plist"
-          entitlement.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow":True}))
-          subprocess.run(["codesign","--force","--options","runtime","--entitlements",entitlement,"--sign","-",app],check=True)
-
-          home=Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
-          _, _, steps, env=measure.settings("clept", home, 500)
-          login=measure.keychain(home,env)
-          import re, signal
-          totals=Path("native-totals")
-          totals.mkdir()
-
-          def inspect(phase,pid):
-              assert measure.processes(folder)[pid]=="clept"
-              print("Unranked",phase,pid,measure.memory(pid),flush=True)
-              for tool,flag in [("vmmap","-summary"),("heap","-sortBySize")]:
-                  stats=subprocess.check_output([tool,flag,str(pid)],text=True,errors="replace",timeout=60)
-                  with (totals/(phase+"-"+tool+".txt")).open("w") as out:
-                      for line in stats.splitlines():
-                          if tool=="vmmap" or re.match(r"^\s*\d+\s+\d+\s+[\d.]+\s",line):
-                              print(line.rstrip(),file=out)
-              print("After inspection",phase,measure.memory(pid),flush=True)
-
-          def sample(first):
-              out=packages.EVIDENCE/("initial" if first else "probe")
-              out.mkdir()
-              command=["/usr/bin/open","-n","-W","--stdout",(out/"stdout.log").resolve(),"--stderr",(out/"stderr.log").resolve()]
-              for k,v in env.items():
-                  command.extend(["--env",f"{k}={v}"])
-              with subprocess.Popen(command+[app], cwd=folder,env=env,start_new_session=True) as process:
-                  try:
-                      time.sleep(30)
-                      pid,=measure.processes(folder)
-                      assert measure.processes(folder)[pid]=="clept"
-                      if first:
-                          measure.timer(folder,out,set(),"fill",500,300)
-                          time.sleep(10)
-                          assert len(list((Path(env["CLEPT_DIR"])/"history").glob("*/*.clip")))==500
-                          return
-                      inspect("idle",pid)
-                      for name,count in (("open",21),("search",11)):
-                          rows=measure.timer(folder,out,set(),name,*steps,count)
-                          assert len(rows)==count
-                          assert all(row["drawn_ms"] and row["top"]=="clept" and row["escapes"]==1 for row in rows)
-                          live=measure.processes(folder)
-                          print("Active processes",name,{p:measure.memory(p) for p in live})
-                          inspect("active-"+name,pid)
-                          time.sleep(25)
-                          assert measure.processes(folder)=={pid:"clept"}
-                          inspect("after-"+name,pid)
-                      rows=measure.timer(folder,out,set(),"recall",*steps,10)
-                      assert len(rows)==10 and all(row["found"] for row in rows)
-                      time.sleep(25)
-                      inspect("rest",pid)
-                  finally:
-                      for pid in measure.processes(folder):
-                          os.kill(pid,signal.SIGTERM)
-                      process.wait(timeout=10)
-                      assert not measure.processes(folder)
-          try:
-              subprocess.run(["pbcopy"],input=b"",check=True)
-              sample(True)
-              sample(False)
-          finally:
-              subprocess.run(["security","delete-keychain",login],env=env,check=True)
-          PY
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: mac-regions
-          path: |
-            native-totals/
-            evidence/probe/*.pgm
-            evidence/probe/*.jsonl
-          if-no-files-found: error
-          retention-days: 2
+          name: bench-package
+          path: bench-package
+      - run: bench/windows/profile.ps1
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
