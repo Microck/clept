@@ -1,0 +1,136 @@
+diff --git a/src/mac/hotkey.rs b/src/mac/hotkey.rs
+index c167080d4a..8dcf0e9ff1 100644
+--- a/src/mac/hotkey.rs
++++ b/src/mac/hotkey.rs
+@@ -19,6 +19,8 @@
+     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+     static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
+     fn GetApplicationEventTarget() -> *mut c_void;
++    fn GetEventTime(event: *mut c_void) -> f64;
++    fn GetCurrentEventTime() -> f64;
+     fn InstallEventHandler(
+         target: *mut c_void, handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, count: usize,
+         kinds: *const [u32; 2], data: *mut c_void, out: *mut *mut c_void,
+@@ -59,6 +61,8 @@
+ /// To call once, on the main thread like all here.
+ pub fn listen() {
+     extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> i32 {
++        let elapsed = unsafe { GetCurrentEventTime() - GetEventTime(_event) };
++        super::point("shortcut", (elapsed * 1_000_000.0) as i64);
+         open_list();
+         0
+     }
+diff --git a/src/mac.rs b/src/mac.rs
+index 7583455c62..838510e67c 100644
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -41,6 +41,23 @@
+ /// What the user calls it.
+ pub const COMPUTER: &str = "Mac";
+ 
++pub fn mode() -> u8 {
++    static TRIAL: OnceLock<u8> = OnceLock::new();
++    *TRIAL.get_or_init(|| std::env::args().nth(1).unwrap().parse().unwrap())
++}
++
++pub fn point(stage: &str, value: i64) {
++    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++    let pid = std::process::id();
++    eprintln!("event {pid} {micros} {stage} {value}");
++    if matches!(stage, "shortcut" | "drawn" | "keys" | "flush" | "placed") {
++        let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
++        if unsafe { libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) } == 0 {
++            eprintln!("work {pid} {micros} {stage} {} {} {} {}", usage.ri_pageins, usage.ri_user_time, usage.ri_system_time, usage.ri_phys_footprint);
++        }
++    }
++}
++
+ // ---- the main thread -------------------------------------------------------------
+ 
+ /// Does something on the main thread soon, also while a menu or a question is open there.
+@@ -202,6 +219,7 @@
+     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
+     let caret = tray::at_cursor().then(caret::ask);
+     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
++    point("sent", 0);
+     // After the list, as nothing may delay that.
+     clipboard::look();
+ }
+diff --git a/window/src/main.rs b/window/src/main.rs
+index 5566595bc3..f462719712 100644
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -337,6 +337,8 @@
+             ToWindow::Show(Page::List(_)) => {
+                 #[cfg(target_os = "macos")]
+                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
++                #[cfg(target_os = "macos")]
++                observe("show");
+                 self.open = true;
+                 let filtered = !self.query.text.is_empty();
+                 self.query.clear();
+@@ -1191,6 +1193,8 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                #[cfg(target_os = "macos")]
++                observe("placed");
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+@@ -1233,14 +1237,23 @@
+ 
+ fn main() {
+     #[cfg(target_os = "macos")]
++    observe("main");
++    #[cfg(target_os = "macos")]
+     clept::mac::run(run, |bytes, size| {
+         drop(prepare_layout(bytes, size));
++        observe("prepared");
+         rune_host::window::rest::maybe_trim_heap();
+     });
+     #[cfg(not(target_os = "macos"))]
+     run();
+ }
+ 
++#[cfg(target_os = "macos")]
++fn observe(stage: &str) {
++    let role = rune_host::platform::macos::launch::role().unwrap_or(-1);
++    clept::mac::point(stage, role.into());
++}
++
+ fn run() {
+     // On Linux a full fontconfig warm-up competes with the first layout.
+     // Windows can warm just the system locale's CJK face.
+@@ -1283,6 +1296,7 @@
+     clept::mac::connect(move |event| owner.update_if(move |window, _| {
+         match event {
+             WindowEvent::Start(shows) => {
++                observe("start");
+                 let spec = picker(format!("picker-{shows}"), shows);
+                 *window = Some(spec.app.handle());
+                 rune::open_window(spec);
+@@ -1323,10 +1337,22 @@
+         // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
+         // would follow a pointer that no longer holds it.
+         .pointer_dispatch(PointerDispatch::Immediate)
+-        .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
++        .on_focus(|s, focused, _| {
++            #[cfg(target_os = "macos")]
++            if focused && s.open {
++                observe("keys");
++                if clept::mac::mode() & 2 != 0 {
++                    rune_host::platform::macos::surface::flush_present_transaction();
++                    observe("flush");
++                }
++            }
++            if !focused { s.lost_keyboard() }
++        });
+     #[cfg(target_os = "macos")]
+     let app = app
+         .script_fallback(*b"Hani", HAN_FONT)
++        .on_window(|_| observe("window"))
++        .on_frame_drawn(|rt| if rt.state.open { observe("drawn"); })
+         // The frame buffer and list still belong to Rune inside on_close.
+         // On the next turn its idle worker can return those freed pages too.
+         .on_close(|_, _| clept::mac::on_main(|_| rune_host::window::rest::maybe_trim_heap()));
