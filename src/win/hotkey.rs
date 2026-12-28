@@ -44,7 +44,11 @@ pub fn set(hwnd: HWND, hotkey: Hotkey) -> bool {
         HotkeyKey::F(number) if (1..=24).contains(&number) => VK_F1 as u32 + u32::from(number) - 1,
         HotkeyKey::F(_) => return false,
     };
-    if unsafe { RegisterHotKey(hwnd, ID, held, key) } != 0 {
+    let registered = unsafe { RegisterHotKey(hwnd, ID, held, key) } != 0;
+    if let Some(path) = std::env::var_os("CLEPT_REGISTRATION") {
+        std::fs::write(path, if registered { "registered" } else { "reserved" }).unwrap();
+    }
+    if registered {
         return true;
     }
     if hotkey == Hotkey::WIN_V
