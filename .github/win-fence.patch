@@ -1,0 +1,230 @@
+diff --git a/window/src/main.rs b/window/src/main.rs
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -301,6 +301,7 @@
+         match message {
+             ToWindow::List(index) => {
+                 self.replace_list(Index::from_bytes(index));
++                clept::stage("index");
+                 tx.instant();
+                 #[cfg(windows)]
+                 windows::prepare_emoji(self, tx);
+@@ -315,6 +316,7 @@
+             ToWindow::Preview { request, preview } => {
+                 // The window may have closed since, or shown so many others that this one is gone.
+                 let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.request == request) else { return false };
++                clept::stage("image");
+                 asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+             }
+             ToWindow::Settings(panel) => {
+@@ -334,6 +336,7 @@
+                 #[cfg(target_os = "macos")]
+                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                 self.open = true;
++                clept::stage("state");
+                 let filtered = !self.query.text.is_empty();
+                 self.query.clear();
+                 self.query.focused = true;
+@@ -344,6 +347,7 @@
+                 if filtered {
+                     self.search();
+                 }
++                clept::stage("selected");
+                 self.move_to(0, tx);
+                 // Start decoding the visible images while the OS places and focuses
+                 // the window. Layout reuses these requests and adjusts for scale.
+@@ -363,6 +367,7 @@
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
+         (self.close)();
++        clept::stage("hide");
+         // Drop the pixels and stop decoding rows that will never use them.
+         let previews = self.previews.get_mut();
+         if !previews.is_empty() {
+@@ -693,6 +698,7 @@
+ 
+ fn view(s: &History, cx: &mut Cx<History>) -> El {
+     let (width, height) = cx.window_size();
++    clept::stage("view");
+     s.size.set((width, height));
+     let dark = cx.system_dark();
+     let colours = colours(dark);
+@@ -919,6 +925,11 @@
+     if s.index.matches().is_empty() { field } else { field.active_descendant(row_key(s.hash(s.picked))) }
+ }
+ 
++fn study() -> &'static str {
++    static POLICY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    POLICY.get_or_init(|| std::env::var("CLEPT_FENCE_STUDY").unwrap_or_default())
++}
++
+ fn list(s: &History, cx: &mut Cx<History>) -> El {
+     let (dark, scale) = (cx.system_dark(), cx.env().scale);
+     if s.index.matches().is_empty() {
+@@ -1172,9 +1183,14 @@
+     #[cfg(target_os = "linux")]
+     let hosted = linux::List::start();
+     let mut pipe = std::io::stdin().lock();
++    clept::stage("reader");
+     #[cfg(unix)]
+     let mut first_size = Some(Settings::default().size);
+     while let Ok(message) = ToWindow::receive(&mut pipe) {
++        if matches!(message, ToWindow::Show(_)) {clept::stage("pipe");}
++        if matches!(message, ToWindow::Show(Page::List(_))) && study()=="picker" {
++            clept::fence();
++        }
+         #[cfg(target_os = "linux")]
+         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
+         #[cfg(unix)]
+@@ -1204,6 +1220,7 @@
+     let list = window.clone();
+     window.update_if(move |s, tx| {
+         let changed = s.receive(message, tx);
++        if shows.is_some() {clept::stage("received");}
+         if let Some(spot) = shows {
+             // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+             // Rune's `open` would also give it back the size it had before a drag.
+@@ -1211,12 +1228,14 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                clept::stage("placed");
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+                 if list.is_minimized() != Some(true) {
+                     s.focus_after_paint.set(true);
+                     list.show();
++                    clept::stage("show");
+                     return changed;
+                 }
+                 list.open();
+@@ -1236,6 +1255,7 @@
+ ];
+ 
+ fn main() {
++    clept::stage("main");
+     #[cfg(target_os = "macos")]
+     if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
+         return objc2::rc::autoreleasepool(|_| clept::mac::run());
+@@ -1280,6 +1300,7 @@
+             let me = me.clone();
+             move || {
+                 let mut history = History::new(Box::new(move || me.hide()));
++                clept::stage("init");
+                 #[cfg(target_os = "macos")]
+                 drop(launch);
+                 history.idle = Idle::start();
+@@ -1296,6 +1317,7 @@
+         // would follow a pointer that no longer holds it.
+         .pointer_dispatch(PointerDispatch::Immediate)
+         .on_focus(|s, focused, _| {
++            if focused { clept::stage("keys"); }
+             if !focused {
+                 s.lost_keyboard();
+             }
+@@ -1314,8 +1336,11 @@
+     let app = app.on_frame_drawn({
+         let list = me.clone();
+         move |rt| {
++            if rt.state.open { clept::stage("rendered"); }
+             if rt.state.focus_after_paint.take() && rt.state.open {
+                 unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
++                if study()=="paint" { clept::fence(); }
++                clept::stage("draw");
+                 list.focus();
+             }
+         }
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -24,6 +24,35 @@
+ pub mod preview;
+ pub mod settings;
+ pub mod store;
++#[cfg(windows)]
++pub fn fence() {
++    use windows_sys::Win32::System::Threading::{TrySubmitThreadpoolCallback,PTP_CALLBACK_INSTANCE};
++    unsafe extern "system" fn flush(_: PTP_CALLBACK_INSTANCE,_: *mut std::ffi::c_void) {
++        stage("beginfence");
++        let ok=unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
++        stage(if ok==0 {"endfence"} else {"failedfence"});
++    }
++    assert_ne!(unsafe { TrySubmitThreadpoolCallback(Some(flush),std::ptr::null_mut(),std::ptr::null()) },0);
++}
++
++// Temporary unranked timing study on a disposable desktop. Write only after dismissal.
++#[cfg(windows)]
++pub fn stage(label: &'static str) {
++    use std::{io::Write, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
++    static LOG: Mutex<Vec<(&str,u128)>> = Mutex::new(Vec::new());
++    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
++    let mut stamps = LOG.lock().unwrap();
++    stamps.push((label,t));
++    if matches!(label, "hide" | "previous") {
++        let folder = std::path::PathBuf::from(std::env::var_os("CLEPT_DIR").unwrap());
++        let pid = std::process::id();
++        let log = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(format!("clock-{pid}.txt"))).unwrap();
++        let mut out = std::io::BufWriter::new(log);
++        for (stage, ts) in stamps.drain(..) {
++            writeln!(out,"timing {pid} {ts} {stage}").unwrap();
++        }
++    }
++}
+ 
+ /// What Linux desktops know Clept by: its desktop file, its windows, and its name on the bus.
+ #[cfg(target_os = "linux")]
+diff --git a/src/win.rs b/src/win.rs
+--- a/src/win.rs
++++ b/src/win.rs
+@@ -170,6 +170,11 @@
+ 
+ /// `front` is the window the user types in, or null when nobody knows.
+ fn open_list(front: HWND) {
++    clept::stage("shortcut");
++    static POLICY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    if POLICY.get_or_init(|| std::env::var("CLEPT_FENCE_STUDY").unwrap()) == "tray" {
++        clept::fence();
++    }
+     // It can answer while the list is on its way to the window, so the user hardly waits for it.
+     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
+     tray::show_list(|picker| {
+diff --git a/src/tray.rs b/src/tray.rs
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -215,6 +215,9 @@
+ 
+ /// Runs on the thread that hears the window.
+ fn from_window(process: u32, message: ToTray) {
++    if matches!(message, ToTray::CancelPreviews(_) | ToTray::Idle(_)) {
++        clept::stage("previous");
++    }
+     match message {
+         ToTray::Idle(shows) => {
+             let retired = lock(&PICKER).retire(process, shows);
+@@ -338,12 +341,14 @@
+     let try_show = || {
+         let mut picker = lock(&PICKER);
+         let process = load_window(&mut picker)?;
++        clept::stage("ready");
+         let page = page(process);
+         if page == Page::Settings {
+             picker.send(panel())?;
+         }
+         #[cfg(not(target_os = "macos"))]
+         system::hand_over_keyboard(process);
++        clept::stage("send");
+         picker.send(ToWindow::Show(page))
+     };
+     if let Err(why) = try_show() {
+diff --git a/window/src/windows.rs b/window/src/windows.rs
+--- a/window/src/windows.rs
++++ b/window/src/windows.rs
+@@ -31,6 +31,7 @@
+ 
+ /// Rune keeps the list concealed until it has painted it. Let that first frame appear at once.
+ pub fn prepare_picker(window: &rune::WindowHandle) {
++    clept::stage("window");
+     let _ = window.with_raw_handle(|handle| {
+         if let rune::raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw() {
+             let hwnd = raw.hwnd.get() as _;
