@@ -1223,7 +1223,7 @@ fn deliver(window: &AppHandle<History>, message: ToWindow) {
 }
 
 /// Inter Regular (all Unicode glyphs, without unused stylistic sets or TrueType hints) plus
-/// UI-subsetted Medium and SemiBold (including macOS/Linux keycap symbols). Replaces Rune's
+/// Medium and SemiBold for labels, counts and key caps. Replaces Rune's
 /// pre-DEFLATEd `embedded-sans` faces so archives compress them better.
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
