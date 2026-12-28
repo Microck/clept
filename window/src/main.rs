@@ -50,7 +50,7 @@ const PREVIEW: (f32, f32) = (160.0, 56.0);
 const PREVIEW_ROOM: f32 = 560.0;
 const FIELD: TextStyle = TextStyle::new(16.0, 400.0).lh(24.0);
 const TEXT: TextStyle = TextStyle::new(14.0, 400.0).lh(20.0);
-// Rune ef7675f5d7 reads PingFangUI.ttc (~59 MB) into the heap (anomalyco/rune#10117).
+// Rune reads PingFangUI.ttc in FontServices.framework (~59 MB) into the heap (anomalyco/rune#10117).
 // Use the same memory-mapped CJK face for the font worker and the list.
 #[cfg(target_os = "macos")]
 const HAN_FONT: &str = "Hiragino Sans GB";

@@ -39,7 +39,7 @@ cargo build --release
 ```
 
 1. The first command builds the Blood core into `core/out/x86_64-pc-windows-msvc/clept_core.lib`. The other two need it.
-2. The second builds the window, which takes the longest, as it compiles the [Rune](https://github.com/anomalyco/rune) toolkit.
+2. The second builds the window, which takes the longest, as it compiles the [Rune](https://github.com/anomalyco/rune) toolkit. Clept draws both windows with the CPU, so the Windows build leaves out Rune's DirectX 12 backend and shaders.
 3. The third builds the tray program.
 
 Clept is the two files `clept.exe` and `clept-window.exe` in `target/release`. Keep them in one folder and start `clept.exe`. They need no other file.
