@@ -40,64 +40,6 @@ static TO_TRAY: OnceLock<Sender<ToTray>> = OnceLock::new();
 
 /// What the user calls it.
 pub const COMPUTER: &str = "Mac";
-// Aggregate allocation sizes and timestamps in one unranked disposable run.
-pub mod census {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-    struct Count;
-    #[global_allocator]
-    static ALLOCATOR: Count = Count;
-    static SIZES: [AtomicUsize; 33] = [const { AtomicUsize::new(0) }; 33];
-
-    fn bucket(size: usize) -> &'static AtomicUsize {
-        &SIZES[size.ilog2().min(32) as usize]
-    }
-
-    unsafe impl GlobalAlloc for Count {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let at = unsafe { System.alloc(layout) };
-            if !at.is_null() { bucket(layout.size()).fetch_add(layout.size(), Relaxed); }
-            at
-        }
-        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-            let at = unsafe { System.alloc_zeroed(layout) };
-            if !at.is_null() { bucket(layout.size()).fetch_add(layout.size(), Relaxed); }
-            at
-        }
-        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-            bucket(layout.size()).fetch_sub(layout.size(), Relaxed);
-            unsafe { System.dealloc(at, layout) }
-        }
-        unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-            let p = unsafe { System.realloc(at, layout, size) };
-            if !p.is_null() {
-                bucket(layout.size()).fetch_sub(layout.size(), Relaxed);
-                bucket(size).fetch_add(size, Relaxed);
-            }
-            p
-        }
-    }
-
-    pub fn sample(stage: &str) {
-        let pid = std::process::id();
-        let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
-        let mut stats: libc::malloc_statistics_t = unsafe { std::mem::zeroed() };
-        let mut faults: libc::rusage = unsafe { std::mem::zeroed() };
-        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
-        let bins = std::array::from_fn::<_,33,_>(|i| SIZES[i].load(Relaxed));
-        let total: usize = bins.iter().sum();
-        unsafe {
-            let status = libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V0, (&raw mut usage).cast());
-            libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats);
-            libc::getrusage(libc::RUSAGE_SELF, &mut faults);
-            eprintln!("census {pid} {ts} {stage} {status} {} {} {} {} {} {} {} {} {total} {bins:?}", usage.ri_phys_footprint,
-                stats.size_in_use, stats.size_allocated, usage.ri_pageins, faults.ru_minflt, faults.ru_majflt,
-                usage.ri_user_time, usage.ri_system_time);
-        }
-    }
-}
-
 
 // ---- the main thread -------------------------------------------------------------
 
@@ -255,15 +197,11 @@ impl Drop for Interaction {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
-    census::sample("shortcut");
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
-    census::sample("activity");
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);
-    census::sample("caret");
     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
-    census::sample("sent");
     // After the list, as nothing may delay that.
     clipboard::look();
 }
@@ -481,7 +419,6 @@ impl Tray {
         // The menu already owns the event loop. Open a picker session only on demand.
         tray::set_hotkey();
         self.show_icon();
-        census::sample("icon");
         self.watch();
         if tray::hotkey_works() && first_run {
             // It names the hotkey, so the list would only say the same again.
@@ -495,7 +432,6 @@ impl Tray {
             std::thread::spawn(move || {
                 if let Ok(bytes) = tray::store().list() {
                     autoreleasepool(|_| prepare(bytes, settings().size));
-                    census::sample("prepared");
                 }
             });
         }
