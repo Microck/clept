@@ -337,6 +337,8 @@ impl History {
             ToWindow::Show(Page::List(_)) => {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                #[cfg(target_os = "macos")]
+                observe("show");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -893,7 +895,7 @@ fn field(s: &History, colours: &Colours) -> El {
             s.search();
             s.move_to(0, tx);
             #[cfg(target_os = "macos")]
-            tx.request_urgent_frame();
+            if clept::mac::mode() & 1 == 0 { tx.request_urgent_frame(); }
         })
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
     // The keyboard stays in the field while the arrows move in the list. This tells a screen reader
@@ -1224,21 +1226,30 @@ fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
     let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
     text.set_script_fallback(*b"Hani", HAN_FONT);
     // Use the CPU painter's batched glyph path here too, before the first shortcut.
-    rune_host::render::cpu_boot::attach_text(&mut text.atlas);
+    if clept::mac::mode() & 1 == 0 { rune_host::render::cpu_boot::attach_text(&mut text.atlas); }
     let mut list = rune::Runtime::with_text(history, view, window_points(size), rune::Env::default(), text);
     list.frame(0.0);
-    rune_host::render::cpu_boot::fill_masks(&mut list.core_mut().text.atlas, 1);
+    if clept::mac::mode() & 1 == 0 { rune_host::render::cpu_boot::fill_masks(&mut list.core_mut().text.atlas, 1); }
     list
 }
 
 fn main() {
     #[cfg(target_os = "macos")]
+    observe("main");
+    #[cfg(target_os = "macos")]
     clept::mac::run(run, |bytes, size| {
         drop(prepare_layout(bytes, size));
+        observe("prepared");
         rune_host::window::rest::maybe_trim_heap();
     });
     #[cfg(not(target_os = "macos"))]
     run();
+}
+
+#[cfg(target_os = "macos")]
+fn observe(stage: &str) {
+    let role = rune_host::platform::macos::launch::role().unwrap_or(-1);
+    clept::mac::point(stage, role.into());
 }
 
 fn run() {
@@ -1283,6 +1294,7 @@ fn menu() -> WindowSpec<Option<AppHandle<History>>> {
     clept::mac::connect(move |event| owner.update_if(move |window, _| {
         match event {
             WindowEvent::Start(shows) => {
+                observe("start");
                 let spec = picker(format!("picker-{shows}"), shows);
                 *window = Some(spec.app.handle());
                 rune::open_window(spec);
@@ -1323,10 +1335,22 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
         // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
         // would follow a pointer that no longer holds it.
         .pointer_dispatch(PointerDispatch::Immediate)
-        .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
+        .on_focus(|s, focused, _| {
+            #[cfg(target_os = "macos")]
+            if focused && s.open {
+                observe("keys");
+                if clept::mac::mode() & 2 != 0 {
+                    rune_host::platform::macos::surface::flush_present_transaction();
+                    observe("flush");
+                }
+            }
+            if !focused { s.lost_keyboard() }
+        });
     #[cfg(target_os = "macos")]
     let app = app
         .script_fallback(*b"Hani", HAN_FONT)
+        .on_window(|_| observe("window"))
+        .on_frame_drawn(|rt| if rt.state.open { observe("drawn"); })
         // The frame buffer and list still belong to Rune inside on_close.
         // On the next turn its idle worker can return those freed pages too.
         .on_close(|_, _| clept::mac::on_main(|_| rune_host::window::rest::maybe_trim_heap()));

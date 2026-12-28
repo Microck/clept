@@ -68,6 +68,107 @@ defaults:
     shell: pwsh
 
 jobs:
+  allocations:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - run: scripts/build-core.sh
+      - name: Build a local ad-hoc app and unmodified screen timer
+        run: |
+          set -euo pipefail
+          clang -x objective-c -fsyntax-only -Werror=incompatible-function-pointer-types - <<'OBJC'
+          #import <Carbon/Carbon.h>
+          double (*createdAt)(EventRef) = GetEventTime;
+          double (*now)(void) = GetCurrentEventTime;
+          OBJC
+          scripts/bundle-macos.sh
+          mkdir package
+          cp target/clept-*-macos-arm64.dmg package/
+          cd bench/desktop
+          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - name: Compare panel presentation and text preparation on the same disposable Mac
+        run: |
+          set -euo pipefail
+          PYTHONPATH=bench/desktop caffeinate -di python3 -u - <<'PY'
+          import json, os, packages, measure, signal, subprocess, tempfile, time
+          from pathlib import Path
+          target = "macos-arm64"
+          apps = packages.runner(target)
+          assert all(packages.permissions().values())
+          apps.mkdir()
+          packages.EVIDENCE.mkdir()
+          pkg = packages.install("clept", {"commit": os.environ["GITHUB_SHA"]}, apps)
+          folder = (apps / "clept").resolve()
+          exe, = folder.glob("*.app/Contents/MacOS/clept")
+          home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          _, _, steps, env = measure.settings("clept", home, 500)
+          login = measure.keychain(home, env)
+          def series(id, mode):
+              out = packages.EVIDENCE / str(id)
+              out.mkdir()
+              with (out / "app.log").open("wb") as stream:
+                  process = subprocess.Popen([exe,str(mode)],cwd=folder,env=env,stdout=stream,
+                                             stderr=subprocess.STDOUT,start_new_session=True)
+                  try:
+                      time.sleep(20)
+                      assert measure.processes(folder).get(process.pid) == "clept"
+                      processes = set()
+                      def run(step, *args):
+                          return measure.timer(folder, out, processes, step, *args)
+                      if id == 0:
+                          run("fill",500,300)
+                          time.sleep(10)
+                          assert len(list((Path(env["CLEPT_DIR"])/"history").glob("*/*.clip")))==500
+                          return
+                      print("Series", id, mode, process.pid, flush=True)
+                      for name,count in (("open",21),("search",11)):
+                          rows = run(name,*steps,count)
+                          assert len(rows)==count
+                          assert all(row["drawn_ms"] and row["top"]=="clept" and row["escapes"]==1 for row in rows)
+                      if id == 16:
+                          rows = run("recall",*steps,10)
+                          assert len(rows)==10 and all(row["found"] for row in rows)
+                  finally:
+                      process.kill()
+                      process.wait(timeout=10)
+                      time.sleep(1)
+                      assert not measure.processes(folder)
+          try:
+              subprocess.run(["pbcopy"],input=b"",check=True)
+              series(0,0)
+              for index, choice in enumerate([0,1,3,2, 1,2,0,3, 2,3,1,0, 3,0,2,1],1):
+                  series(index,choice)
+          finally:
+              subprocess.run(["security","delete-keychain",login],env=env,check=True)
+          PY
+      - name: Read panel and event timings
+        if: always()
+        run: grep -h '^event ' evidence/*/app.log
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +213,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}

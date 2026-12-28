@@ -19,6 +19,8 @@ unsafe extern "C" {
     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
     static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
     fn GetApplicationEventTarget() -> *mut c_void;
+    fn GetEventTime(event: *mut c_void) -> f64;
+    fn GetCurrentEventTime() -> f64;
     fn InstallEventHandler(
         target: *mut c_void, handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, count: usize,
         kinds: *const [u32; 2], data: *mut c_void, out: *mut *mut c_void,
@@ -59,6 +61,8 @@ pub static PASTE_KEY: AtomicU16 = AtomicU16::new(9);
 /// To call once, on the main thread like all here.
 pub fn listen() {
     extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> i32 {
+        let elapsed = unsafe { GetCurrentEventTime() - GetEventTime(_event) };
+        super::point("shortcut", (elapsed * 1_000_000.0) as i64);
         open_list();
         0
     }
