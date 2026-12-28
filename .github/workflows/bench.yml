@@ -68,6 +68,76 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-pages:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: scripts/build-core.sh
+      - name: Trace transient memory in the release storage library using synthetic files
+        run: |
+          set -euo pipefail
+          cp .github/mac-pages.rs examples/
+          cargo build --release --locked --example mac-pages
+          python3 -u - <<'PY'
+          from pathlib import Path
+          import os,json,tempfile,subprocess as sp,statistics as st,sys,random
+          assert sys.platform=="darwin" and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_REF"]=="refs/heads/perf/desktop"
+          exe=Path("target/release/examples/mac-pages").resolve(strict=True)
+          key=os.urandom(32)
+          trials={}
+          def run(*args):
+           return sp.check_output([exe,*map(str,args)],input=key,timeout=240).decode()
+          rng=random.Random(55411)
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+           os.environ["FIXTURE"]=folder
+           for n,width in [(500,20),(9000,20),(9000,100),(9000,480)]:
+            checksum=int(run(n,width))
+            labels=['same','thread','both','reverse']
+            measures=trials[f"{n}-{width}"]={k:[] for k in labels}
+            for i in range(7):
+             rng.shuffle(labels)
+             for label in labels:
+              rows=[line.split() for line in run(n,width,checksum,label).splitlines()]
+              stats={}
+              for name,*samples in rows:
+               stats.setdefault(name,[]).append(list(map(int,samples)))
+              assert len(rows)==(10 if label=="both" else 8),rows
+              measures[label].append(stats)
+             Path("mac-pages.json").write_text(json.dumps(trials))
+            for label,runs in measures.items():
+             print(n,width,label,"index",runs[0]["open"][0][1])
+             for name in runs[0]:
+              delta=lambda i:st.median((r[name][-1][i]-r["start"][0][i])/1024 for r in runs)
+              print(name,"us",st.median(r[name][-1][0]for r in runs),"dirty KiB",delta(2),"in use KiB",delta(4))
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: mac-pages
+          path: mac-pages.json
+          if-no-files-found: error
+          retention-days: 7
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +182,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
