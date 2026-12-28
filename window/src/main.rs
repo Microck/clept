@@ -303,6 +303,7 @@ impl History {
         match message {
             ToWindow::List(index) => {
                 self.replace_list(Index::from_bytes(index));
+                tx.instant();
                 #[cfg(windows)]
                 windows::prepare_emoji(self, tx);
             }
@@ -412,11 +413,12 @@ impl History {
     }
 
     fn move_to(&mut self, at: usize, tx: &mut Tx) {
+        // Even the last row should disappear at once when deleted.
+        tx.instant();
         if self.index.matches().is_empty() {
             return;
         }
         self.picked = at.min(self.index.matches().len() - 1);
-        tx.instant();
         if self.picked == 0 {
             // An absolute offset makes Rune measure every row. The list can
             // receive a new first clip before the frame, so anchor its contents.
@@ -1543,6 +1545,34 @@ mod tests {
         list.frame(0.016);
         assert_eq!(list.state.row(0).preview, "new");
         assert_eq!(list.scroll_offset_f64("list").unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn the_last_match_disappears_in_one_frame() {
+        let store = Store::memory();
+        let empty = store.list().unwrap();
+        for name in ["apple", "pear"] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
+        }
+        for delete in [true, false] {
+            let mut list = list((560.0, 420.0));
+            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
+            list.frame(0.0);
+            list.paste("pear");
+            list.frame(0.016);
+            assert_eq!(list.state.index.matches().len(), 1);
+            if delete {
+                list.state.panel.settings.ask_delete = false;
+                list.key(KeyEvent { key: Key::Delete, mods: Mods::default() });
+            } else {
+                list.update_if(|s, tx| s.receive(ToWindow::List(empty.clone()), tx));
+            }
+            list.frame(0.016);
+            assert!(list.state.index.matches().is_empty());
+            assert!(!list.animating(), "{:?}", list.animating_reasons());
+        }
     }
 
     #[test]
