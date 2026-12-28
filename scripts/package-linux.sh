@@ -12,12 +12,17 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 arch=$(uname -m)
 name=clept-$version-linux-$arch
 
-cargo build --config .cargo/linux.toml --release --locked --workspace
+compiler=nightly-2026-12-26
+target=$arch-unknown-linux-gnu
+rustup toolchain install "$compiler" --profile minimal -c rust-src --no-self-update
+cargo "+$compiler" build --config .cargo/linux.toml --release --locked --target "$target" -p clept -p clept-window \
+    -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size \
+    --config "target.$target.rustflags=[\"-Cpanic=immediate-abort\",\"-Zunstable-options\",\"-Zlocation-detail=none\"]"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/$name
-install -Dm755 -t "$root/bin" target/release/clept target/release/clept-window
+install -Dm755 -t "$root/bin" "target/$target/release/clept" "target/$target/release/clept-window"
 install -Dm644 assets/icon.svg "$root/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 -t "$root/share/gnome-shell/extensions/$extension" gnome/metadata.json gnome/extension.js
 install -Dm644 -t "$root/share/doc/clept" LICENSE THIRD-PARTY-NOTICES.md
