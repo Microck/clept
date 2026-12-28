@@ -1,0 +1,203 @@
+diff --git a/window/src/main.rs b/window/src/main.rs
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -306,6 +306,7 @@
+         match message {
+             ToWindow::List(index) => {
+                 self.replace_list(Index::from_bytes(index));
++                clept::stage("index");
+                 #[cfg(windows)]
+                 windows::prepare_emoji(self, tx);
+             }
+@@ -319,6 +320,7 @@
+             ToWindow::Preview { request, preview } => {
+                 // The window may have closed since, or shown so many others that this one is gone.
+                 let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.request == request) else { return false };
++                clept::stage("image");
+                 asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+             }
+             ToWindow::Settings(panel) => {
+@@ -338,6 +340,7 @@
+                 #[cfg(target_os = "macos")]
+                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                 self.open = true;
++                clept::stage("state");
+                 let filtered = !self.query.text.is_empty();
+                 self.query.clear();
+                 self.query.focused = true;
+@@ -348,6 +351,7 @@
+                 if filtered {
+                     self.search();
+                 }
++                clept::stage("selected");
+                 self.move_to(0, tx);
+                 // Start decoding the visible images while the OS places and focuses
+                 // the window. Layout reuses these requests and adjusts for scale.
+@@ -367,6 +371,7 @@
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
+         (self.close)();
++        clept::stage("hide");
+         // Drop the pixels and stop decoding rows that will never use them.
+         let previews = self.previews.get_mut();
+         if !previews.is_empty() {
+@@ -416,7 +421,7 @@
+         }
+         self.picked = at.min(self.index.matches().len() - 1);
+         tx.instant();
+-        if self.picked == 0 {
++        if self.picked == 0 && matches!(study(), "scroll" | "group") {
+             // A search or reopen must also clear the fractional scroll left by the wheel.
+             tx.scroll_to_y("list", 0.0);
+         } else {
+@@ -688,6 +693,7 @@
+ 
+ fn view(s: &History, cx: &mut Cx<History>) -> El {
+     let (width, height) = cx.window_size();
++    clept::stage("view");
+     s.size.set((width, height));
+     let dark = cx.system_dark();
+     let colours = colours(dark);
+@@ -906,6 +912,11 @@
+     if s.index.matches().is_empty() { field } else { field.active_descendant(row_key(s.row(s.picked).hash)) }
+ }
+ 
++fn study() -> &'static str {
++    static POLICY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    POLICY.get_or_init(|| std::env::var("CLEPT_ROWS_STUDY").unwrap_or_default())
++}
++
+ fn list(s: &History, cx: &mut Cx<History>) -> El {
+     let (dark, scale) = (cx.system_dark(), cx.env().scale);
+     if s.index.matches().is_empty() {
+@@ -921,9 +932,9 @@
+     let count = s.index.matches().len();
+     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
+     let rows = col()
+-        .key("rows")
+-        // Snap the rows together so the CPU painter can draw text and fills at whole pixels.
+-        .paint_contained_self()
++        .key("rows");
++    let rows = if matches!(study(), "paint" | "group") {rows.paint_contained_self()} else {rows};
++    let rows = rows
+         .role("listbox")
+         .label("History")
+         .w_full()
+@@ -1163,6 +1174,7 @@
+     #[cfg(target_os = "linux")]
+     let mut first_height = Some(Settings::default().size.1);
+     while let Ok(message) = ToWindow::receive(&mut pipe) {
++        if matches!(message, ToWindow::Show(_)) {clept::stage("pipe");}
+         #[cfg(target_os = "linux")]
+         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
+         #[cfg(target_os = "linux")]
+@@ -1189,6 +1201,7 @@
+     let list = window.clone();
+     window.update_if(move |s, tx| {
+         let changed = s.receive(message, tx);
++        if shows.is_some() {clept::stage("received");}
+         if let Some(spot) = shows {
+             // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+             // Rune's `open` would also give it back the size it had before a drag.
+@@ -1196,12 +1209,14 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                clept::stage("placed");
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+                 if list.is_minimized() != Some(true) {
+                     s.focus_after_paint.set(true);
+                     list.show();
++                    clept::stage("show");
+                     return changed;
+                 }
+                 list.open();
+@@ -1329,6 +1344,7 @@
+         // would follow a pointer that no longer holds it.
+         .pointer_dispatch(PointerDispatch::Immediate)
+         .on_focus(|s, focused, _| {
++            if focused { clept::stage("keys"); }
+             if !focused {
+                 s.lost_keyboard();
+             }
+@@ -1352,8 +1368,10 @@
+     let app = app.on_frame_drawn({
+         let list = me.clone();
+         move |rt| {
++            if rt.state.open { clept::stage("rendered"); }
+             if rt.state.focus_after_paint.take() && rt.state.open {
+                 unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
++                clept::stage("draw");
+                 list.focus();
+             }
+         }
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -25,6 +25,25 @@
+ pub mod settings;
+ pub mod store;
+ 
++// Temporary unranked timing study on a disposable desktop. Write only after dismissal.
++#[cfg(windows)]
++pub fn stage(label: &'static str) {
++    use std::{io::Write, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
++    static LOG: Mutex<Vec<(&str,u128)>> = Mutex::new(Vec::new());
++    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
++    let mut stamps = LOG.lock().unwrap();
++    stamps.push((label,t));
++    if matches!(label, "hide" | "previous") {
++        let folder = std::path::PathBuf::from(std::env::var_os("CLEPT_DIR").unwrap());
++        let pid = std::process::id();
++        let log = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(format!("clock-{pid}.txt"))).unwrap();
++        let mut out = std::io::BufWriter::new(log);
++        for (stage, ts) in stamps.drain(..) {
++            writeln!(out,"timing {pid} {ts} {stage}").unwrap();
++        }
++    }
++}
++
+ /// What Linux desktops know Clept by: its desktop file, its windows, and its name on the bus.
+ #[cfg(target_os = "linux")]
+ pub const ID: &str = "io.github.microck.clept";
+diff --git a/src/win.rs b/src/win.rs
+--- a/src/win.rs
++++ b/src/win.rs
+@@ -170,6 +170,7 @@
+ 
+ /// `front` is the window the user types in, or null when nobody knows.
+ fn open_list(front: HWND) {
++    clept::stage("shortcut");
+     // It can answer while the list is on its way to the window, so the user hardly waits for it.
+     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
+     tray::show_list(|picker| {
+diff --git a/src/tray.rs b/src/tray.rs
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -207,6 +207,9 @@
+ 
+ /// Runs on the thread that hears the window.
+ fn from_window(process: u32, message: ToTray) {
++    if matches!(message, ToTray::CancelPreviews(_) | ToTray::Idle(_)) {
++        clept::stage("previous");
++    }
+     match message {
+         ToTray::Idle(shows) => {
+             #[cfg(target_os = "macos")]
+@@ -335,12 +338,14 @@
+     let try_show = || {
+         let mut picker = lock(&PICKER);
+         let process = load_window(&mut picker)?;
++        clept::stage("ready");
+         let page = page(process);
+         if page == Page::Settings {
+             picker.send(panel())?;
+         }
+         #[cfg(not(target_os = "macos"))]
+         system::hand_over_keyboard(process);
++        clept::stage("send");
+         picker.send(ToWindow::Show(page))
+     };
+     if let Err(why) = try_show() {
