@@ -20,7 +20,7 @@ unsafe extern "C" {
     fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
     fn clept_search(
         index: *const u8, index_len: usize, query: *const u8, query_len: usize,
-        out: *mut u32, out_len: usize, starts: *mut u16, starts_len: usize,
+        out: *mut u32, out_len: usize, starts: *mut u16, starts_len: usize, known: u64,
     ) -> i64;
     /// Why the last call on this thread stopped, or 0. A stopped call answers 0 too.
     fn blood_last_trap_code() -> i32;
@@ -265,11 +265,11 @@ impl Index {
     /// the query is empty.
     pub fn search(&self, query: &str) -> Vec<u32> {
         let mut found = self.offsets.clone();
-        Self::filter_rows(&self.bytes, query, &mut found, &mut Vec::new());
+        Self::filter_rows(&self.bytes, query, &mut found, &mut Vec::new(), 0);
         found
     }
 
-    fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>, starts: &mut Vec<u16>) {
+    fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>, starts: &mut Vec<u16>, known: usize) {
         if query.is_empty() || found.is_empty() {
             return;
         }
@@ -277,7 +277,7 @@ impl Index {
         let count = unsafe {
             clept_search(
                 bytes.as_ptr(), bytes.len(), query.as_ptr(), query.len(),
-                found.as_mut_ptr(), found.len(), starts.as_mut_ptr(), starts.len(),
+                found.as_mut_ptr(), found.len(), starts.as_mut_ptr(), starts.len(), known as u64,
             )
         };
         found.truncate(count.max(0) as usize);
@@ -291,16 +291,22 @@ impl Index {
         let narrows = self.query.is_ascii() && query.starts_with(&self.query);
         if !query.is_empty() {
             let mut terms = query;
+            let mut known = 0;
             if self.query.is_empty() || !narrows {
                 self.filtered.clone_from(&self.offsets);
                 self.starts.clear();
             } else if self.query.ends_with(' ') || query[self.query.len()..].starts_with(' ') {
                 terms = query[self.query.len()..].trim_start_matches(' ');
                 self.starts.clear();
-            } else if let Some(space) = self.query.rfind(' ') {
-                terms = &query[space + 1..];
+            } else {
+                let start = self.query.rfind(' ').map_or(0, |space| space + 1);
+                terms = &query[start..];
+                // Removing a row discards the positions, even if the query stays the same.
+                if !self.starts.is_empty() {
+                    known = self.query.len() - start;
+                }
             }
-            Self::filter_rows(&self.bytes, terms, &mut self.filtered, &mut self.starts);
+            Self::filter_rows(&self.bytes, terms, &mut self.filtered, &mut self.starts, known);
         } else {
             self.filtered.clear();
         }

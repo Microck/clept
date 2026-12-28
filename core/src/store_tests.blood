@@ -29,7 +29,7 @@ priv fn search(index: [u8], query: str) -> Vec<u32> {
     let rows = Vec.filled(std.bytes.load_u32_le(index, 4).to_u64(), 0u32)
     assert check_rows(index, mut rows)
     let starts = Vec.filled(rows.len(), 0u16)
-    let kept = filter_rows(index, query, mut rows, mut starts)
+    let kept = filter_rows(index, query, mut rows, mut starts, 0)
     rows.truncate(kept)
     rows
 }

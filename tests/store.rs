@@ -29,13 +29,16 @@ fn previews(store: &Store, query: &str) -> Vec<String> {
 #[test]
 fn editing_a_search_matches_a_fresh_search() {
     let store = Store::memory();
-    for word in ["yellow apple", "green pineapple", "apricot", "green tea", "ΟΔΟΣ Α", "日本語", "green apple 日本語", "cab aaaba"] {
+    for word in [
+        "maple app", "yellow apple", "green pineapple", "apricot", "green tea", "ΟΔΟΣ Α", "日本語", "green apple 日本語", "cab aaaba",
+    ] {
         store.save(text(word), 1, LIMITS).unwrap();
     }
     let mut index = Index::from_bytes(store.list().unwrap());
     for query in [
         "a", "ap", "app", "app ", "app g", "app gre", "app greens", "app gre", "gr", "GR", "",
-        "green ", "green  a", "green  app 日", "green  app 日本", "green  app", "green apple ", "green apple yellow",
+        "green ", "green  a", "green  ap", "green  app 日", "green  app 日本", "green  app", "green apple ", "green apple yellow",
+        "CAB a", "CAB aa", "CAB aab", "CAB aaba", "CAB aaba", "CAB aabax",
         "aa", "aab", "aaba c", "aaba ca", "aaba cab", "aaba  ", "aaba   cab", "aaba", "aaba cab",
         "ΟΔΟΣ", "ΟΔΟΣ Α", "日", "日本", "  ", "",
     ] {
@@ -45,6 +48,7 @@ fn editing_a_search_matches_a_fresh_search() {
     index.filter("app");
     let gone = index.hash(index.matches()[0]);
     index.retain(|hash| hash != gone);
+    // The old hit positions are gone. The "le" in "maple app" cannot complete "app".
     for query in ["apple", "a", ""] {
         index.filter(query);
         assert_eq!(index.matches(), index.search(query), "{query:?}");

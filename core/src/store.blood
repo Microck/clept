@@ -417,9 +417,21 @@ pub fn find_clip(hash: u64) -> str needs { Files } fails { Failed, Missing } {
 
 // ---- search ------------------------------------------------------------------
 
+/// A longer word can still match here, or later in the row, including an overlapping hit.
+fn extend_match(index: [u8], begin: u64, end: u64, word: [u8], known: u64) -> u64 {
+    if word.len() == 1 { return std.bytes.find_byte(index, begin, end, word[0]) }
+    if begin + word.len() > end { return end }
+    let same = if word.len() == known + 1 {
+        index[begin + known] == word[known]
+    } else {
+        std.slice.eq(index[begin + known..begin + word.len()], word[known..])
+    }
+    if same { begin } else { std.bytes.find(index, begin + 1, end, word) }
+}
+
 /// Keep matching offsets and the first hit of the last word together, in order.
 /// Extending a word cannot move its first hit to the left. A new word can be anywhere.
-fn filter_rows(index: [u8], query: str, mut offsets: [u32], mut starts: [u16]) -> u64 {
+fn filter_rows(index: [u8], query: str, mut offsets: [u32], mut starts: [u16], known: u64) -> u64 {
     let words = [std.bytes.of_str(word) for word in folded(query).split(" ") if !word.is_empty()]
     if words.is_empty() { return offsets.len() }
     let found: u64 = 0
@@ -427,17 +439,11 @@ fn filter_rows(index: [u8], query: str, mut offsets: [u32], mut starts: [u16]) -
         let at = offsets[i].to_u64()
         let (from, end) = search_range(index, at)
         let begin = from + starts[i].to_u64()
-        let matched = from
-        for word in words {
-            matched = if begin + word.len() > end {
-                end
-            } else if std.slice.eq(index[begin..begin + word.len()], word) {
-                begin
-            } else {
-                std.bytes.find(index, begin + 1, end, word)
-            }
+        let matched = extend_match(index, begin, end, words[0], known)
+        if matched == end { continue }
+        for word in words[1..] {
+            matched = std.bytes.find(index, from, end, word)
             if matched == end { break }
-            begin = from
         }
         if matched != end {
             starts[found] = (matched - from).to_u16()

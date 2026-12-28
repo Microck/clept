@@ -157,8 +157,9 @@ pub fn c_rows(index: [u8], mut offsets: [u32]) -> i64 {
     if check_rows(index, mut offsets) { offsets.len().to_i64() } else { FAILED_IO }
 }
 
-/// Each offset has a byte position in its search text, zero for a fresh word.
+/// At each start, the first word already matches `known` bytes.
+/// For a fresh word both the starts and `known` are zero.
 @export("clept_search")
-pub fn c_search(index: [u8], query: [u8], mut offsets: [u32], mut starts: [u16]) -> i64 {
-    filter_rows(index, std.text.from_utf8_lossy(query), mut offsets, mut starts).to_i64()
+pub fn c_search(index: [u8], query: [u8], mut offsets: [u32], mut starts: [u16], known: u64) -> i64 {
+    filter_rows(index, std.text.from_utf8_lossy(query), mut offsets, mut starts, known).to_i64()
 }
