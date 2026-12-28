@@ -68,22 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  order:
-    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
-    needs: package
-    runs-on: windows-2025
-    timeout-minutes: 85
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: bench-package
-          path: bench-package
-      - run: git apply --include=bench/windows/profile.ps1 .github/win-order.patch
-      - run: bench/windows/profile.ps1
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -168,7 +152,7 @@ jobs:
           retention-days: 7
 
   clept:
-    if: ${{ !inputs.rivals && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.rivals }}
     needs: package
     runs-on: windows-2025
     timeout-minutes: 90
