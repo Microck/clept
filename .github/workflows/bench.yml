@@ -68,42 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  mac-cursor:
-    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
-    defaults:
-      run:
-        shell: bash
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install Blood
-        env:
-          VERSION: 0.0.22
-          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
-          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
-          mkdir -p blood
-          tar xzf blood.tar.gz -C blood
-          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
-      - name: Time the cursor query with an isolated socket on this disposable machine
-        run: |
-          set -euo pipefail
-          git apply .github/mac-cursor.patch
-          scripts/build-core.sh
-          cargo test --release --locked --lib --no-run
-          open -a TextEdit
-          sleep 2
-          export ISOLATED
-          ISOLATED="$(mktemp -d /tmp/cursor.XXXXXXXX)"
-          TMPDIR="$ISOLATED" cargo test --release --locked --lib cursor_round_trips -- --nocapture
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -148,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
