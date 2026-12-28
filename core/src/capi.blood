@@ -1,4 +1,4 @@
-/// What Rust calls, and what the core asks of Rust. Names and queries are UTF-8.
+/// What Rust calls, and what the core asks of Rust. Paths and queries are UTF-8. Directory listings are raw bytes.
 ///
 /// Every call answers a negative number when it fails. Host.answer copies a rebuilt index
 /// to Rust's vector. Host.load reads a clip straight into it.
@@ -38,12 +38,17 @@ layer Files.Rust(files: u64): Files needs { Host } {
         std.bytes.Bytes.from_vec(move out)
     }
     fn write(name: str, mut bytes: [u8]) fails { Failed } { done(Host.write(files, std.bytes.of_str(name), mut bytes))? }
-    fn list(folder: str) -> Vec<u8> fails { Failed } {
-        let none: [u8; 0] = []
-        let out = room_for(Host.list(files, std.bytes.of_str(folder), mut none))?
-        if out.is_empty() { return [] }
-        let got = Host.list(files, std.bytes.of_str(folder), mut out)
-        if got < 0 || got.to_u64() != out.len() { fail Failed {} }
+    fn list(folder: str, capacity: u64) -> Vec<u8> fails { Failed } {
+        let path = std.bytes.of_str(folder)
+        let out = Vec.filled(capacity, 0u8)
+        let size = Host.list(files, path, mut out)
+        done(size)?
+        if size.to_u64() > capacity {
+            out.resize_u8(size.to_u64(), 0)
+            if Host.list(files, path, mut out) != size { fail Failed {} }
+        } else {
+            out.truncate(size.to_u64())
+        }
         out
     }
     fn remove(name: str) fails { Failed } { done(Host.remove(files, std.bytes.of_str(name)))? }
@@ -88,7 +93,7 @@ pub fn c_repair(files: u64, index: [u8], out: u64) -> i64 {
     if is_whole(index) { return 0 }
     provide { Host, Files.Rust(files) } {
         try {
-            Host.answer(out, rebuild()?)
+            Host.answer(out, rebuild(clip_files(0)?)?)
             0
         } catch { Failed { .. } => FAILED_IO }
     }

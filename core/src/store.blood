@@ -24,6 +24,7 @@ const INDEX_HEAD: u64 = 16
 const ROW: u64 = 40
 const PINNED_AT: u64 = 25
 const MIN_CLIP_NAME_LEN: u64 = 12 + 5
+const MAX_CLIP_NAME_LEN: u64 = 16 + 5
 const TIME_48_MAX: u64 = 0xffff_ffff_ffff
 const U64_MAX: u64 = 0xffff_ffff_ffff_ffff
 
@@ -37,7 +38,8 @@ pub service Files {
     /// The host may encrypt the bytes in place. Finish using them before writing.
     fn write(name: str, mut bytes: [u8]) fails { Failed }
     /// Bare names without the folder, each terminated by NUL. Names may contain newlines or invalid UTF-8.
-    fn list(folder: str) -> Vec<u8> fails { Failed }
+    /// Capacity is a hint in bytes. Always return every name.
+    fn list(folder: str, capacity: u64) -> Vec<u8> fails { Failed }
     /// A file that is already gone is done.
     fn remove(name: str) fails { Failed }
     fn rename(from: str, to: str) fails { Failed }
@@ -83,7 +85,7 @@ pub fn row_at(index: [u8], at: u64) -> Row {
 fn time_digits(time: u64) -> u64 { if time > TIME_48_MAX { 16 } else { 12 } }
 
 fn clip_name(pinned: bool, time: u64) -> str {
-    let name = std.text.Builder.with_capacity(27)
+    let name = std.text.Builder.with_capacity(6 + MAX_CLIP_NAME_LEN)
     name.push_str(if pinned { "pins/" } else { "clips/" })
     name.push_hex(time, time_digits(time), .Lower)
     name.push_str(".clip")
@@ -95,7 +97,7 @@ fn name_of(row: Row) -> str { clip_name(row.pinned, row.time) }
 /// Repair reconstructs the path from the time. A second spelling would make it
 /// read the same file twice and remove it as a duplicate.
 fn parse_name(name: [u8]) -> Option<u64> {
-    if (name.len() != MIN_CLIP_NAME_LEN && name.len() != 21) || !std.bytes.ends_with(name, b".clip") { return .None }
+    if (name.len() != MIN_CLIP_NAME_LEN && name.len() != MAX_CLIP_NAME_LEN) || !std.bytes.ends_with(name, b".clip") { return .None }
     let hex_len = name.len() - 5
     let time: u64 = 0
     for byte in name[..hex_len] {
@@ -172,10 +174,12 @@ fn write_index(move index: std.bytes.Bytes, count: u64) needs { Files } fails { 
 }
 
 /// When each clip file is from and whether it is pinned, newest first.
-fn clip_files() -> Vec<(u64, bool)> needs { Files } fails { Failed } {
+fn clip_files(expected: u64) -> Vec<(u64, bool)> needs { Files } fails { Failed } {
     let found: Vec<(u64, bool)> = []
     for pinned in [false, true] {
-        let names = Files.list(if pinned { "pins" } else { "clips" })?
+        // The checked index usually gives enough space to walk each folder only once.
+        let capacity = expected.saturating_sub(found.len()) * (MAX_CLIP_NAME_LEN + 1)
+        let names = Files.list(if pinned { "pins" } else { "clips" }, capacity)?
         found.reserve(names.len() / (MIN_CLIP_NAME_LEN + 1))
         let at: u64 = 0
         while at < names.len() {
@@ -191,8 +195,7 @@ fn clip_files() -> Vec<(u64, bool)> needs { Files } fails { Failed } {
 /// Makes the index again from the clip files. A file that cannot be read stays where it is.
 /// When a crash leaves duplicate files for the same hash, pinned copies win over unpinned ones,
 /// and the newest copy within that wins.
-fn rebuild() -> std.bytes.Bytes needs { Files } fails { Failed } {
-    let files = clip_files()?
+fn rebuild(files: [(u64, bool)]) -> std.bytes.Bytes needs { Files } fails { Failed } {
     let pinned_hashes: Set<u64> = Set.new()
     let seen: Set<u64> = Set.with_capacity(files.len())
     for file in files {
@@ -227,18 +230,16 @@ fn rebuild() -> std.bytes.Bytes needs { Files } fails { Failed } {
 fn load() -> std.bytes.Bytes needs { Files } fails { Failed } {
     let index = Files.read("index") ?? std.bytes.Bytes.new()
     if is_whole(index) { return index }
-    rebuild()?
+    rebuild(clip_files(0)?)?
 }
 
 /// Makes the index again if a crash left it different from the files.
 pub fn open() needs { Files } fails { Failed } {
     let index = Files.read("index") ?? std.bytes.Bytes.new()
-    if !is_whole(index) {
-        let _ = rebuild()?
-        return
-    }
-    let files = clip_files()?
-    let same = std.bytes.load_u32_le(index, 4).to_u64() == files.len()
+    let valid = is_whole(index)
+    let count = if valid { std.bytes.load_u32_le(index, 4).to_u64() } else { 0 }
+    let files = clip_files(count)?
+    let same = valid && count == files.len()
     let at = INDEX_HEAD
     for i in 0..files.len() {
         if !same { break }
@@ -247,7 +248,7 @@ pub fn open() needs { Files } fails { Failed } {
         same = row.time == time && row.pinned == pinned
         at = row.end
     }
-    if !same { let _ = rebuild()? }
+    if !same { let _ = rebuild(files)? }
 }
 
 pub fn list() -> std.bytes.Bytes needs { Files } fails { Failed } { load()? }

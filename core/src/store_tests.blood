@@ -64,8 +64,8 @@ layer Files.InMemFs: Files needs { std.sys.Fs } {
         // Like the disk store, leave no plaintext for the caller to depend on.
         for i in 0..bytes.len() { bytes[i] = 0 }
     }
-    fn list(folder: str) -> Vec<u8> fails { Failed } {
-        let out: Vec<u8> = []
+    fn list(folder: str, capacity: u64) -> Vec<u8> fails { Failed } {
+        let out: Vec<u8> = Vec.with_capacity(capacity)
         for name in names(folder) {
             out.push_str(name)
             out.push(0)

@@ -426,6 +426,30 @@ fn a_newline_in_a_file_name_cannot_stand_in_for_a_missing_clip() {
 }
 
 #[test]
+fn reopening_after_a_crash_finds_extra_clips_and_pins() {
+    let dir = folder("stale-index");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    store.save(text("one"), 1, LIMITS).unwrap();
+    let earlier = std::fs::read(dir.join("index")).unwrap();
+    store.save(text("two"), 2, LIMITS).unwrap();
+    let two = Index::from_bytes(store.list().unwrap()).hash(16);
+    store.change(&[two], Change::Pin).unwrap();
+    store.save(text("three"), 3, LIMITS).unwrap();
+    let expected = store.list().unwrap();
+
+    // Both folders have more files than the last index on disk knew about.
+    std::fs::write(dir.join("index"), earlier).unwrap();
+    let reopened = Store::open(&dir, &SECRET).unwrap();
+    assert_eq!(reopened.list().unwrap(), expected);
+    assert_eq!(reopened.read(two).unwrap(), text("two"));
+
+    std::fs::remove_file(dir.join("clips/000000000001.clip")).unwrap();
+    let shorter = Store::open(&dir, &SECRET).unwrap();
+    assert_eq!(previews(&shorter, ""), ["three", "two"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn malformed_index_and_high_timestamps_are_handled_safely() {
     for bad in [
         vec![],

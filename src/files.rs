@@ -143,27 +143,26 @@ impl Files {
         }
     }
 
-    /// Blood asks for the size, then passes that much space under the same lock.
-    fn list(&self, folder: &str, mut out: &mut [u8]) -> Result<usize, Error> {
-        let write = !out.is_empty();
+    /// Return the required length, even when a stale index underestimated the folder.
+    fn list(&self, folder: &str, out: &mut [u8]) -> Result<usize, Error> {
         let mut size = 0;
-        let mut add = |name: &[u8]| -> Result<(), Error> {
-            if write {
-                out.write_all(name)?;
-                out.write_all(&[0])?;
+        let mut add = |name: &[u8]| {
+            let end = size + name.len() + 1;
+            if let Some(slot) = out.get_mut(size..end) {
+                slot[..name.len()].copy_from_slice(name);
+                slot[name.len()] = 0;
             }
-            size += name.len() + 1;
-            Ok(())
+            size = end;
         };
         match self {
             Files::Folder(at) => {
                 for entry in fs::read_dir(at.dir.join(folder))? {
-                    add(entry?.file_name().as_encoded_bytes())?;
+                    add(entry?.file_name().as_encoded_bytes());
                 }
             }
             Files::Memory(files) => {
                 for name in files.keys().filter_map(|name| name.strip_prefix(folder)?.strip_prefix('/')) {
-                    add(name.as_bytes())?;
+                    add(name.as_bytes());
                 }
             }
         }
