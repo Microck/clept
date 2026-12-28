@@ -1,6 +1,4 @@
 [profile.release.package]
-# Clept compiles the generic code that reads and writes encrypted history.
-clept = { opt-level = 3 }
 # Inline the font, keyboard and display code on the first open.
 rune-font = { opt-level = 3 }
 rune-shape = { opt-level = 3 }

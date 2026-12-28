@@ -406,6 +406,10 @@ impl History {
         self.index.row(self.index.matches()[at])
     }
 
+    fn hash(&self, at: usize) -> u64 {
+        self.index.hash(self.index.matches()[at])
+    }
+
     fn height(&self, at: usize) -> f32 {
         row_height(self.index.kind(self.index.matches()[at]))
     }
@@ -417,10 +421,11 @@ impl History {
         self.picked = at.min(self.index.matches().len() - 1);
         tx.instant();
         if self.picked == 0 {
-            // A search or reopen must also clear the fractional scroll left by the wheel.
-            tx.scroll_to_y("list", 0.0);
+            // An absolute offset makes Rune measure every row. The list can
+            // receive a new first clip before the frame, so anchor its contents.
+            tx.scroll_key_to("rows", 0.0);
         } else {
-            tx.scroll_into_view(row_key(self.row(self.picked).hash));
+            tx.scroll_into_view(row_key(self.hash(self.picked)));
         }
     }
 
@@ -450,7 +455,7 @@ impl History {
         if !self.marked.is_empty() {
             self.pick(self.marked.clone(), plain);
         } else if !self.index.matches().is_empty() {
-            self.pick(vec![self.row(self.picked).hash], plain);
+            self.pick(vec![self.hash(self.picked)], plain);
         }
     }
 
@@ -463,7 +468,7 @@ impl History {
 
     fn mark_picked(&mut self, tx: &mut Tx) {
         if !self.index.matches().is_empty() {
-            self.mark(self.row(self.picked).hash);
+            self.mark(self.hash(self.picked));
             self.move_to(self.picked + 1, tx);
         }
     }
@@ -476,8 +481,12 @@ impl History {
         if !self.panel.settings.ask_delete || self.pause.runs(Instant::now()) {
             return self.remove(&hashes, tx);
         }
-        let only = (0..self.index.matches().len()).map(|at| self.row(at)).find(|row| hashes == [row.hash]);
-        let preview = only.map(|row| {
+        let only = match hashes.as_slice() {
+            [hash] => (0..self.index.matches().len()).find(|&at| self.hash(at) == *hash),
+            _ => None,
+        };
+        let preview = only.map(|at| {
+            let row = self.row(at);
             let (label, detail) = describe(&row);
             if row.kind == Kind::Image { format!("{label}, {detail}") } else { label.to_owned() }
         });
@@ -486,7 +495,7 @@ impl History {
 
     /// The marked clips, or the highlighted one when none is marked.
     fn delete_chosen(&mut self, tx: &mut Tx) {
-        let picked = (self.picked..self.index.matches().len()).take(1).map(|at| self.row(at).hash);
+        let picked = (self.picked..self.index.matches().len()).take(1).map(|at| self.hash(at));
         let hashes = if self.marked.is_empty() { picked.collect() } else { self.marked.clone() };
         self.delete(hashes, tx);
     }
@@ -494,7 +503,7 @@ impl History {
     fn remove(&mut self, hashes: &[u64], tx: &mut Tx) {
         tell(ToTray::Change { hashes: hashes.to_vec(), change: Change::Remove });
         // Gone at once, so that a second press deletes the next one. The tray's list follows.
-        let gone = |at: &usize| hashes.contains(&self.row(*at).hash);
+        let gone = |at: &usize| hashes.contains(&self.hash(*at));
         // What is highlighted stays so. When it is gone itself, the row that takes its place is.
         let at = self.picked - (0..self.picked).filter(gone).count();
         // The marked ones are deleted even when the query hides every row.
@@ -903,7 +912,7 @@ fn field(s: &History, colours: &Colours) -> El {
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
     // The keyboard stays in the field while the arrows move in the list. This tells a screen reader
     // which row that is.
-    if s.index.matches().is_empty() { field } else { field.active_descendant(row_key(s.row(s.picked).hash)) }
+    if s.index.matches().is_empty() { field } else { field.active_descendant(row_key(s.hash(s.picked))) }
 }
 
 fn list(s: &History, cx: &mut Cx<History>) -> El {
@@ -930,7 +939,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
             count, ROW_HEIGHT,
-            |s: &History, at, emit| with_row_key(s.index.hash(s.index.matches()[at]), emit),
+            |s: &History, at, emit| with_row_key(s.hash(at), emit),
             move |s: &History, at| clip_row(s, at, &colours(dark), scale, now),
         )
         .virtual_overscan(OVERSCAN, 0.1)
@@ -1538,6 +1547,48 @@ mod tests {
         list.state.hide();
         let reopened = open(&mut list);
         assert!(first == reopened);
+
+        list.update(|s, tx| s.move_to(usize::MAX, tx));
+        list.frame(0.016);
+        list.wheel(250.0, 140.0, 13.75);
+        list.frame(0.016);
+        assert!(list.scroll_offset_f64("list").unwrap().1 > 0.0);
+        list.state.hide();
+        assert!(first == open(&mut list));
+
+        list.state.hide();
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
+        let clip = Clip { kind: Kind::Text, size: (0, 0), formats: vec![("text".into(), b"new".to_vec())], text: "new".into() };
+        store.save(&clip, 2, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        list.frame(0.016);
+        assert_eq!(list.state.row(0).preview, "new");
+        assert_eq!(list.scroll_offset_f64("list").unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn delete_previews_only_a_single_visible_clip() {
+        let mut list = list((560.0, 420.0));
+        let store = Store::memory();
+        for name in ["apple", "pear"] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(&clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
+        }
+        list.state.replace_list(Index::from_bytes(store.list().unwrap()));
+        list.update(|s, tx| {
+            let apple = s.row(1).hash;
+            s.mark(apple);
+            s.delete_chosen(tx);
+            assert!(matches!(s.over.take(), Some(super::Over::Delete { preview: Some(text), .. }) if text == "apple"));
+            s.mark(s.row(0).hash);
+            s.delete_chosen(tx);
+            assert!(matches!(s.over.take(), Some(super::Over::Delete { preview: None, hashes, .. }) if hashes.len() == 2));
+            s.mark(s.row(0).hash);
+            s.query.insert("pear");
+            s.search();
+            s.delete_chosen(tx);
+            assert!(matches!(s.over.take(), Some(super::Over::Delete { preview: None, hashes, .. }) if hashes == [apple]));
+        });
     }
 
     #[test]

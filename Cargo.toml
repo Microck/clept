@@ -75,6 +75,7 @@ strip = true
 
 # Keep the CPU painter vectorized. Favor speed in scene drawing, fonts and history reads.
 [profile.release.package]
+clept = { opt-level = 3 }
 rune-cpu-boot = { opt-level = 3 }
 rune-runtime-paint = { opt-level = "s" }
 rune-font = { opt-level = "s" }
