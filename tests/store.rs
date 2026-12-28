@@ -170,7 +170,7 @@ fn an_image_with_other_formats_uses_only_its_first_payload() {
             // A paste can read the original while the preview is being decoded.
             assert_eq!(store.read(hash).unwrap(), clip);
             assert_eq!(bytes, clip.formats[0].1);
-            clept::preview::preview(bytes, (1, 1)).unwrap()
+            clept::preview::preview(bytes, (1, 1), || false).unwrap()
         }).unwrap();
         assert_eq!(small.rgba, [50, 40, 15, 255]);
     }

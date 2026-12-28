@@ -36,8 +36,8 @@ fn read_png(png: &[u8], transform: png::Transformations) -> Option<png::Reader<s
 }
 
 /// The picture made to fit, and never larger than it was. None for one that cannot be read, and for
-/// an interlaced one, whose rows do not come in order.
-pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
+/// an interlaced one, whose rows do not come in order. Stop if the row leaves the list.
+pub fn preview(png: &[u8], fit: (u32, u32), mut cancelled: impl FnMut() -> bool) -> Option<Preview> {
     if fit.0 == 0 || fit.1 == 0 {
         return None;
     }
@@ -57,6 +57,7 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
     let (small_width, small_height) = (small(width, fit.0), small(height, fit.1));
 
     let color = reader.output_color_type().0;
+    let has_alpha = matches!(color, png::ColorType::GrayscaleAlpha | png::ColorType::Rgba);
     let mut rgba = Vec::with_capacity((small_width * small_height * 4) as usize);
     // Each column ends at the first pixel that belongs to the next one.
     // These boundaries are the same for every row, even when the ratio is fractional.
@@ -65,14 +66,16 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
         .collect();
     let mut y = 0;
     for line in 1..=small_height {
+        if cancelled() { return None }
         let bottom = (line * height).div_ceil(small_height);
         for _ in y..bottom {
             let row = reader.next_row().ok()??;
             let pixels = row.data();
+            // Opaque pixels have equal weight. Using 1 avoids multiplying every channel by 255.
             match color {
-                png::ColorType::Grayscale => add_row(&mut columns, pixels.as_chunks::<1>().0, |[g]| [g, g, g, 255]),
+                png::ColorType::Grayscale => add_row(&mut columns, pixels.as_chunks::<1>().0, |[g]| [g, g, g, 1]),
                 png::ColorType::GrayscaleAlpha => add_row(&mut columns, pixels.as_chunks::<2>().0, |[g, a]| [g, g, g, a]),
-                png::ColorType::Rgb => add_row(&mut columns, pixels.as_chunks::<3>().0, |[r, g, b]| [r, g, b, 255]),
+                png::ColorType::Rgb => add_row(&mut columns, pixels.as_chunks::<3>().0, |[r, g, b]| [r, g, b, 1]),
                 png::ColorType::Rgba => add_row(&mut columns, pixels.as_chunks::<4>().0, |rgba| rgba),
                 png::ColorType::Indexed => unreachable!("normalize_to_color8 expands palettes"),
             }
@@ -82,7 +85,7 @@ pub fn preview(png: &[u8], fit: (u32, u32)) -> Option<Preview> {
             let count = (*right - left) as u64 * (bottom - y);
             let [colours @ .., alpha] = std::mem::take(sum);
             rgba.extend(colours.map(|colour| (colour / alpha.max(1)) as u8));
-            rgba.push((alpha / count) as u8);
+            rgba.push(if has_alpha { (alpha / count) as u8 } else { 255 });
             left = *right;
         }
         y = bottom;
@@ -119,16 +122,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_thumbnail_stops_between_rows_and_can_be_requested_again() {
+        let image = png((64, 64), png::ColorType::Rgb, &[90, 60, 30].repeat(64 * 64));
+        let mut rows = 0;
+        let cancelled = preview(&image, (8, 8), || {
+            rows += 1;
+            rows == 2
+        });
+        assert_eq!(rows, 2);
+        assert_eq!(cancelled, None);
+        let again = preview(&image, (8, 8), || false).unwrap();
+        assert_eq!(again.rgba, [90, 60, 30, 255].repeat(8 * 8));
+    }
+
+    #[test]
     fn pixels_are_averaged_and_clear_ones_add_no_colour() {
         // Left: red and nothing. Right: blue, twice.
         let pixels = [[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 0], [0, 0, 255, 255]].concat();
-        let small = preview(&png((2, 2), png::ColorType::Rgba, &pixels), (2, 1)).unwrap();
+        let small = preview(&png((2, 2), png::ColorType::Rgba, &pixels), (2, 1), || false).unwrap();
         assert_eq!(small, Preview { size: (1, 1), rgba: vec![85, 0, 170, 191] });
-        let same = preview(&png((2, 2), png::ColorType::Rgba, &pixels), (50, 50)).unwrap();
+        let same = preview(&png((2, 2), png::ColorType::Rgba, &pixels), (50, 50), || false).unwrap();
         // What colour a clear pixel would have had is of no use, so it is not kept.
         let shown = [[255, 0, 0, 255], [0, 0, 255, 255], [0; 4], [0, 0, 255, 255]].concat();
         assert_eq!(same, Preview { size: (2, 2), rgba: shown });
-        let gray = preview(&png((2, 1), png::ColorType::Grayscale, &[10, 30]), (1, 1)).unwrap();
+        let gray = preview(&png((2, 1), png::ColorType::Grayscale, &[10, 30]), (1, 1), || false).unwrap();
         assert_eq!(gray, Preview { size: (1, 1), rgba: vec![20, 20, 20, 255] });
     }
 
@@ -136,10 +153,10 @@ mod tests {
     fn opaque_and_paletted_images_keep_their_colours_and_transparency() {
         let colours = [180, 90, 60, 20, 10, 0];
         let rgb = png((2, 1), png::ColorType::Rgb, &colours);
-        assert_eq!(preview(&rgb, (1, 1)).unwrap().rgba, [100, 50, 30, 255]);
+        assert_eq!(preview(&rgb, (1, 1), || false).unwrap().rgba, [100, 50, 30, 255]);
         assert_eq!(decoder(&rgb).unwrap().output_color_type().0, png::ColorType::Rgba);
         let gray = png((2, 1), png::ColorType::GrayscaleAlpha, &[20, 0, 60, 128]);
-        assert_eq!(preview(&gray, (1, 1)).unwrap().rgba, [60, 60, 60, 64]);
+        assert_eq!(preview(&gray, (1, 1), || false).unwrap().rgba, [60, 60, 60, 64]);
 
         for transparent in [false, true] {
             let mut indexed = Vec::new();
@@ -151,7 +168,7 @@ mod tests {
             }
             encoder.write_header().unwrap().write_image_data(&[0, 1]).unwrap();
             let expected = if transparent { [20, 10, 0, 127] } else { [100, 50, 30, 255] };
-            assert_eq!(preview(&indexed, (1, 1)).unwrap().rgba, expected);
+            assert_eq!(preview(&indexed, (1, 1), || false).unwrap().rgba, expected);
         }
     }
 
@@ -163,7 +180,7 @@ mod tests {
             .collect();
         let image = png((width, height), png::ColorType::Rgba, &pixels);
         for fit in [(13, 9), (31, 7), (1, 1), (37, 19)] {
-            let shown = preview(&image, fit).unwrap();
+            let shown = preview(&image, fit, || false).unwrap();
             let (w, h) = shown.size;
             let mut cells = vec![[0u64; 5]; (w * h) as usize];
             for (at, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -186,15 +203,15 @@ mod tests {
     fn every_shape_fits() {
         for (size, fits) in [((1000, 100), (160, 16)), ((30, 3000), (1, 56)), ((3, 2), (3, 2)), ((161, 57), (158, 56))] {
             let picture = png(size, png::ColorType::Grayscale, &vec![200; (size.0 * size.1) as usize]);
-            let small = preview(&picture, (160, 56)).unwrap();
+            let small = preview(&picture, (160, 56), || false).unwrap();
             assert_eq!(small.size, fits);
             assert_eq!(small.rgba.len(), (fits.0 * fits.1 * 4) as usize);
         }
-        assert_eq!(preview(b"not a picture", (160, 56)), None);
+        assert_eq!(preview(b"not a picture", (160, 56), || false), None);
         let one = png((2, 2), png::ColorType::Rgba, &[255; 16]);
-        assert_eq!(preview(&one, (0, 0)), None);
-        assert_eq!(preview(&one, (0, 56)), None);
-        assert_eq!(preview(&one, (56, 0)), None);
+        assert_eq!(preview(&one, (0, 0), || false), None);
+        assert_eq!(preview(&one, (0, 56), || false), None);
+        assert_eq!(preview(&one, (56, 0), || false), None);
 
         let mut zero_dim = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
         zero_dim.extend_from_slice(&0u32.to_be_bytes());

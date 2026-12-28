@@ -375,10 +375,15 @@ fn make_previews() {
             let waiting = PREVIEW_READY.wait_while(lock(&PREVIEWS), |jobs| jobs.0.is_empty()).unwrap_or_else(PoisonError::into_inner);
             *waiting.0.last().unwrap()
         };
+        let mut cancelled = false;
         let preview = store().with_image(request.hash, request.time, request.pinned, |png| {
-            preview::preview(png, request.fit)
+            preview::preview(png, request.fit, || {
+                cancelled = !lock(&PREVIEWS).0.contains(&request);
+                cancelled
+            })
         }).ok().flatten();
-        if lock(&PREVIEWS).finish(request) {
+        // An identical request may have arrived after we stopped decoding the old one.
+        if !cancelled && lock(&PREVIEWS).finish(request) {
             lock(&PICKER).send(ToWindow::Preview { request, preview }).ok();
         }
     }
