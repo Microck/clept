@@ -45,6 +45,9 @@ def settings(name, home, count):
     elif MAC and name == "copyq":
         keys = "cmd+shift+e"
         tool["changed"][0] = "Show/hide main window uses Cmd+Shift+E."
+    elif MAC and name == "ecopaste":
+        pick = "cmd+c"
+        tool["changed"].append("Recall uses Copy because automatic paste requires Accessibility approval.")
     elif not MAC and name == "clipboardx":
         tool["changed"].append("Open in the centre and hide on blur instead of docking a strip on the right.")
         focus = "click@740x343,ctrl+a,backspace"
@@ -77,7 +80,7 @@ def settings(name, home, count):
 
 
 def keychain(home, env):
-    path = home / "Library/Keychains/measurement.keychain-db"
+    path = home / "Library/Keychains/login.keychain-db"
     path.parent.mkdir(parents=True, exist_ok=True)
     password = secrets.token_hex()
     for args in (["create-keychain", "-p", password], ["set-keychain-settings", "-lut", "21600"],
