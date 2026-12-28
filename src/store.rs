@@ -11,7 +11,7 @@ unsafe extern "C" {
     fn clept_open(files: u64) -> i64;
     fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
-    fn clept_list(files: u64, out: u64) -> i64;
+    fn clept_repair(files: u64, index: *const u8, len: usize, out: u64) -> i64;
     fn clept_read(files: u64, hash: u64, out: u64) -> i64;
     fn clept_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64;
     fn clept_change(files: u64, hashes: *const u64, count: usize, what: u32) -> i64;
@@ -408,7 +408,10 @@ impl Store {
 }
 
 fn list(files: &mut Files) -> Result<Vec<u8>, Error> {
-    filled(|out| unsafe { clept_list(&raw mut *files as u64, out) })
+    let index = files.index().unwrap_or_default();
+    let repaired = filled(|out| unsafe { clept_repair(&raw mut *files as u64, index.as_ptr(), index.len(), out) })?;
+    // Even an empty history has a header, so no reply means the index was intact.
+    Ok(if repaired.is_empty() { index } else { repaired })
 }
 
 fn filled(call: impl FnOnce(u64) -> i64) -> Result<Vec<u8>, Error> {

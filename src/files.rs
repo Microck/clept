@@ -91,10 +91,16 @@ impl Files {
         }
     }
 
+    pub(crate) fn index(&self) -> Result<Vec<u8>, Error> {
+        let mut bytes = vec![0; self.size("index")?];
+        self.read("index", &mut bytes)?;
+        Ok(bytes)
+    }
+
     fn read(&self, name: &str, out: &mut [u8]) -> Result<(), Error> {
         match self {
             Files::Folder(folder) => {
-                // Blood sized this buffer under the folder lock. Decrypt into that same buffer.
+                // The caller sized this buffer under the folder lock. Decrypt into that same buffer.
                 let mut file = File::open(folder.dir.join(name))?;
                 let mut nonce = XNonce::default();
                 let mut tag = Tag::default();

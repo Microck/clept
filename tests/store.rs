@@ -73,11 +73,23 @@ fn each_window_receives_only_new_lists_including_changes_from_another_process() 
         assert_eq!(window.refresh(store).unwrap(), Some(store.list().unwrap()));
         assert!(window.refresh(store).unwrap().is_none());
     }
-    // Replacing a damaged index must go through the core's normal repair.
+    // Neither a failed read nor a bad authentication tag may hide a clip or its pin.
     window.refresh(&reader).unwrap();
-    std::fs::write(dir.join("index"), b"broken").unwrap();
-    assert_eq!(window.refresh(&reader).unwrap(), Some(reader.list().unwrap()));
-    assert!(window.refresh(&reader).unwrap().is_none());
+    writer.save(&text("kept"), 21, limits).unwrap();
+    let hash = Index::from_bytes(writer.list().unwrap()).hash(16);
+    writer.change(&[hash], Change::Pin).unwrap();
+    let expected = writer.list().unwrap();
+    let path = dir.join("index");
+    let mut damaged = std::fs::read(&path).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    for contents in [Some(damaged), Some(b"broken".to_vec()), None] {
+        match contents {
+            Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        assert_eq!(window.refresh(&reader).unwrap().unwrap(), expected);
+        assert!(window.refresh(&reader).unwrap().is_none());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
