@@ -605,6 +605,26 @@ fn a_picked_item_is_pasted() {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn deleting_marked_clips_keeps_the_filtered_selection() {
+    let run = Running::start(Some(Settings { ask_delete: false, ..Settings::default() }));
+    let desktop = &run.desktop;
+    for (count, text) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        run.copy_text(text);
+        run.newest(count + 1);
+    }
+    let field = Field::new(&run);
+    desktop.hotkey();
+    // Mark four and two, then narrow the search to one before deleting the marks.
+    desktop.press(&[TAB, DOWN, TAB, O, N, DELETE]);
+    until("both marked clips to go", || (run.count() == 2).then_some(()));
+    assert_eq!(run.kept().iter().map(|clip| clip.text.as_str()).collect::<Vec<_>>(), ["three", "one"]);
+    desktop.press(&[ENTER]);
+    desktop.until_closed();
+    field.expect("one");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn delete_is_for_selected_search_text_first() {
     let run = Running::start(Some(Settings { ask_delete: false, ..Settings::default() }));
     let desktop = &run.desktop;

@@ -226,7 +226,7 @@ fn from_window(process: u32, message: ToTray) {
         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
         ToTray::Change { hashes, change } => {
             // A clip that is already gone is what a delete wanted, and the list shows the truth next.
-            hashes.into_iter().for_each(|hash| _ = store().change(hash, change));
+            let _ = store().change(&hashes, change);
             refresh_list();
         }
         ToTray::Preview(request) => {

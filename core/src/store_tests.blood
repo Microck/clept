@@ -99,17 +99,17 @@ test "pins survive limits, clearing and being copied again" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
         save(text_clip("keep", ""), 1000, ROOMY)?
-        change(hash_of("keep"), .Pin)?
+        change([hash_of("keep")], .Pin)?
         let one = Limits { items: 1, ..ROOMY }
         save(text_clip("a", ""), 2000, one)?
         save(text_clip("b", ""), 3000, one)?
         assert shown(list()?) == "b|*keep"
         save(text_clip("keep", ""), 4000, one)?
         assert shown(list()?) == "*keep|b"
-        clear()?
+        change([], .Clear)?
         assert shown(list()?) == "*keep"
-        change(hash_of("keep"), .Unpin)?
-        clear()?
+        change([hash_of("keep")], .Unpin)?
+        change([], .Clear)?
         assert shown(list()?) == ""
     }
 }
@@ -118,14 +118,12 @@ test "removing and evicting rows preserves both sides of each gap" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
         for i in 1..=7 { save(text_clip("row $i", ""), i * 1000, ROOMY)? }
-        change(hash_of("row 1"), .Pin)?
-        change(hash_of("row 3"), .Pin)?
-        change(hash_of("row 6"), .Pin)?
-        change(hash_of("row 5"), .Remove)?
+        change([hash_of("row 1"), hash_of("row 3"), hash_of("row 6")], .Pin)?
+        change([hash_of("row 5")], .Remove)?
         assert shown(list()?) == "row 7|*row 6|row 4|*row 3|row 2|*row 1"
         save(text_clip("row 4", ""), 8000, Limits { items: 2, ..ROOMY })?
         assert shown(list()?) == "row 4|row 7|*row 6|*row 3|*row 1"
-        clear()?
+        change([], .Clear)?
         assert shown(list()?) == "*row 6|*row 3|*row 1"
         assert Files.list("clips")?.is_empty()
         assert Files.list("pins")?.len() == 3
@@ -137,7 +135,7 @@ test "a damaged or missing index comes back from the files, pins and all" {
         open()?
         save(text_clip("one", ""), 1000, ROOMY)?
         save(text_clip("two", ""), 2000, ROOMY)?
-        change(hash_of("one"), .Pin)?
+        change([hash_of("one")], .Pin)?
         let index = Files.read("index")?
         index.set(40, index.view_of()[40] ^ 255)
         Files.write("index", index)?
@@ -238,7 +236,7 @@ test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" 
         open()?
         let clip = text_clip("dup", "")
         save(clip, 1000, ROOMY)?
-        change(hash_of("dup"), .Pin)?
+        change([hash_of("dup")], .Pin)?
         // A newer unpinned duplicate left by a crash must not drop the pin.
         Files.write("clips/0000000007d0.clip", clip)?
         Files.remove("index")?
@@ -254,7 +252,7 @@ test "a second spelling of a timestamp cannot make repair delete the clip" {
         open()?
         save(text_clip("one", ""), 10, ROOMY)?
         save(text_clip("two", ""), 11, ROOMY)?
-        change(hash_of("two"), .Pin)?
+        change([hash_of("two")], .Pin)?
         Files.write("clips/000000000000000a.clip", b"unrelated")?
         Files.write("pins/00000000000B.clip", b"unrelated")?
         Files.remove("index")?

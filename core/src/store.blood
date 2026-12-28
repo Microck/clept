@@ -327,59 +327,58 @@ fn keep_others(index: [u8], mut next: std.bytes.Bytes, limits: Limits) needs { F
 }
 
 @derive(Copy)
-pub enum Change { Remove, Pin, Unpin }
+pub enum Change { Remove, Pin, Unpin, Clear }
 
-/// Changes the clip with this hash.
-pub fn change(hash: u64, what: Change) needs { Files } fails { Failed, Missing } {
+/// Update the whole selection under one lock and write the index once. Clear skips pins.
+/// A file that cannot be changed keeps its row without stopping the others.
+pub fn change(hashes: [u64], what: Change) needs { Files } fails { Failed, Missing } {
+    let clear = what is .Clear
+    if !clear && hashes.is_empty() { return }
+    let pending: Set<u64> = Set.with_capacity(hashes.len())
+    for hash in hashes { let _ = pending.insert(hash) }
     let index = load()?
-    let at = INDEX_HEAD
-    while at < index.len() {
-        let row = row_at(index, at)
-        at = row.end
-        if row.hash != hash { continue }
-        let count = std.bytes.load_u32_le(index, 4).to_u64()
-        if what is .Remove {
-            Files.remove(name_of(row))?
-            let tail = index.len() - row.end
-            index.copy_within(row.at, row.end, tail)
-            index.truncate(row.at + tail)
-            write_index(mut index, count - 1)?
-            return
-        }
-        let pin = what is .Pin
-        if pin != row.pinned {
-            Files.rename(name_of(row), clip_name(pin, row.time))?
-            index.set(row.at + PINNED_AT, if pin { 1 } else { 0 })
-            write_index(mut index, count)?
-        }
-        return
-    }
-    fail Missing { hash }
-}
-
-/// Removes everything that is not pinned. When a file will not go, the others still do, and it
-/// keeps its row.
-pub fn clear() needs { Files } fails { Failed } {
-    let index = load()?
-    let end = INDEX_HEAD
-    let kept: u64 = 0
+    let remove = clear || what is .Remove
+    let pin = what is .Pin
+    let count = std.bytes.load_u32_le(index, 4)
+    let changed = false
     let stuck: Option<Failed> = .None
+    let from = INDEX_HEAD
+    let end = INDEX_HEAD
     let at = INDEX_HEAD
-    while at < index.len() {
+    while at < index.len() && (clear || !pending.is_empty()) {
         let row = row_at(index, at)
         at = row.end
-        if !row.pinned {
-            let gone = try Files.remove(name_of(row))
-            if gone is .Err(why) { stuck = .Some(why) } else { continue }
+        let selected = if clear { !row.pinned } else { pending.remove(row.hash) }
+        if !selected || (!remove && row.pinned == pin) { continue }
+        let done = if remove {
+            try Files.remove(name_of(row))
+        } else {
+            try Files.rename(name_of(row), clip_name(pin, row.time))
         }
-        let len = row.end - row.at
-        if end != row.at { index.copy_within(end, row.at, len) }
+        if done is .Err(why) {
+            stuck = .Some(why)
+            continue
+        }
+        changed = true
+        if !remove {
+            index.set(row.at + PINNED_AT, if pin { 1 } else { 0 })
+            continue
+        }
+        // Move each span of surviving rows once, closing the preceding gap.
+        let len = row.at - from
+        if end != from { index.copy_within(end, from, len) }
         end += len
-        kept += 1
+        from = row.end
+        count -= 1
     }
-    index.truncate(end)
-    write_index(mut index, kept)?
+    if end != from {
+        let tail = index.len() - from
+        index.copy_within(end, from, tail)
+        index.truncate(end + tail)
+    }
+    if changed { write_index(mut index, count.to_u64())? }
     if stuck is .Some(why) { fail why }
+    if !pending.is_empty() { fail Missing { hash: pending.items()[0] } }
 }
 
 pub fn read_clip(hash: u64) -> std.bytes.Bytes needs { Files } fails { Failed, Missing } {

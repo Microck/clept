@@ -124,24 +124,22 @@ pub fn c_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64 {
 
 /// `code` is 0 to remove, 1 to pin and 2 to unpin.
 @export("clept_change")
-pub fn c_change(files: u64, hash: u64, code: u32) -> i64 {
+pub fn c_change(files: u64, hashes: [u64], code: u32) -> i64 {
+    if code > 2 { return FAILED_IO }
     let what: Change = if code == 0 { .Remove } else if code == 1 { .Pin } else { .Unpin }
-    provide { Host, Files.Rust(files) } {
-        try {
-            change(hash, what)?
-            0
-        } catch { Failed { .. } => FAILED_IO, Missing { .. } => FAILED_MISSING }
-    }
+    provide { Host, Files.Rust(files) } { edit(hashes, what) }
 }
 
 @export("clept_clear")
 pub fn c_clear(files: u64) -> i64 {
-    provide { Host, Files.Rust(files) } {
-        try {
-            clear()?
-            0
-        } catch { Failed { .. } => FAILED_IO }
-    }
+    provide { Host, Files.Rust(files) } { edit([], .Clear) }
+}
+
+fn edit(hashes: [u64], what: Change) -> i64 needs { Files } {
+    try {
+        change(hashes, what)?
+        0
+    } catch { Failed { .. } => FAILED_IO, Missing { .. } => FAILED_MISSING }
 }
 
 /// Only offsets from a successful call may be passed to clept_search with this index.

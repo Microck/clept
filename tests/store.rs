@@ -64,9 +64,9 @@ fn each_window_receives_only_new_lists_including_changes_from_another_process() 
             let index = Index::from_bytes(bytes);
             let row = index.row(index.search("")[0]);
             assert_eq!(row.preview, word);
-            changed.change(row.hash, Change::Pin).unwrap();
+            changed.change(&[row.hash], Change::Pin).unwrap();
             assert!(Index::from_bytes(window.refresh(store).unwrap().unwrap()).row(16).pinned);
-            changed.change(row.hash, Change::Unpin).unwrap();
+            changed.change(&[row.hash], Change::Unpin).unwrap();
             assert!(window.refresh(store).unwrap().is_some());
         }
         changed.clear().unwrap();
@@ -103,7 +103,7 @@ fn a_clip_comes_back_as_it_went_in() {
     assert_eq!(store.image(rows[1].hash, rows[1].time, false).unwrap(), picture.formats[0].1);
     assert_eq!(store.image(rows[0].hash, rows[0].time, false), Err(Error::Missing));
 
-    store.change(rows[0].hash, Change::Pin).unwrap();
+    store.change(&[rows[0].hash], Change::Pin).unwrap();
     store.clear().unwrap();
     assert_eq!(previews(&store, ""), ["Añadir más café"]);
     assert_eq!(store.read(rows[1].hash), Err(Error::Missing));
@@ -120,10 +120,10 @@ fn a_stale_preview_never_shows_a_different_image() {
     };
     writer.save(&picture(1), 1000, LIMITS).unwrap();
     let hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
-    writer.change(hash, Change::Pin).unwrap();
+    writer.change(&[hash], Change::Pin).unwrap();
     assert!(reader.image(hash, 1000, false).is_err());
     assert_eq!(reader.image(hash, 1000, true).unwrap(), [1]);
-    writer.change(hash, Change::Remove).unwrap();
+    writer.change(&[hash], Change::Remove).unwrap();
     writer.save(&picture(2), 1000, LIMITS).unwrap();
     assert_eq!(reader.image(hash, 1000, false), Err(Error::Missing));
     let new_hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
@@ -159,6 +159,34 @@ fn many_writers_lose_nothing() {
 }
 
 #[test]
+fn selected_clips_change_together_even_if_one_is_gone_or_locked() {
+    let dir = folder("selection");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    for n in 1..=6 {
+        store.save(&text(&format!("clip {n}")), n * 1000, LIMITS).unwrap();
+    }
+    let before = store.list().unwrap();
+    let index = Index::from_bytes(before.clone());
+    let hash = |n| index.hash(index.search(&format!("clip {n}"))[0]);
+    store.change(&[], Change::Remove).unwrap();
+    assert_eq!(store.list().unwrap(), before);
+    store.change(&[hash(1), hash(5)], Change::Pin).unwrap();
+    store.change(&[hash(3)], Change::Remove).unwrap();
+    assert_eq!(store.change(&[hash(3), hash(5), hash(5)], Change::Remove), Err(Error::Missing));
+
+    let stuck = dir.join("clips").join(format!("{:012x}.clip", 4000));
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir_all(stuck.join("busy")).unwrap();
+    assert_eq!(store.change(&[hash(2), hash(4), hash(6)], Change::Remove), Err(Error::Io));
+    assert_eq!(previews(&store, ""), ["clip 4", "clip 1"]);
+    assert_eq!(std::fs::read_dir(dir.join("pins")).unwrap().count(), 1);
+    std::fs::remove_dir_all(&stuck).unwrap();
+    store.clear().unwrap();
+    assert_eq!(previews(&Store::open(&dir, &SECRET).unwrap(), ""), ["clip 1"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn clearing_goes_on_past_a_file_that_will_not_go() {
     let dir = folder("stuck");
     let store = Store::open(&dir, &SECRET).unwrap();
@@ -187,7 +215,7 @@ fn files_on_disk_give_nothing_away() {
     let store = Store::open(&dir, &SECRET).unwrap();
     store.save(&text("correct horse"), 1000, LIMITS).unwrap();
     store.save(&text("battery staple"), 2000, LIMITS).unwrap();
-    store.change(Index::from_bytes(store.list().unwrap()).row(16).hash, Change::Pin).unwrap();
+    store.change(&[Index::from_bytes(store.list().unwrap()).row(16).hash], Change::Pin).unwrap();
     let all = |dir: &std::path::Path| std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
     let written: Vec<_> = [dir.clone(), dir.join("clips"), dir.join("pins")]
         .iter()
@@ -234,10 +262,10 @@ fn a_history_in_memory_works_the_same() {
     assert_eq!(previews(&store, ""), ["clip 4", "clip 3", "clip 2"]);
     let index = Index::from_bytes(store.list().unwrap());
     let third = index.row(index.search("clip 3")[0]).hash;
-    store.change(third, Change::Pin).unwrap();
+    store.change(&[third], Change::Pin).unwrap();
     assert_eq!(store.read(third).unwrap(), text("clip 3"));
-    store.change(third, Change::Unpin).unwrap();
-    store.change(third, Change::Remove).unwrap();
+    store.change(&[third], Change::Unpin).unwrap();
+    store.change(&[third], Change::Remove).unwrap();
     assert_eq!(store.read(third), Err(Error::Missing));
     store.clear().unwrap();
     assert!(previews(&store, "").is_empty());
@@ -259,7 +287,7 @@ fn pasting_moves_the_encrypted_file_and_keeps_the_same_limits_as_copying() {
         hashes.push(Index::from_bytes(store.list().unwrap()).row(16).hash);
     }
     for history in [&store, &reference] {
-        history.change(hashes[0], Change::Pin).unwrap();
+        history.change(&[hashes[0]], Change::Pin).unwrap();
     }
     let encrypted = std::fs::read(dir.join("pins/000000000001.clip")).unwrap();
     for (i, time, limits) in [
@@ -277,7 +305,7 @@ fn pasting_moves_the_encrypted_file_and_keeps_the_same_limits_as_copying() {
     let reopened = Store::open(&dir, &SECRET).unwrap();
     assert_eq!(reopened.read(hashes[0]).unwrap(), rich);
     assert_eq!(reopened.list().unwrap(), reference.list().unwrap());
-    store.change(hashes[0], Change::Remove).unwrap();
+    store.change(&[hashes[0]], Change::Remove).unwrap();
     reopened.promote(hashes[0], 13, LIMITS).unwrap();
     assert!(previews(&store, "").is_empty());
     std::fs::remove_dir_all(dir).unwrap();

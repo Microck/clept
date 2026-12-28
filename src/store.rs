@@ -14,7 +14,7 @@ unsafe extern "C" {
     fn clept_list(files: u64, out: u64) -> i64;
     fn clept_read(files: u64, hash: u64, out: u64) -> i64;
     fn clept_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64;
-    fn clept_change(files: u64, hash: u64, what: u32) -> i64;
+    fn clept_change(files: u64, hashes: *const u64, count: usize, what: u32) -> i64;
     fn clept_clear(files: u64) -> i64;
     fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
     fn clept_search(
@@ -396,8 +396,9 @@ impl Store {
         self.call(|files| filled(|out| unsafe { clept_image(files, hash, time, pinned.into(), out) }))
     }
 
-    pub fn change(&self, hash: u64, what: Change) -> Result<(), Error> {
-        self.call(|files| check(unsafe { clept_change(files, hash, what as u32) })).map(drop)
+    /// Applies all selected changes before reporting a missing or inaccessible clip.
+    pub fn change(&self, hashes: &[u64], what: Change) -> Result<(), Error> {
+        self.call(|files| check(unsafe { clept_change(files, hashes.as_ptr(), hashes.len(), what as u32) })).map(drop)
     }
 
     /// Removes everything that is not pinned.
