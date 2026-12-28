@@ -102,7 +102,9 @@ The Linux jobs use the Ubuntu package of EcoPaste, the CopyQ AppImage, and the L
 
 Ditto has no Linux or macOS build. CopyQ and ClipboardX have no Linux ARM64 build in the pinned releases. A package size says nothing about opening, search, memory or clipboard recall. A machine without permission to observe the screen and post key events cannot supply those timings.
 
-With `desktop_build`, `desktop_mode` selects a package inventory, a setup check or a measurement. The setup check verifies screen access, the timer, the shortcut, search and clipboard recall after a restart. It cannot produce rankings. For measurements use `counts` as on Windows. Set `rivals` for the first run on a new machine or after changing the desktop timer, driver or a pin. Each worker tests the entire native field in order, then Clept. Otherwise it measures only Clept. The Windows baseline stays separate.
+With `desktop_build`, `desktop_mode` selects a package inventory, a setup check or a measurement. The setup check verifies screen access, the timer, the shortcut, search and clipboard recall after a restart. It cannot produce rankings. For measurements use `counts` as on Windows. Set `rivals` for the first run on a new machine or after changing the desktop timer, driver or a pin. Each worker tests the entire native field on one machine. With a matching baseline it measures only Clept. The Windows baseline stays separate.
+
+Linux runs Clept after the other tools. On macOS, Ropy runs last because its request to control System Events can stay on screen after it quits and cover the next tool. The driver leaves that request unanswered.
 
 `desktop_targets` defaults to all three native packages. Pass a JSON list such as `["linux-x86_64","linux-aarch64"]` or `["macos-arm64"]` to run a platform independently. The workflow maps these names to standard hosted machines. The rival list for a platform stays the same.
 

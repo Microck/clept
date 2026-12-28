@@ -312,6 +312,9 @@ def main(target, mode, requested, rivals):
     check = mode == "check"
     covered = not check and previous(environment, count, pins)
     field = [*pins, "clept"] if rivals == "true" and not covered else ["clept"]
+    if MAC:
+        # Ropy's System Events prompt can outlive the app and obscure the next recording.
+        field.sort(key=lambda name: name == "ropy")
     failed = []
     for name in field:
         try:
