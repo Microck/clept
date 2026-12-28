@@ -23,6 +23,7 @@ const INDEX_HEAD: u64 = 16
 /// time 8, hash 8, size 8, kind 1, pinned 1, preview length 2, width 4, height 4, search offset 2, text length 2
 const ROW: u64 = 40
 const PINNED_AT: u64 = 25
+const MIN_CLIP_NAME_LEN: u64 = 12 + 5
 const TIME_48_MAX: u64 = 0xffff_ffff_ffff
 const U64_MAX: u64 = 0xffff_ffff_ffff_ffff
 
@@ -35,8 +36,8 @@ pub service Files {
     /// All of the file or nothing: one that stops halfway leaves the old file as it was.
     /// The host may encrypt the bytes in place. Finish using them before writing.
     fn write(name: str, mut bytes: [u8]) fails { Failed }
-    /// The names in a folder, without the folder.
-    fn list(folder: str) -> Vec<str> fails { Failed }
+    /// Bare names without the folder, each terminated by NUL. Names may contain newlines or invalid UTF-8.
+    fn list(folder: str) -> Vec<u8> fails { Failed }
     /// A file that is already gone is done.
     fn remove(name: str) fails { Failed }
     fn rename(from: str, to: str) fails { Failed }
@@ -93,11 +94,11 @@ fn name_of(row: Row) -> str { clip_name(row.pinned, row.time) }
 
 /// Repair reconstructs the path from the time. A second spelling would make it
 /// read the same file twice and remove it as a duplicate.
-fn parse_name(name: str) -> Option<u64> {
-    if (name.len() != 17 && name.len() != 21) || !name.ends_with(".clip") { return .None }
+fn parse_name(name: [u8]) -> Option<u64> {
+    if (name.len() != MIN_CLIP_NAME_LEN && name.len() != 21) || !std.bytes.ends_with(name, b".clip") { return .None }
     let hex_len = name.len() - 5
     let time: u64 = 0
-    for byte in std.bytes.of_str(name)[..hex_len] {
+    for byte in name[..hex_len] {
         if std.text.is_ascii_upper(byte) { return .None }
         let digit = std.enc.hex_nibble(byte) ?? return .None
         time = (time << 4) | digit.to_u64()
@@ -174,8 +175,13 @@ fn write_index(move index: std.bytes.Bytes, count: u64) needs { Files } fails { 
 fn clip_files() -> Vec<(u64, bool)> needs { Files } fails { Failed } {
     let found: Vec<(u64, bool)> = []
     for pinned in [false, true] {
-        for name in Files.list(if pinned { "pins" } else { "clips" })? {
-            if parse_name(name) is .Some(time) { found.push((time, pinned)) }
+        let names = Files.list(if pinned { "pins" } else { "clips" })?
+        found.reserve(names.len() / (MIN_CLIP_NAME_LEN + 1))
+        let at: u64 = 0
+        while at < names.len() {
+            let end = std.bytes.find_byte(names, at, names.len(), 0)
+            if parse_name(names[at..end]) is .Some(time) { found.push((time, pinned)) }
+            at = end + 1
         }
     }
     found.sort_by { a, b => b.0.cmp(a.0) }

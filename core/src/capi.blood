@@ -16,7 +16,6 @@ extern service Host {
     fn size(files: u64, name: [u8]) -> i64 = "clept_files_size"
     fn read(files: u64, name: [u8], mut out: [u8]) -> i64 = "clept_files_read"
     fn write(files: u64, name: [u8], mut bytes: [u8]) -> i64 = "clept_files_write"
-    /// NUL ends each name. A newline can be part of a name.
     fn list(files: u64, folder: [u8], mut out: [u8]) -> i64 = "clept_files_list"
     fn remove(files: u64, name: [u8]) -> i64 = "clept_files_remove"
     fn rename(files: u64, from: [u8], to: [u8]) -> i64 = "clept_files_rename"
@@ -39,13 +38,13 @@ layer Files.Rust(files: u64): Files needs { Host } {
         std.bytes.Bytes.from_vec(move out)
     }
     fn write(name: str, mut bytes: [u8]) fails { Failed } { done(Host.write(files, std.bytes.of_str(name), mut bytes))? }
-    fn list(folder: str) -> Vec<str> fails { Failed } {
+    fn list(folder: str) -> Vec<u8> fails { Failed } {
         let none: [u8; 0] = []
         let out = room_for(Host.list(files, std.bytes.of_str(folder), mut none))?
         if out.is_empty() { return [] }
         let got = Host.list(files, std.bytes.of_str(folder), mut out)
         if got < 0 || got.to_u64() != out.len() { fail Failed {} }
-        std.text.from_utf8_lossy(out[..out.len() - 1]).split("\0")
+        out
     }
     fn remove(name: str) fails { Failed } { done(Host.remove(files, std.bytes.of_str(name)))? }
     fn rename(from: str, to: str) fails { Failed } {

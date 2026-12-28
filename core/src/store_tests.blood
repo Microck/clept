@@ -48,6 +48,10 @@ priv fn shown(index: [u8]) -> str {
     out
 }
 
+priv fn names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    [entry.name.clone() for entry in std.sys.Fs.list("/h/$folder") ?? []]
+}
+
 /// Files in a MemFs, which starts empty in every test.
 layer Files.InMemFs: Files needs { std.sys.Fs } {
     fn read(name: str) -> std.bytes.Bytes fails { Failed } {
@@ -60,8 +64,13 @@ layer Files.InMemFs: Files needs { std.sys.Fs } {
         // Like the disk store, leave no plaintext for the caller to depend on.
         for i in 0..bytes.len() { bytes[i] = 0 }
     }
-    fn list(folder: str) -> Vec<str> fails { Failed } {
-        [entry.name.clone() for entry in std.sys.Fs.list("/h/$folder") ?? []]
+    fn list(folder: str) -> Vec<u8> fails { Failed } {
+        let out: Vec<u8> = []
+        for name in names(folder) {
+            out.push_str(name)
+            out.push(0)
+        }
+        out
     }
     fn remove(name: str) fails { Failed } { std.sys.Fs.remove("/h/$name") ?? fail Failed {} }
     fn rename(from: str, to: str) fails { Failed } { std.sys.Fs.rename("/h/$from", "/h/$to") ?? fail Failed {} }
@@ -83,7 +92,7 @@ test "newest first, and the same text only once" {
         let rich = text_clip("one", "<b>one</b>")
         save(mut rich, 3000, ROOMY)?
         assert shown(list()?) == "one|two"
-        assert Files.list("clips")?.len() == 2
+        assert names("clips").len() == 2
         assert Files.read(find_clip(hash_of("one"))?)? == text_clip("one", "<b>one</b>")
     }
 }
@@ -94,7 +103,7 @@ test "limits remove the oldest clips and their files" {
         let three = Limits { items: 3, ..ROOMY }
         for i in 1..=5 { copy_text("clip $i", i * 1000, three)? }
         assert shown(list()?) == "clip 5|clip 4|clip 3"
-        assert Files.list("clips")?.len() == 3
+        assert names("clips").len() == 3
 
         let size = text_clip("clip 5", "").len()
         copy_text("clip 6", 6000, Limits { bytes: size * 2, ..ROOMY })?
@@ -135,8 +144,8 @@ test "removing and evicting rows preserves both sides of each gap" {
         assert shown(list()?) == "row 4|row 7|*row 6|*row 3|*row 1"
         change([], .Clear)?
         assert shown(list()?) == "*row 6|*row 3|*row 1"
-        assert Files.list("clips")?.is_empty()
-        assert Files.list("pins")?.len() == 3
+        assert names("clips").is_empty()
+        assert names("pins").len() == 3
     }
 }
 
@@ -167,7 +176,7 @@ test "opening notices files the index does not know, and rows without files" {
         Files.write("index", mut to_write)?
         open()?
         assert shown(list()?) == "two|one"
-        for name in Files.list("clips")? { Files.remove("clips/$name")? }
+        for name in names("clips") { Files.remove("clips/$name")? }
         open()?
         assert shown(list()?) == ""
     }
@@ -256,8 +265,8 @@ test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" 
         Files.remove("index")?
         open()?
         assert shown(list()?) == "*dup"
-        assert Files.list("pins")?.len() == 1
-        assert Files.list("clips")?.len() == 0
+        assert names("pins").len() == 1
+        assert names("clips").len() == 0
     }
 }
 
