@@ -1,0 +1,170 @@
+diff --git a/src/mac.rs b/src/mac.rs
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -39,6 +39,27 @@
+ 
+ /// What the user calls it.
+ pub const COMPUTER: &str = "Mac";
++pub fn mode() -> i64 {
++    static PICKER_TEST: OnceLock<i64> = OnceLock::new();
++    *PICKER_TEST.get_or_init(|| std::env::var("PICKER_TEST").unwrap().parse().unwrap())
++}
++pub fn qos() -> i64 {
++    let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
++    let mut priority = 0;
++    let rc = unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(),&mut class,&mut priority) };
++    if rc == 0 { class as i64 } else { -1 }
++}
++pub fn point(stage: &str, value: i64) {
++    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++    use std::io::Write;
++    let event = format!("event {} {micros} {stage} {value}\n", std::process::id());
++    let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
++    let pid = std::process::id() as i32;
++    assert_eq!(unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) },0);
++    let record = format!("{event}work {pid} {micros} {stage} {} {} {} {} {}\n", usage.ri_user_time, usage.ri_system_time, usage.ri_pageins, usage.ri_phys_footprint, usage.ri_resident_size);
++    std::io::stderr().write_all(record.as_bytes()).unwrap();
++}
++
+ 
+ // ---- the main thread -------------------------------------------------------------
+ 
+@@ -181,6 +202,7 @@
+     let caret = tray::at_cursor().then(caret::ask);
+     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+     // After the list, as nothing may delay that.
++    point("sent", 0);
+     clipboard::look();
+ }
+ 
+@@ -407,8 +429,10 @@
+         // Know which app to ignore before the clipboard thread can see its first copy.
+         self.watch();
+         hotkey::listen();
++        point("plan", mode());
+         tray::set_hotkey();
+-        if tray::store().opened_with_clips {
++        if tray::store().opened_with_clips && mode() & 2 != 0 {
++            point("primed", 0);
+             std::thread::spawn(tray::prepare_picker);
+         }
+         // A copy lasts only until the next one. Set the priority before starting:
+diff --git a/src/mac/hotkey.rs b/src/mac/hotkey.rs
+--- a/src/mac/hotkey.rs
++++ b/src/mac/hotkey.rs
+@@ -19,6 +19,8 @@
+     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+     static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
+     fn GetApplicationEventTarget() -> *mut c_void;
++    fn GetEventTime(event: *mut c_void) -> f64;
++    fn GetCurrentEventTime() -> f64;
+     fn InstallEventHandler(
+         target: *mut c_void, handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, count: usize,
+         kinds: *const [u32; 2], data: *mut c_void, out: *mut *mut c_void,
+@@ -59,6 +61,8 @@
+ /// To call once, on the main thread like all here.
+ pub fn listen() {
+     extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> i32 {
++        let elapsed = unsafe { GetCurrentEventTime() - GetEventTime(_event) };
++        super::point("shortcut", (elapsed * 1_000_000.0) as i64);
+         open_list();
+         0
+     }
+diff --git a/src/picker.rs b/src/picker.rs
+--- a/src/picker.rs
++++ b/src/picker.rs
+@@ -348,6 +348,7 @@
+         let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
+         let on_message = self.on_message;
+         let id = child.id();
++        crate::mac::point("spawned", id.into());
+         // Ends when the window's process does.
+         std::thread::spawn(move || {
+             let mut recording = false;
+diff --git a/src/tray.rs b/src/tray.rs
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -221,8 +221,10 @@
+             if let Some(mut child) = retired {
+                 // wait closes stdin. The tray can already start the next window.
+                 child.wait().ok();
++                crate::mac::point("retired", process.into());
+                 #[cfg(target_os = "macos")]
+                 system::release_picker_memory();
++                crate::mac::point("released", process.into());
+             }
+         }
+         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
+diff --git a/window/src/main.rs b/window/src/main.rs
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -359,9 +359,18 @@
+     }
+ 
+     fn hide(&mut self) {
++        static MARKS: std::sync::Once = std::sync::Once::new();
++        MARKS.call_once(|| {
++            let since = std::time::Instant::now();
++            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++            for (name,t) in rune::marks::marks() {
++                eprintln!("mark {} {} {name}", std::process::id(), at - since.saturating_duration_since(t).as_micros());
++            }
++        });
+         self.open = false;
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
++        clept::mac::point("hidden",clept::mac::qos());
+         (self.close)();
+         // Drop the pixels and stop decoding rows that will never use them.
+         let previews = self.previews.get_mut();
+@@ -1185,6 +1194,7 @@
+                     // Decode while Rune connects to the desktop. On macOS the launcher
+                     // panel already draws its first frame while hidden.
+                     let index = Index::from_bytes(bytes);
++                    clept::mac::point("decoded", 0);
+                     #[cfg(target_os = "linux")]
+                     linux::preload_text(font_sample(&index, size.1.into()));
+                     first_size = None;
+@@ -1211,6 +1221,7 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                clept::mac::point("placed",clept::mac::qos());
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+@@ -1239,6 +1250,14 @@
+     #[cfg(target_os = "macos")]
+     if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
+         return objc2::rc::autoreleasepool(|_| clept::mac::run());
++    }
++    #[cfg(target_os = "macos")]
++    {
++        clept::mac::point("child", clept::mac::mode());
++        if clept::mac::mode() & 1 != 0 {
++            rune::promote_launch_qos();
++            clept::mac::point("promote", 1);
++        }
+     }
+     // On Linux a full fontconfig warm-up competes with the first layout.
+     // Windows can warm just the system locale's CJK face.
+@@ -1302,11 +1321,18 @@
+             // AppKit can hold the painted panel until the run loop goes idle.
+             #[cfg(target_os = "macos")]
+             if focused && s.open {
++                clept::mac::point("keys",clept::mac::qos());
+                 rune_host::platform::macos::flush_present_transaction();
++                clept::mac::point("flush",0);
+             }
+         });
+     #[cfg(target_os = "macos")]
+-    let app = app.script_fallback(*b"Hani", HAN_FONT);
++    let app = app.script_fallback(*b"Hani", HAN_FONT)
++        .on_window(|_| clept::mac::point("window",clept::mac::qos()))
++        .on_ready(|_| clept::mac::point("ready", 0))
++        .on_frame_drawn(|rt| if rt.state.open {
++            clept::mac::point("drawn", 0);
++        });
+     let app = app.keep_running().task_pool_keep_threads(0);
+     // Send the frame before focus starts text services. Waiting for presentation
+     // feedback can cost two seconds when the foreground program stops responding.
