@@ -73,8 +73,8 @@ jobs:
     permissions:
       actions: read
       contents: read
-    runs-on: macos-15
-    timeout-minutes: 35
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -89,72 +89,14 @@ jobs:
           if ($build.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
               $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
               $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
-          "PROFILE_SHA=$($build.head_sha)" >> $env:GITHUB_ENV
           Write-Host "Profiling $($build.head_sha)"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.desktop_build }}
-          name: release-macos-arm64
-          path: package
-      - name: Inspect memory on the disposable Mac without ranking the run
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/perf/desktop
-          rustup toolchain install
-          (
-            cd bench/desktop
-            clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
-            libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
-            ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
-            rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
-          )
-          PYTHONPATH=bench/desktop caffeinate -di python3 -u - <<'PY'
-          import concurrent.futures, json, os, plistlib, subprocess, threading
-          from pathlib import Path
-          import packages, measure
-
-          target="macos-arm64"
-          apps=packages.runner(target)
-          assert all(packages.permissions().values())
-          apps.mkdir()
-          packages.EVIDENCE.mkdir()
-          pkg=packages.install("clept", {"commit": os.environ["PROFILE_SHA"]}, apps)
-          (packages.EVIDENCE/"clept.json").write_text(json.dumps(pkg))
-          folder=(apps/"clept").resolve()
-          app,=folder.glob("*.app")
-          # Only the extracted profiling copy can be inspected. Nothing is signed for distribution or uploaded.
-          entitlement=Path(os.environ["RUNNER_TEMP"])/"debug.plist"
-          entitlement.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow":True}))
-          subprocess.run(["codesign","--force","--options","runtime","--entitlements",entitlement,"--sign","-",app],check=True)
-          done=threading.Event()
-          def inspect():
-              for phase in ("idle","used"):
-                  path=packages.EVIDENCE/"clept"/(phase+".jsonl")
-                  while not done.wait(0.5):
-                      if path.exists() and path.stat().st_size:
-                          break
-                  else:
-                      raise RuntimeError("no measurements for "+phase)
-                  pid,=json.loads(path.read_text().splitlines()[0])["bytes"]
-                  assert measure.processes(folder).get(int(pid))=="clept"
-                  for command in (["vmmap","-summary"],["heap","-sortBySize"]):
-                      probe=subprocess.run(command+[pid], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                           text=True, errors="replace", timeout=20)
-                      lines=probe.stdout.splitlines()
-                      print("native",phase,*command,probe.returncode,len(lines))
-                      for line in (lines[-110:] if command[0]=="vmmap" else lines[:105]):
-                          print("native",phase,command[0],line[:180])
-                      assert not probe.returncode,command
-          with concurrent.futures.ThreadPoolExecutor(1) as pool:
-              capture=pool.submit(inspect)
-              try:
-                  measure.exercise(apps,"clept",500,measure.machine(target),False)
-              finally:
-                  done.set()
-                  capture.result()
-          PY
+          name: bench-package
+          path: bench-package
+      - run: bench/windows/profile.ps1
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
