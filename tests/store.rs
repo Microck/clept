@@ -29,11 +29,15 @@ fn previews(store: &Store, query: &str) -> Vec<String> {
 #[test]
 fn editing_a_search_matches_a_fresh_search() {
     let store = Store::memory();
-    for word in ["yellow apple", "green pineapple", "apricot", "green tea", "ΟΔΟΣ Α", "日本語"] {
+    for word in ["yellow apple", "green pineapple", "apricot", "green tea", "ΟΔΟΣ Α", "日本語", "green apple 日本語"] {
         store.save(text(word), 1, LIMITS).unwrap();
     }
     let mut index = Index::from_bytes(store.list().unwrap());
-    for query in ["a", "ap", "app", "app ", "app g", "app gre", "app greens", "app gre", "gr", "GR", "", "ΟΔΟΣ", "ΟΔΟΣ Α", "日", "日本", "  ", ""] {
+    for query in [
+        "a", "ap", "app", "app ", "app g", "app gre", "app greens", "app gre", "gr", "GR", "",
+        "green ", "green  a", "green  app 日", "green  app 日本", "green  app", "green apple ", "green apple yellow",
+        "ΟΔΟΣ", "ΟΔΟΣ Α", "日", "日本", "  ", "",
+    ] {
         index.filter(query);
         assert_eq!(index.matches(), index.search(query), "{query:?}");
     }

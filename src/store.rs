@@ -287,10 +287,15 @@ impl Index {
         let before = self.matches().len();
         let narrows = self.query.is_ascii() && query.starts_with(&self.query);
         if !query.is_empty() {
+            let mut terms = query;
             if self.query.is_empty() || !narrows {
                 self.filtered.clone_from(&self.offsets);
+            } else if let Some(added) = query[self.query.len()..].strip_prefix(' ') {
+                terms = added;
+            } else if let Some(space) = self.query.rfind(' ') {
+                terms = &query[space + 1..];
             }
-            Self::filter_rows(&self.bytes, query, &mut self.filtered);
+            Self::filter_rows(&self.bytes, terms, &mut self.filtered);
         } else {
             self.filtered.clear();
         }
