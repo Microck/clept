@@ -68,127 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  mac-launch:
-    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        system: [macos-15, macos-26]
-    runs-on: ${{ matrix.system }}
-    timeout-minutes: 12
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Compare ordinary application launches without clipboard access
-        run: |
-          set -euo pipefail
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_REF" == refs/heads/perf/desktop ]]
-          sw_vers
-          cd "$RUNNER_TEMP"
-          /usr/bin/open -h 2>&1 || true
-          app="$RUNNER_TEMP/Intervals.app"
-          mkdir -p "$app/Contents/MacOS"
-          cat >"$app/Contents/Info.plist" <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <plist version="1.0"><dict>
-          <key>CFBundleName</key><string>Intervals</string>
-          <key>CFBundleIdentifier</key><string>io.github.microck.TestIntervals</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleExecutable</key><string>intervals</string>
-          <key>CFBundleVersion</key><string>1</string>
-          <key>LSUIElement</key><true/>
-          </dict></plist>
-          PLIST
-          cat > awake.m <<'OBJC'
-          #import <Cocoa/Cocoa.h>
-          #include <pthread/qos.h>
-          #include <dispatch/dispatch.h>
-          extern void begin(void);
-          unsigned qos(void) { return qos_class_self(); }
-          void runApp(void) {
-              @autoreleasepool {
-                  NSApplication *app = NSApplication.sharedApplication;
-                  [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-                  NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-                  item.button.title = @"T";
-                  dispatch_async(dispatch_get_main_queue(), ^{ begin(); });
-                  [app run];
-              }
-          }
-          OBJC
-          cat > intervals.rs <<'RUST'
-          use std::{thread, time::{Duration,Instant}, io::Write};
-          unsafe extern "C" { fn runApp(); fn qos()->u32; }
-          #[unsafe(no_mangle)]
-          pub extern "C" fn begin() {
-              let main_qos=unsafe{qos()};
-              thread::spawn(move || {
-                  let home=std::env::var("HOME").unwrap();
-                  assert_eq!(std::env::var("TRIAL_DIR").unwrap(),home);
-                  let mut file=std::fs::File::create_new(format!("{home}/intervals")).unwrap();
-                  writeln!(file,"qos {main_qos} {}",unsafe{qos()}).unwrap();
-                  thread::sleep(Duration::from_secs(20));
-                  for i in 0..180 {
-                      let start = Instant::now();
-                      let mut times = Vec::new();
-                      for ms in [50,50,50,30,50] {
-                          thread::sleep(Duration::from_millis(ms));
-                          times.push(start.elapsed().as_micros());
-                      }
-                      writeln!(file,"interval {i} {times:?}").unwrap();
-                  }
-                  std::process::exit(0);
-              });
-          }
-          fn main() {
-              assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(),Ok("github-hosted"));
-              unsafe { runApp() };
-          }
-          RUST
-          clang -fobjc-arc -c awake.m -o awake.o
-          rustc --edition 2024 -O intervals.rs -C link-arg=awake.o -l framework=Cocoa -o "$app/Contents/MacOS/intervals"
-          codesign -s - --force "$app"
-          caffeinate -di python3 -u - <<'PY'
-          from pathlib import Path
-          import os, subprocess, tempfile, secrets, json, statistics
-          root = Path(os.environ["RUNNER_TEMP"])
-          app = root / "Intervals.app"
-          for mode in ("direct", "open", "background"):
-              home = Path(tempfile.mkdtemp(dir=root))
-              path = home / "Library/Keychains/measurement.keychain-db"
-              path.parent.mkdir(parents=True)
-              env = {k:os.environ[k] for k in ("PATH","USER","LOGNAME","TMPDIR","LANG","RUNNER_ENVIRONMENT") if k in os.environ}
-              env.update(HOME=str(home),TRIAL_DIR=str(home))
-              def security(*args):
-                  subprocess.run(["security",*args,str(path)], env=env,check=True,timeout=10)
-              password=secrets.token_hex()
-              security("create-keychain","-p",password)
-              try:
-                  security("set-keychain-settings","-lut","21600")
-                  security("unlock-keychain","-p",password)
-                  security("list-keychains","-d","user","-s")
-                  security("default-keychain","-d","user","-s")
-                  print("Isolated keychain",mode)
-                  if mode=="direct":
-                      cmd=[app/"Contents/MacOS/intervals"]
-                  else:
-                      cmd=["/usr/bin/open","-n","-W"]
-                      if mode=="background":
-                          cmd.append("-g")
-                      for key in ("HOME","TRIAL_DIR","RUNNER_ENVIRONMENT"):
-                          cmd.extend(["--env",key+"="+env[key]])
-                      cmd.append(app)
-                  subprocess.run(cmd,env=env,check=True,start_new_session=True,timeout=170)
-                  text=(home/"intervals").read_text()
-                  print(mode,text)
-                  spans=[json.loads(line.split(" ",2)[2])[-1]/1000 for line in text.splitlines()[1:]]
-                  assert len(spans)==180
-                  print(mode,"median",statistics.median(spans),"exceeding 300ms",sum(x>300 for x in spans))
-              finally:
-                  security("delete-keychain")
-          PY
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -233,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
