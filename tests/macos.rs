@@ -137,6 +137,12 @@ impl Running {
         clept
     }
 
+    fn restart(&mut self) {
+        self.clept.kill().unwrap();
+        self.clept.wait().unwrap();
+        self.clept = Self::launch(&self.dir);
+    }
+
     fn copy(&self, types: &[(&str, &[u8])]) {
         self.write(vec![item(types)]);
     }
@@ -405,9 +411,7 @@ fn saved_clips_prepare_a_hidden_picker_that_exits_when_unused() {
     let mut run = Running::start(Some(Settings { paste: false, at_cursor: false, ..Settings::default() }));
     run.copy_text("saved");
     run.newest(1);
-    run.clept.kill().unwrap();
-    run.clept.wait().unwrap();
-    run.clept = Running::launch(&run.dir);
+    run.restart();
     let picker = until("the hidden picker", window_process);
     run.copy_text("new");
     run.newest(2);
@@ -420,6 +424,30 @@ fn saved_clips_prepare_a_hidden_picker_that_exits_when_unused() {
     press(&[DOWN, RETURN]);
     until_closed();
     run.until_text("saved");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn the_prepared_picker_accepts_keys_on_first_open() {
+    let mut run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
+    let saved = "one 日本語 👩‍👩‍👧";
+    run.copy_text(saved);
+    run.newest(1);
+    run.copy(&[("public.tiff", &tiff())]);
+    run.newest(2);
+    run.restart();
+    let picker = until("the hidden picker", window_process);
+    // Dropping either search key would leave this newer clip selected.
+    run.copy_text("no");
+    run.newest(3);
+    // Send the search as soon as the panel appears, without hotkey()'s settling delay.
+    press_with(CONTROL | OPTION, V);
+    let opened = until("the prepared list", panel);
+    press(&[O, N, RETURN]);
+    assert_eq!(opened.process, picker);
+    assert_eq!((opened.place.size.width, opened.place.size.height), (512.0, 360.0));
+    until_closed();
+    run.until_text(saved);
 }
 
 #[test]

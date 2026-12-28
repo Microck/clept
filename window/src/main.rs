@@ -240,8 +240,6 @@ struct History {
     programs: Vec<Program>,
     /// The user has to press once more to delete what is on disk.
     confirming: bool,
-    /// Whether the list window is currently open. Keeps hidden frames and startup text preparation
-    /// from asking the tray for image previews.
     open: bool,
     #[cfg(target_os = "macos")]
     interaction: Option<clept::mac::Interaction>,
@@ -1184,17 +1182,11 @@ fn listen(window: AppHandle<History>) {
             match message {
                 ToWindow::Settings(ref panel) => *size = panel.settings.size,
                 ToWindow::List(bytes) => {
-                    // Prepare text on the reader while the main thread connects to the desktop.
-                    #[cfg(target_os = "macos")]
-                    let index = objc2::rc::autoreleasepool(|_| {
-                        std::mem::take(&mut prepare_layout(bytes, *size).state.index)
-                    });
+                    // Decode while Rune connects to the desktop. On macOS the launcher
+                    // panel already draws its first frame while hidden.
+                    let index = Index::from_bytes(bytes);
                     #[cfg(target_os = "linux")]
-                    let index = {
-                        let index = Index::from_bytes(bytes);
-                        linux::preload_text(font_sample(&index, size.1.into()));
-                        index
-                    };
+                    linux::preload_text(font_sample(&index, size.1.into()));
                     first_size = None;
                     window.update(move |s, _| s.replace_list(index));
                     continue;
@@ -1242,22 +1234,6 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
     include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
 ];
-
-/// Exercise the same text styles, icons and row layout as the first open. The
-/// closed list never requests thumbnails and the worker drops it after one frame.
-#[cfg(target_os = "macos")]
-fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
-    let mut history = History::new(Box::new(|| ()));
-    history.replace_list(Index::from_bytes(bytes));
-    let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
-    text.set_script_fallback(*b"Hani", HAN_FONT);
-    // Use the CPU painter's batched glyph path here too, before the first shortcut.
-    rune_host::render::cpu_boot::attach_text(&mut text.atlas);
-    let mut list = rune::Runtime::with_text(history, view, window_points(size), rune::Env::default(), text);
-    list.frame(0.0);
-    rune_host::render::cpu_boot::fill_masks(&mut list.core_mut().text.atlas, 1);
-    list
-}
 
 fn main() {
     #[cfg(target_os = "macos")]
@@ -1820,20 +1796,18 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
-    fn preparing_the_mac_list_lays_out_real_rows_without_requesting_pictures() {
+    fn the_hidden_list_lays_out_real_rows_without_requesting_pictures() {
         let store = Store::memory();
         let picture = Clip { kind: Kind::Image, size: (4, 4), text: String::new(), formats: vec![("png".into(), vec![1])] };
         store.save(picture, 1, Limits { items: 10, bytes: 4096, age_ms: 60_000 }).unwrap();
-        let bytes = store.list().unwrap();
-        std::thread::spawn(move || {
-            let mut list = super::prepare_layout(bytes, (640, 320));
-            let key = super::row_key(list.state.row(0).hash);
-            assert!(list.core_mut().find(&key).is_some());
-            assert_eq!(list.state.size.get(), (640.0, 320.0));
-            assert!(!list.state.open);
-            assert!(list.state.previews.borrow().is_empty());
-        }).join().unwrap();
+        let mut list = Runtime::new(History::new(Box::new(|| ())), view, (640.0, 320.0), Env::default());
+        list.state.replace_list(Index::from_bytes(store.list().unwrap()));
+        list.frame(0.0);
+        let key = super::row_key(list.state.row(0).hash);
+        assert!(list.core_mut().find(&key).is_some());
+        assert_eq!(list.state.size.get(), (640.0, 320.0));
+        assert!(!list.state.open);
+        assert!(list.state.previews.borrow().is_empty());
     }
 
     #[test]

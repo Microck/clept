@@ -149,7 +149,7 @@ pub fn picker_process() -> Option<u32> {
     lock(&PICKER).process()
 }
 
-/// A shortcut can get here first. The Mac picker prepares the first page as it reads it.
+/// Leave the picker alone if a shortcut already opened it.
 #[cfg(target_os = "macos")]
 pub fn prepare_picker() {
     let mut picker = lock(&PICKER);
