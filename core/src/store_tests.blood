@@ -249,6 +249,22 @@ test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" 
     }
 }
 
+test "a second spelling of a timestamp cannot make repair delete the clip" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        save(text_clip("one", ""), 10, ROOMY)?
+        save(text_clip("two", ""), 11, ROOMY)?
+        change(hash_of("two"), .Pin)?
+        Files.write("clips/000000000000000a.clip", b"unrelated")?
+        Files.write("pins/00000000000B.clip", b"unrelated")?
+        Files.remove("index")?
+        open()?
+        assert shown(list()?) == "*two|one"
+        assert read_clip(hash_of("one"))? == text_clip("one", "")
+        assert read_clip(hash_of("two"))? == text_clip("two", "")
+    }
+}
+
 test "high timestamps round trip and u64 max does not trap" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?

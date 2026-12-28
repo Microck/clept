@@ -5,9 +5,9 @@
 ///     index               a row per clip, newest first
 ///
 /// The clip files are the truth. The index only saves opening them all, so a damaged one is
-/// rebuilt, and there is no database whose loss takes the pins with it. The time in a file name is
-/// 12 hexadecimal digits, so names sort by age, and no two clips have the same. Rust encrypts what
-/// is in the files but not their names, so nothing about a clip's content may be in its name.
+/// rebuilt, and there is no database whose loss takes the pins with it. The time in a file name
+/// uses 12 lowercase hexadecimal digits, or 16 when it exceeds 48 bits. Rust encrypts the files
+/// but leaves their names visible, so nothing about a clip's content may be in its name.
 ///
 /// Every change rewrites the index in one step, so no trace of a removed clip is left in it.
 ///
@@ -75,28 +75,30 @@ pub fn row_at(index: [u8], at: u64) -> Row {
     }
 }
 
-fn hex(value: u64, digits: u64) -> str {
-    let out: str = ""
-    for i in 0..digits {
-        let shift = (digits - 1 - i) * 4
-        std.text.push_char(mut out, std.text.Char(std.enc.hex_digit_lower((value >> shift) & 15).to_u32()))
-    }
-    out
-}
+fn time_digits(time: u64) -> u64 { if time > TIME_48_MAX { 16 } else { 12 } }
 
 fn clip_name(pinned: bool, time: u64) -> str {
-    let folder = if pinned { "pins" } else { "clips" }
-    let digits: u64 = if time > TIME_48_MAX { 16 } else { 12 }
-    "$folder/${hex(time, digits)}.clip"
+    let name = std.text.Builder.with_capacity(27)
+    name.push_str(if pinned { "pins/" } else { "clips/" })
+    name.push_hex(time, time_digits(time), .Lower)
+    name.push_str(".clip")
+    name.finish()
 }
 
 fn name_of(row: Row) -> str { clip_name(row.pinned, row.time) }
 
-/// The time in a clip's file name, or nothing if it is not one.
+/// Repair reconstructs the path from the time. A second spelling would make it
+/// read the same file twice and remove it as a duplicate.
 fn parse_name(name: str) -> Option<u64> {
     if (name.len() != 17 && name.len() != 21) || !name.ends_with(".clip") { return .None }
     let hex_len = name.len() - 5
-    let time = std.num.parse_u64_radix(name[0..hex_len], 16) ?? return .None
+    let time: u64 = 0
+    for byte in std.bytes.of_str(name)[..hex_len] {
+        if std.text.is_ascii_upper(byte) { return .None }
+        let digit = std.enc.hex_nibble(byte) ?? return .None
+        time = (time << 4) | digit.to_u64()
+    }
+    if hex_len != time_digits(time) { return .None }
     .Some(time)
 }
 
