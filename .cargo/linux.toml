@@ -12,3 +12,5 @@ rune-unix = { opt-level = "s" }
 rune-window = { opt-level = "s" }
 rune-layout = { opt-level = "s" }
 rune-el = { opt-level = "s" }
+rune-core = { opt-level = "s" }
+rune-runtime = { opt-level = "s" }

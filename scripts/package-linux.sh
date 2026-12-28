@@ -17,7 +17,7 @@ target=$arch-unknown-linux-gnu
 rustup toolchain install "$compiler" --profile minimal -c rust-src --no-self-update
 cargo "+$compiler" build --config .cargo/linux.toml --release --locked --target "$target" -p clept -p clept-window \
     -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size \
-    --config "target.$target.rustflags=[\"-Cpanic=immediate-abort\",\"-Zunstable-options\",\"-Zlocation-detail=none\"]"
+    --config "target.$target.rustflags=[\"-Cpanic=immediate-abort\",\"-Zunstable-options\",\"-Zlocation-detail=none\",\"-Cforce-unwind-tables=no\"]"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

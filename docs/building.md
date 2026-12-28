@@ -146,7 +146,7 @@ scripts/build-core.sh
 scripts/package-linux.sh
 ```
 
-The second command makes `target/clept-<version>-linux-<processor>.tar.xz`. As on Windows and macOS, the packaging script installs a pinned Rust nightly and `rust-src` to build a smaller standard library. The packaged programs exit immediately on panic. Development and tests use stable Rust.
+The second command makes `target/clept-<version>-linux-<processor>.tar.xz`. As on Windows and macOS, the packaging script installs a pinned Rust nightly and `rust-src` to build a smaller standard library. The packaged programs exit immediately on panic, so the Linux build omits Rust’s unwind tables. This can shorten stack traces in a debugger. Development and tests use stable Rust with its usual unwind settings.
 
 The last step of the window takes up to 6 GB of memory. With less, put `CARGO_PROFILE_RELEASE_LTO=thin` before the command. The program is then a little larger.
 
