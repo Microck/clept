@@ -41,16 +41,6 @@ static TO_TRAY: OnceLock<Sender<ToTray>> = OnceLock::new();
 /// What the user calls it.
 pub const COMPUTER: &str = "Mac";
 
-pub fn mode() -> u8 {
-    static TRIAL: OnceLock<u8> = OnceLock::new();
-    *TRIAL.get_or_init(|| std::env::args().nth(1).unwrap().parse().unwrap())
-}
-
-pub fn point(stage: &str, value: i64) {
-    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
-    eprintln!("event {} {micros} {stage} {value}", std::process::id());
-}
-
 // ---- the main thread -------------------------------------------------------------
 
 /// Does something on the main thread soon, also while a menu or a question is open there.
@@ -212,7 +202,6 @@ pub fn open_list() {
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);
     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
-    point("sent", 0);
     // After the list, as nothing may delay that.
     clipboard::look();
 }
