@@ -30,7 +30,7 @@ fn previews(store: &Store, query: &str) -> Vec<String> {
 fn editing_a_search_matches_a_fresh_search() {
     let store = Store::memory();
     for word in ["yellow apple", "green pineapple", "apricot", "green tea", "ΟΔΟΣ Α", "日本語"] {
-        store.save(&text(word), 1, LIMITS).unwrap();
+        store.save(text(word), 1, LIMITS).unwrap();
     }
     let mut index = Index::from_bytes(store.list().unwrap());
     for query in ["a", "ap", "app", "app ", "app g", "app gre", "app greens", "app gre", "gr", "GR", "", "ΟΔΟΣ", "ΟΔΟΣ Α", "日", "日本", "  ", ""] {
@@ -52,7 +52,7 @@ fn search_extends_past_the_preview_and_keeps_its_original_spelling() {
     let prefix = format!("{}語", "a".repeat(255));
     let long = format!("{prefix}later words");
     for (time, body) in ["plain text", "  Café\nMÜNCHEN ", &long, "  \t\n"].into_iter().enumerate() {
-        store.save(&text(body), time as u64 + 1, LIMITS).unwrap();
+        store.save(text(body), time as u64 + 1, LIMITS).unwrap();
     }
     assert_eq!(previews(&store, "PLAIN"), ["plain text"]);
     assert_eq!(previews(&store, "café münchen"), ["Café MÜNCHEN"]);
@@ -71,7 +71,7 @@ fn each_window_receives_only_new_lists_including_changes_from_another_process() 
     for (store, changed) in [(&reader, &writer), (&memory, &memory)] {
         assert_eq!(window.refresh(store).unwrap(), Some(store.list().unwrap()));
         for word in ["apple", "grape"] {
-            changed.save(&text(word), 1, limits).unwrap();
+            changed.save(text(word), 1, limits).unwrap();
             let bytes = window.refresh(store).unwrap().unwrap();
             assert_eq!(window.refresh(store).unwrap(), None);
             assert_eq!(ListCursor::default().refresh(store).unwrap(), Some(bytes.clone()));
@@ -89,7 +89,7 @@ fn each_window_receives_only_new_lists_including_changes_from_another_process() 
     }
     // Neither a failed read nor a bad authentication tag may hide a clip or its pin.
     window.refresh(&reader).unwrap();
-    writer.save(&text("kept"), 21, limits).unwrap();
+    writer.save(text("kept"), 21, limits).unwrap();
     let hash = Index::from_bytes(writer.list().unwrap()).hash(16);
     writer.change(&[hash], Change::Pin).unwrap();
     let expected = writer.list().unwrap();
@@ -117,8 +117,8 @@ fn a_clip_comes_back_as_it_went_in() {
         text: String::new(),
         formats: vec![("png".into(), (0..300_000u32).map(|n| n as u8).collect()), ("html".into(), vec![])],
     };
-    store.save(&picture, 1000, LIMITS).unwrap();
-    store.save(&text("Añadir más\n café"), 2000, LIMITS).unwrap();
+    store.save(picture.clone(), 1000, LIMITS).unwrap();
+    store.save(text("Añadir más\n café"), 2000, LIMITS).unwrap();
 
     let index = Index::from_bytes(store.list().unwrap());
     let rows: Vec<_> = index.search("").into_iter().map(|at| index.row(at)).collect();
@@ -144,7 +144,7 @@ fn pasting_keeps_every_format_in_its_original_order() {
         clip.formats = ["text", "html", "rtf"].into_iter().zip(lengths)
             .map(|(name, len)| (name.into(), vec![name.as_bytes()[0]; len]))
             .collect();
-        store.save(&clip, 123, LIMITS).unwrap();
+        store.save(clip.clone(), 123, LIMITS).unwrap();
         let hash = Index::from_bytes(store.list().unwrap()).hash(16);
         assert_eq!(store.read(hash).unwrap(), clip);
     }
@@ -163,7 +163,7 @@ fn an_image_with_other_formats_uses_only_its_first_payload() {
             kind: Kind::Image, size: (2, 1), text: "📷".into(),
             formats: vec![("png".into(), png), ("html".into(), vec![241; 100_000])],
         };
-        store.save(&clip, high, LIMITS).unwrap();
+        store.save(clip.clone(), high, LIMITS).unwrap();
         let hash = Index::from_bytes(store.list().unwrap()).row(16).hash;
         store.change(&[hash], Change::Pin).unwrap();
         let small = store.with_image(hash, high, true, |bytes| {
@@ -185,13 +185,13 @@ fn a_stale_preview_never_shows_a_different_image() {
     let picture = |pixel| Clip {
         kind: Kind::Image, size: (1, 1), text: String::new(), formats: vec![("png".into(), vec![pixel])],
     };
-    writer.save(&picture(1), 1000, LIMITS).unwrap();
+    writer.save(picture(1), 1000, LIMITS).unwrap();
     let hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
     writer.change(&[hash], Change::Pin).unwrap();
     assert!(reader.with_image(hash, 1000, false, |_| ()).is_err());
     reader.with_image(hash, 1000, true, |bytes| assert_eq!(bytes, [1])).unwrap();
     writer.change(&[hash], Change::Remove).unwrap();
-    writer.save(&picture(2), 1000, LIMITS).unwrap();
+    writer.save(picture(2), 1000, LIMITS).unwrap();
     assert_eq!(reader.with_image(hash, 1000, false, |_| ()), Err(Error::Missing));
     let new_hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
     reader.with_image(new_hash, 1000, false, |bytes| assert_eq!(bytes, [2])).unwrap();
@@ -213,7 +213,7 @@ fn many_writers_lose_nothing() {
             scope.spawn(move || {
                 let store = Store::open(dir, &SECRET).unwrap();
                 for n in 0..25 {
-                    store.save(&text(&format!("writer {writer} clip {n}")), 1000 + n, LIMITS).unwrap();
+                    store.save(text(&format!("writer {writer} clip {n}")), 1000 + n, LIMITS).unwrap();
                 }
             });
         }
@@ -230,7 +230,7 @@ fn selected_clips_change_together_even_if_one_is_gone_or_locked() {
     let dir = folder("selection");
     let store = Store::open(&dir, &SECRET).unwrap();
     for n in 1..=6 {
-        store.save(&text(&format!("clip {n}")), n * 1000, LIMITS).unwrap();
+        store.save(text(&format!("clip {n}")), n * 1000, LIMITS).unwrap();
     }
     let before = store.list().unwrap();
     let index = Index::from_bytes(before.clone());
@@ -258,7 +258,7 @@ fn clearing_goes_on_past_a_file_that_will_not_go() {
     let dir = folder("stuck");
     let store = Store::open(&dir, &SECRET).unwrap();
     for n in 1..=3 {
-        store.save(&text(&format!("clip {n}")), n * 1000, LIMITS).unwrap();
+        store.save(text(&format!("clip {n}")), n * 1000, LIMITS).unwrap();
     }
     // A folder that is not empty stands in for a file another program holds open.
     let clips = dir.join("clips");
@@ -280,8 +280,8 @@ fn clearing_goes_on_past_a_file_that_will_not_go() {
 fn files_on_disk_give_nothing_away() {
     let dir = folder("sealed");
     let store = Store::open(&dir, &SECRET).unwrap();
-    store.save(&text("correct horse"), 1000, LIMITS).unwrap();
-    store.save(&text("battery staple"), 2000, LIMITS).unwrap();
+    store.save(text("correct horse"), 1000, LIMITS).unwrap();
+    store.save(text("battery staple"), 2000, LIMITS).unwrap();
     store.change(&[Index::from_bytes(store.list().unwrap()).row(16).hash], Change::Pin).unwrap();
     let all = |dir: &std::path::Path| std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
     let written: Vec<_> = [dir.clone(), dir.join("clips"), dir.join("pins")]
@@ -324,7 +324,7 @@ fn first_unpinned(store: &Store) -> u32 {
 fn a_history_in_memory_works_the_same() {
     let store = Store::memory();
     for n in 1..=4 {
-        store.save(&text(&format!("clip {n}")), n * 1000, Limits { items: 3, ..LIMITS }).unwrap();
+        store.save(text(&format!("clip {n}")), n * 1000, Limits { items: 3, ..LIMITS }).unwrap();
     }
     assert_eq!(previews(&store, ""), ["clip 4", "clip 3", "clip 2"]);
     let index = Index::from_bytes(store.list().unwrap());
@@ -348,9 +348,8 @@ fn pasting_moves_the_encrypted_file_and_keeps_the_same_limits_as_copying() {
     rich.formats.push(("html".into(), b"<b>one</b>".to_vec()));
     let mut hashes = Vec::new();
     for (time, clip) in [(1, rich.clone()), (2, text("two")), (3, text("three")), (4, text("four"))] {
-        for history in [&store, &reference] {
-            history.save(&clip, time, LIMITS).unwrap();
-        }
+        store.save(clip.clone(), time, LIMITS).unwrap();
+        reference.save(clip, time, LIMITS).unwrap();
         hashes.push(Index::from_bytes(store.list().unwrap()).row(16).hash);
     }
     for history in [&store, &reference] {
@@ -364,7 +363,7 @@ fn pasting_moves_the_encrypted_file_and_keeps_the_same_limits_as_copying() {
         (0, 12, Limits { age_ms: 5, ..LIMITS }),
     ] {
         let clip = reference.read(hashes[i]).unwrap();
-        reference.save(&clip, time, limits).unwrap();
+        reference.save(clip, time, limits).unwrap();
         store.promote(hashes[i], time, limits).unwrap();
         assert_eq!(store.list().unwrap(), reference.list().unwrap());
     }
@@ -410,8 +409,8 @@ fn neighbours_are_joined_for_pasting() {
 fn a_newline_in_a_file_name_cannot_stand_in_for_a_missing_clip() {
     let dir = folder("newlines");
     let store = Store::open(&dir, &SECRET).unwrap();
-    store.save(&text("missing"), 1, LIMITS).unwrap();
-    store.save(&text("still here"), 2, LIMITS).unwrap();
+    store.save(text("missing"), 1, LIMITS).unwrap();
+    store.save(text("still here"), 2, LIMITS).unwrap();
     let clips = dir.join("clips");
     std::fs::rename(clips.join("000000000001.clip"), clips.join("other\n000000000001.clip")).unwrap();
 
@@ -436,13 +435,13 @@ fn malformed_index_and_high_timestamps_are_handled_safely() {
     let store = Store::open(&dir, &SECRET).unwrap();
     let high = (1u64 << 48) + 42;
     let clip = text("future clip");
-    store.save(&clip, high, LIMITS).unwrap();
+    store.save(clip.clone(), high, LIMITS).unwrap();
     let reopened = Store::open(&dir, &SECRET).unwrap();
     let index = Index::from_bytes(reopened.list().unwrap());
     let rows = index.search("");
     assert_eq!(rows.len(), 1);
     assert_eq!(index.row(rows[0]).time, high);
-    reopened.save(&clip, high, LIMITS).unwrap();
+    reopened.save(clip.clone(), high, LIMITS).unwrap();
     assert_eq!(reopened.read(index.row(rows[0]).hash).unwrap(), clip);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -458,7 +457,7 @@ fn ten_thousand_clips() {
     let short = Store::open(&staging, &SECRET).unwrap();
     for n in 0..9_999u64 {
         let body = format!("clip number {n} https://example.com/{n} {}", "lorem ipsum dolor ".repeat(n as usize % 20));
-        short.save(&text(&body), 1000 + n, Limits { items: 1, ..LIMITS }).unwrap();
+        short.save(text(&body), 1000 + n, Limits { items: 1, ..LIMITS }).unwrap();
         for file in std::fs::read_dir(staging.join("clips")).unwrap().map(Result::unwrap) {
             std::fs::rename(file.path(), dir.join("clips").join(file.file_name())).unwrap();
         }
@@ -472,7 +471,7 @@ fn ten_thousand_clips() {
     let roomy = Limits { items: 10_000, ..LIMITS };
     time("open and rebuild the index", &mut || drop(Store::open(&dir, &SECRET).unwrap()));
     time("open", &mut || drop(Store::open(&dir, &SECRET).unwrap()));
-    time("save", &mut || store.save(&text("one more"), 90_000, roomy).unwrap());
+    time("save", &mut || store.save(text("one more"), 90_000, roomy).unwrap());
     time("list", &mut || drop(Index::from_bytes(store.list().unwrap())));
     let mut window = ListCursor::default();
     let mut index = Index::from_bytes(window.refresh(&store).unwrap().unwrap());
@@ -488,7 +487,7 @@ fn ten_thousand_clips() {
     let image = Clip {
         kind: Kind::Image, size: (640, 360), text: String::new(), formats: vec![("png".into(), vec![23; 30_000])],
     };
-    store.save(&image, 100_000, roomy).unwrap();
+    store.save(image.clone(), 100_000, roomy).unwrap();
     let hash = Index::from_bytes(store.list().unwrap()).row(16).hash;
     time("read image by hash", &mut || assert_eq!(store.read(hash).unwrap(), image));
     time("read image by row", &mut || {

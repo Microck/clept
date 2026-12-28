@@ -502,8 +502,7 @@ fn write_history() {
             let mut history = TO_WRITE.wait_while(lock(&HISTORY), |h| h.queue.is_empty()).unwrap_or_else(PoisonError::into_inner);
             (history.store.clone().unwrap(), history.queue.pop_front().unwrap())
         };
-        let result = store.save(&copy.clip, copy.time, copy.limits);
-        drop(copy.clip);
+        let result = store.save(copy.clip, copy.time, copy.limits);
         let mut history = lock(&HISTORY);
         history.bytes -= copy.bytes;
         history.pending -= 1;

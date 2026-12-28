@@ -52,10 +52,12 @@ layer Files.InMemFs: Files needs { std.sys.Fs } {
     fn read(name: str) -> std.bytes.Bytes fails { Failed } {
         std.bytes.Bytes.from_vec(std.sys.Fs.read("/h/$name") ?? fail Failed {})
     }
-    fn write(name: str, bytes: [u8]) fails { Failed } {
+    fn write(name: str, mut bytes: [u8]) fails { Failed } {
         std.sys.Fs.make_dir_all("/h/clips") ?? fail Failed {}
         std.sys.Fs.make_dir_all("/h/pins") ?? fail Failed {}
         std.sys.Fs.write_atomic("/h/$name", bytes) ?? fail Failed {}
+        // Like the disk store, leave no plaintext for the caller to depend on.
+        for i in 0..bytes.len() { bytes[i] = 0 }
     }
     fn list(folder: str) -> Vec<str> fails { Failed } {
         [entry.name.clone() for entry in std.sys.Fs.list("/h/$folder") ?? []]
@@ -64,15 +66,21 @@ layer Files.InMemFs: Files needs { std.sys.Fs } {
     fn rename(from: str, to: str) fails { Failed } { std.sys.Fs.rename("/h/$from", "/h/$to") ?? fail Failed {} }
 }
 
+priv fn copy_text(text: str, time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
+    let clip = text_clip(text, "")
+    save(mut clip, time, limits)?
+}
+
 priv fn hash_of(text: str) -> u64 { std.hash.xxh64(text, 1) }
 
 test "newest first, and the same text only once" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("one", ""), 1000, ROOMY)?
-        save(text_clip("two", ""), 2000, ROOMY)?
+        copy_text("one", 1000, ROOMY)?
+        copy_text("two", 2000, ROOMY)?
         assert shown(list()?) == "two|one"
-        save(text_clip("one", "<b>one</b>"), 3000, ROOMY)?
+        let rich = text_clip("one", "<b>one</b>")
+        save(mut rich, 3000, ROOMY)?
         assert shown(list()?) == "one|two"
         assert Files.list("clips")?.len() == 2
         assert Files.read(find_clip(hash_of("one"))?)? == text_clip("one", "<b>one</b>")
@@ -83,15 +91,15 @@ test "limits remove the oldest clips and their files" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
         let three = Limits { items: 3, ..ROOMY }
-        for i in 1..=5 { save(text_clip("clip $i", ""), i * 1000, three)? }
+        for i in 1..=5 { copy_text("clip $i", i * 1000, three)? }
         assert shown(list()?) == "clip 5|clip 4|clip 3"
         assert Files.list("clips")?.len() == 3
 
         let size = text_clip("clip 5", "").len()
-        save(text_clip("clip 6", ""), 6000, Limits { bytes: size * 2, ..ROOMY })?
+        copy_text("clip 6", 6000, Limits { bytes: size * 2, ..ROOMY })?
         assert shown(list()?) == "clip 6|clip 5"
 
-        save(text_clip("clip 7", ""), 6500, Limits { age_ms: 600, ..ROOMY })?
+        copy_text("clip 7", 6500, Limits { age_ms: 600, ..ROOMY })?
         assert shown(list()?) == "clip 7|clip 6"
     }
 }
@@ -99,13 +107,13 @@ test "limits remove the oldest clips and their files" {
 test "pins survive limits, clearing and being copied again" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("keep", ""), 1000, ROOMY)?
+        copy_text("keep", 1000, ROOMY)?
         change([hash_of("keep")], .Pin)?
         let one = Limits { items: 1, ..ROOMY }
-        save(text_clip("a", ""), 2000, one)?
-        save(text_clip("b", ""), 3000, one)?
+        copy_text("a", 2000, one)?
+        copy_text("b", 3000, one)?
         assert shown(list()?) == "b|*keep"
-        save(text_clip("keep", ""), 4000, one)?
+        copy_text("keep", 4000, one)?
         assert shown(list()?) == "*keep|b"
         change([], .Clear)?
         assert shown(list()?) == "*keep"
@@ -118,11 +126,11 @@ test "pins survive limits, clearing and being copied again" {
 test "removing and evicting rows preserves both sides of each gap" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        for i in 1..=7 { save(text_clip("row $i", ""), i * 1000, ROOMY)? }
+        for i in 1..=7 { copy_text("row $i", i * 1000, ROOMY)? }
         change([hash_of("row 1"), hash_of("row 3"), hash_of("row 6")], .Pin)?
         change([hash_of("row 5")], .Remove)?
         assert shown(list()?) == "row 7|*row 6|row 4|*row 3|row 2|*row 1"
-        save(text_clip("row 4", ""), 8000, Limits { items: 2, ..ROOMY })?
+        copy_text("row 4", 8000, Limits { items: 2, ..ROOMY })?
         assert shown(list()?) == "row 4|row 7|*row 6|*row 3|*row 1"
         change([], .Clear)?
         assert shown(list()?) == "*row 6|*row 3|*row 1"
@@ -134,12 +142,13 @@ test "removing and evicting rows preserves both sides of each gap" {
 test "a damaged or missing index comes back from the files, pins and all" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("one", ""), 1000, ROOMY)?
-        save(text_clip("two", ""), 2000, ROOMY)?
+        copy_text("one", 1000, ROOMY)?
+        copy_text("two", 2000, ROOMY)?
         change([hash_of("one")], .Pin)?
         let index = Files.read("index")?
         index.set(40, index.view_of()[40] ^ 255)
-        Files.write("index", index)?
+        let to_write = std.bytes.Bytes.into_vec(move index)
+        Files.write("index", mut to_write)?
         assert shown(list()?) == "two|*one"
         Files.remove("index")?
         assert shown(list()?) == "two|*one"
@@ -149,11 +158,12 @@ test "a damaged or missing index comes back from the files, pins and all" {
 test "opening notices files the index does not know, and rows without files" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("one", ""), 1000, ROOMY)?
+        copy_text("one", 1000, ROOMY)?
         let before = Files.read("index")?
-        save(text_clip("two", ""), 2000, ROOMY)?
+        copy_text("two", 2000, ROOMY)?
         // As if a crash came between writing the clip and writing the index.
-        Files.write("index", before)?
+        let to_write = std.bytes.Bytes.into_vec(move before)
+        Files.write("index", mut to_write)?
         open()?
         assert shown(list()?) == "two|one"
         for name in Files.list("clips")? { Files.remove("clips/$name")? }
@@ -165,8 +175,8 @@ test "opening notices files the index does not know, and rows without files" {
 test "a clock that goes back does not bury the new clip" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("old", ""), 9000, ROOMY)?
-        save(text_clip("new", ""), 5000, ROOMY)?
+        copy_text("old", 9000, ROOMY)?
+        copy_text("new", 5000, ROOMY)?
         assert shown(list()?) == "new|old"
     }
 }
@@ -174,8 +184,8 @@ test "a clock that goes back does not bury the new clip" {
 test "search wants every word, in any case and order" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("Reunión en CÁDIZ mañana", ""), 1000, ROOMY)?
-        save(text_clip("git push origin main", ""), 2000, ROOMY)?
+        copy_text("Reunión en CÁDIZ mañana", 1000, ROOMY)?
+        copy_text("git push origin main", 2000, ROOMY)?
         let index = list()?
         assert search(index, "cádiz REUNIÓN").len() == 1
         assert search(index, "main git").len() == 1
@@ -226,10 +236,10 @@ test "byte limit evicts oldest clips strictly without keeping older small ones" 
         let mid_text = "newest medium 0123456789abcdef"
         let mid = text_clip(mid_text, "")
         let roomy = Limits { items: 10, bytes: big.len() + small.len() + 100, age_ms: 1_000_000 }
-        save(small, 1000, roomy)?
-        save(big, 2000, roomy)?
+        save(mut small, 1000, roomy)?
+        save(mut big, 2000, roomy)?
         let tight = Limits { items: 10, bytes: mid.len() + small.len() + 10, age_ms: 1_000_000 }
-        save(mid, 3000, tight)?
+        save(mut mid, 3000, tight)?
         assert shown(list()?) == mid_text
     }
 }
@@ -237,11 +247,11 @@ test "byte limit evicts oldest clips strictly without keeping older small ones" 
 test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        let clip = text_clip("dup", "")
-        save(clip, 1000, ROOMY)?
+        copy_text("dup", 1000, ROOMY)?
         change([hash_of("dup")], .Pin)?
         // A newer unpinned duplicate left by a crash must not drop the pin.
-        Files.write("clips/0000000007d0.clip", clip)?
+        let duplicate = text_clip("dup", "")
+        Files.write("clips/0000000007d0.clip", mut duplicate)?
         Files.remove("index")?
         open()?
         assert shown(list()?) == "*dup"
@@ -253,11 +263,13 @@ test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" 
 test "a second spelling of a timestamp cannot make repair delete the clip" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
-        save(text_clip("one", ""), 10, ROOMY)?
-        save(text_clip("two", ""), 11, ROOMY)?
+        copy_text("one", 10, ROOMY)?
+        copy_text("two", 11, ROOMY)?
         change([hash_of("two")], .Pin)?
-        Files.write("clips/000000000000000a.clip", b"unrelated")?
-        Files.write("pins/00000000000B.clip", b"unrelated")?
+        let ordinary = b"unrelated"
+        let pinned = b"unrelated"
+        Files.write("clips/000000000000000a.clip", mut ordinary)?
+        Files.write("pins/00000000000B.clip", mut pinned)?
         Files.remove("index")?
         open()?
         assert shown(list()?) == "*two|one"
@@ -270,19 +282,18 @@ test "high timestamps round trip and u64 max does not trap" {
     provide { std.sys.MemFs, Files.InMemFs } {
         open()?
         let high: u64 = 0x0001_0000_0000_002a
-        let clip = text_clip("future", "")
-        save(clip, high, ROOMY)?
+        copy_text("future", high, ROOMY)?
         Files.remove("index")?
         open()?
         let index = list()?
         let rows = search(index, "")
         assert rows.len() == 1
         assert row_at(index, rows[0].to_u64()).time == high
-        save(clip, high, ROOMY)?
-        assert Files.read(find_clip(hash_of("future"))?)? == clip
+        copy_text("future", high, ROOMY)?
+        assert Files.read(find_clip(hash_of("future"))?)? == text_clip("future", "")
 
-        save(text_clip("max", ""), 0xffff_ffff_ffff_ffff, ROOMY)?
-        let after: Option<()> = try save(text_clip("after max", ""), 1000, ROOMY)
+        copy_text("max", 0xffff_ffff_ffff_ffff, ROOMY)?
+        let after: Option<()> = try copy_text("after max", 1000, ROOMY)
         assert after.is_none()
     }
 }

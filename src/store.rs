@@ -9,7 +9,7 @@ use crate::files::{Files, Revision, Secret};
 unsafe extern "C" {
     // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
     fn clept_open(files: u64) -> i64;
-    fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
+    fn clept_save(files: u64, clip: *mut u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_repair(files: u64, index: *const u8, len: usize, out: u64) -> i64;
     fn clept_read(files: u64, hash: u64, out: u64) -> i64;
@@ -118,12 +118,22 @@ impl Clip {
         out
     }
 
-    fn to_bytes(&self) -> Option<Vec<u8>> {
+    fn into_bytes(self) -> Option<Vec<u8>> {
         let format_count = u16::try_from(self.formats.len()).ok()?;
         let text = &self.text[..self.text.floor_char_boundary(Self::TEXT_MAX)];
-        let mut out = Vec::with_capacity(
-            20 + text.len() + self.formats.iter().map(|(n, d)| 10 + n.len() + d.len()).sum::<usize>(),
-        );
+        // Build only the part before the largest payload separately, then prepend it
+        // to that buffer. Screenshots usually need just a few extra bytes.
+        let mut total = 20 + text.len();
+        let mut prefix = total;
+        let (mut largest, mut longest) = (0, 0);
+        for (i, (name, data)) in self.formats.iter().enumerate() {
+            total += 10 + name.len();
+            if i == 0 || data.len() > longest {
+                (largest, longest, prefix) = (i, data.len(), total);
+            }
+            total += data.len();
+        }
+        let mut out = Vec::with_capacity(prefix);
         out.extend(b"CLP1");
         out.extend([self.kind as u8, 0]);
         out.extend(format_count.to_le_bytes());
@@ -131,12 +141,18 @@ impl Clip {
         out.extend(self.size.1.to_le_bytes());
         out.extend((text.len() as u32).to_le_bytes());
         out.extend(text.as_bytes());
-        for (name, data) in &self.formats {
+        for (i, (name, mut data)) in self.formats.into_iter().enumerate() {
             let name_len = u16::try_from(name.len()).ok()?;
             out.extend(name_len.to_le_bytes());
             out.extend((data.len() as u64).to_le_bytes());
             out.extend(name.as_bytes());
-            out.extend(data);
+            if i == largest {
+                data.reserve_exact(total - longest);
+                data.splice(..0, out);
+                out = data;
+            } else {
+                out.extend_from_slice(&data);
+            }
         }
         Some(out)
     }
@@ -375,12 +391,11 @@ impl Store {
         self.locked(|files| call(&raw mut *files as u64))
     }
 
-    pub fn save(&self, clip: &Clip, time: u64, limits: Limits) -> Result<(), Error> {
-        let bytes = clip.to_bytes().ok_or(Error::BadClip)?;
-        let save = |files| unsafe {
-            clept_save(files, bytes.as_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
-        };
-        self.call(|files| check(save(files))).map(drop)
+    pub fn save(&self, clip: Clip, time: u64, limits: Limits) -> Result<(), Error> {
+        let mut bytes = clip.into_bytes().ok_or(Error::BadClip)?;
+        self.call(|files| check(unsafe {
+            clept_save(files, bytes.as_mut_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
+        })).map(drop)
     }
 
     /// Move a pasted item to the front without reading or rewriting its contents.

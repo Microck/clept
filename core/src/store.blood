@@ -33,7 +33,8 @@ pub struct Failed {}
 pub service Files {
     fn read(name: str) -> std.bytes.Bytes fails { Failed }
     /// All of the file or nothing: one that stops halfway leaves the old file as it was.
-    fn write(name: str, bytes: [u8]) fails { Failed }
+    /// The host may encrypt the bytes in place. Finish using them before writing.
+    fn write(name: str, mut bytes: [u8]) fails { Failed }
     /// The names in a folder, without the folder.
     fn list(folder: str) -> Vec<str> fails { Failed }
     /// A file that is already gone is done.
@@ -157,11 +158,16 @@ fn new_index(capacity: u64) -> std.bytes.Bytes {
     index
 }
 
-fn write_index(mut index: std.bytes.Bytes, count: u64) needs { Files } fails { Failed } {
+fn finish_index(mut index: std.bytes.Bytes, count: u64) {
     let checksum = std.hash.xxh64(index.view_range(INDEX_HEAD, index.len()), 0)
     index.put_u32_le(4, count.to_u32())
     index.put_u64_le(8, checksum)
-    Files.write("index", index)?
+}
+
+fn write_index(move index: std.bytes.Bytes, count: u64) needs { Files } fails { Failed } {
+    finish_index(mut index, count)
+    let bytes = std.bytes.Bytes.into_vec(move index)
+    Files.write("index", mut bytes)?
 }
 
 /// When each clip file is from and whether it is pinned, newest first.
@@ -205,7 +211,10 @@ fn rebuild() -> std.bytes.Bytes needs { Files } fails { Failed } {
         push_row(mut index, clip, time, bytes.len(), pinned)
         count += 1
     }
-    write_index(mut index, count)?
+    finish_index(mut index, count)
+    // The caller needs the rebuilt index after the host encrypts its copy.
+    let stored = std.bytes.Bytes.into_vec(index.clone())
+    Files.write("index", mut stored)?
     index
 }
 
@@ -262,20 +271,20 @@ fn position(index: [u8], hash: u64, time: u64) -> (u64, Option<Row>) fails { Fai
 }
 
 /// A fresh copy may have different formatting even when its text is the same.
-pub fn save(bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
+pub fn save(mut bytes: [u8], time: u64, limits: Limits) needs { Files } fails { Failed, BadClip } {
     let clip = parse_clip(bytes)?
     let index = load()?
     let (newest, previous) = position(index, clip.hash, time)?
     let pinned = if previous is .Some(row) { row.pinned } else { false }
     let new_name = clip_name(pinned, newest)
-    Files.write(new_name, bytes)?
+    let next = new_index(index.len() + ROW + PREVIEW_MAX + SEARCH_MAX)
+    push_row(mut next, clip, newest, bytes.len(), pinned)
+    Files.write(new_name, mut bytes)?
     if previous is .Some(row) {
         let old_name = name_of(row)
         if old_name != new_name { let _ = try Files.remove(old_name) }
     }
-    let next = new_index(index.len() + ROW + PREVIEW_MAX + SEARCH_MAX)
-    push_row(mut next, clip, newest, bytes.len(), pinned)
-    keep_others(index, mut next, limits)?
+    keep_others(index, move next, limits)?
 }
 
 /// A paste changes only the time. Reuse the current formats and pin, and leave
@@ -288,11 +297,11 @@ pub fn promote(hash: u64, time: u64, limits: Limits) needs { Files } fails { Fai
     let next = new_index(index.len())
     next.push_bytes(index.view_range(row.at, row.end))
     next.put_u64_le(INDEX_HEAD, newest)
-    keep_others(index, mut next, limits)?
+    keep_others(index, move next, limits)?
 }
 
 /// The first row is already in place. Pinned clips count against no limit.
-fn keep_others(index: [u8], mut next: std.bytes.Bytes, limits: Limits) needs { Files } fails { Failed } {
+fn keep_others(index: [u8], move next: std.bytes.Bytes, limits: Limits) needs { Files } fails { Failed } {
     let first = row_at(next, INDEX_HEAD)
     let kept: u64 = 1
     let items: u64 = if first.pinned { 0 } else { 1 }
@@ -329,7 +338,7 @@ fn keep_others(index: [u8], mut next: std.bytes.Bytes, limits: Limits) needs { F
         kept += 1
     }
     next.push_bytes(index[from..])
-    write_index(mut next, kept)?
+    write_index(move next, kept)?
 }
 
 @derive(Copy)
@@ -382,7 +391,7 @@ pub fn change(hashes: [u64], what: Change) needs { Files } fails { Failed, Missi
         index.copy_within(end, from, tail)
         index.truncate(end + tail)
     }
-    if changed { write_index(mut index, count.to_u64())? }
+    if changed { write_index(move index, count.to_u64())? }
     if stuck is .Some(why) { fail why }
     if !pending.is_empty() { fail Missing { hash: pending.items()[0] } }
 }

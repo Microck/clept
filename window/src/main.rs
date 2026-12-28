@@ -1486,7 +1486,7 @@ mod tests {
         let store = Store::memory();
         let save = |name: &str| {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
-            store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
+            store.save(clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
         };
         save("apple");
         save("pear");
@@ -1523,7 +1523,7 @@ mod tests {
         for i in 0..60 {
             let text = format!("item {i}");
             let clip = Clip { kind: Kind::Text, size: (0, 0), formats: vec![("text".into(), text.as_bytes().to_vec())], text };
-            store.save(&clip, 1, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
+            store.save(clip, 1, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
         }
         let text = rune::text::TextSystem::for_window(super::FONTS, ("Inter", "ui-monospace"));
         let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (560.0, 240.0), Env::new(false, 1.75), text);
@@ -1559,7 +1559,7 @@ mod tests {
         list.state.hide();
         list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
         let clip = Clip { kind: Kind::Text, size: (0, 0), formats: vec![("text".into(), b"new".to_vec())], text: "new".into() };
-        store.save(&clip, 2, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
+        store.save(clip, 2, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         list.frame(0.016);
         assert_eq!(list.state.row(0).preview, "new");
@@ -1572,7 +1572,7 @@ mod tests {
         let store = Store::memory();
         for name in ["apple", "pear"] {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
-            store.save(&clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
+            store.save(clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
         }
         list.state.replace_list(Index::from_bytes(store.list().unwrap()));
         list.update(|s, tx| {
@@ -1604,7 +1604,7 @@ mod tests {
         let store = Store::memory();
         for name in ["apple", "apricot", "pear"] {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
-            store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
+            store.save(clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
         }
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
@@ -1638,7 +1638,7 @@ mod tests {
         let mut first = None;
         for name in ["apple", "pear", "plum"] {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
-            store.save(&clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
+            store.save(clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
             list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
             list.frame(0.0);
             let key = super::row_key(list.state.row(0).hash);
@@ -1706,7 +1706,7 @@ mod tests {
             let store = Store::memory();
             for name in ["one", "two", "three"] {
                 let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
-                store.save(&clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+                store.save(clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
             }
             list.state.replace_list(Index::from_bytes(store.list().unwrap()));
             list.frame(0.0);
@@ -1768,7 +1768,7 @@ mod tests {
         let store = Store::memory();
         for label in ["off screen 文", "보이는", "見える", "plain", "café"] {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: label.into(), formats: vec![("text".into(), label.into())] };
-            store.save(&clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
+            store.save(clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
         }
         let index = Index::from_bytes(store.list().unwrap());
         let two = super::FIELD_HEIGHT + 1.0 + super::ROW_HEIGHT * 2.0;
@@ -1784,7 +1784,7 @@ mod tests {
     fn preparing_the_mac_list_lays_out_real_rows_without_requesting_pictures() {
         let store = Store::memory();
         let picture = Clip { kind: Kind::Image, size: (4, 4), text: String::new(), formats: vec![("png".into(), vec![1])] };
-        store.save(&picture, 1, Limits { items: 10, bytes: 4096, age_ms: 60_000 }).unwrap();
+        store.save(picture, 1, Limits { items: 10, bytes: 4096, age_ms: 60_000 }).unwrap();
         let bytes = store.list().unwrap();
         std::thread::spawn(move || {
             let mut list = super::prepare_layout(bytes, (640, 320));
@@ -1803,7 +1803,7 @@ mod tests {
         for i in 1..=12 {
             let mut image = clip.clone();
             image.formats[0].1.push(i);
-            store.save(&image, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+            store.save(image, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
         }
         // A newly started picker can receive the shortcut before its first layout.
         let mut list = Runtime::new(History::new(Box::new(|| ())), view, (1120.0, 240.0), Env::default());

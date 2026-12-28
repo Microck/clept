@@ -7,7 +7,7 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chacha20poly1305::aead::{AeadInOut, Generate, KeyInit, inout::InOutBuf};
+use chacha20poly1305::aead::{AeadInOut, Generate, KeyInit};
 use chacha20poly1305::{Key, Tag, XChaCha20Poly1305, XNonce};
 
 /// A nonce goes before the encrypted bytes and a tag after them.
@@ -116,20 +116,20 @@ impl Files {
         }
     }
 
-    fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn write(&mut self, name: &str, bytes: &mut [u8]) -> Result<(), Error> {
         match self {
             Files::Folder(folder) => {
                 let nonce = XNonce::generate();
-                let mut sealed = vec![0; SEALED + bytes.len()];
-                let (head, rest) = sealed.split_at_mut(NONCE);
-                head.copy_from_slice(&nonce);
-                let (body, tag) = rest.split_at_mut(bytes.len());
-                let buffer = InOutBuf::new(bytes, body).expect("same length as the plaintext");
-                tag.copy_from_slice(&folder.cipher.encrypt_inout_detached(&nonce, &[], buffer).map_err(|_| ErrorKind::InvalidInput)?);
+                let tag = folder.cipher.encrypt_inout_detached(&nonce, &[], bytes.into()).map_err(|_| ErrorKind::InvalidInput)?;
                 // Moved into place once it is all there. One name is enough while the lock is held,
                 // and a crash leaves at most one of them behind.
                 let half = folder.dir.join("half-written");
-                fs::write(&half, sealed)?;
+                {
+                    let mut file = File::create(&half)?;
+                    file.write_all(&nonce)?;
+                    file.write_all(bytes)?;
+                    file.write_all(&tag)?;
+                }
                 fs::rename(half, folder.dir.join(name))
             }
             Files::Memory(files) => {
@@ -242,8 +242,8 @@ unsafe extern "C" fn clept_files_read(files: &mut Files, name: *const u8, name_l
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn clept_files_write(files: &mut Files, name: *const u8, name_len: usize, data: *const u8, len: usize) -> i64 {
-    done(unsafe { files.write(text(name, name_len), bytes(data, len)) })
+unsafe extern "C" fn clept_files_write(files: &mut Files, name: *const u8, name_len: usize, data: *mut u8, len: usize) -> i64 {
+    done(unsafe { files.write(text(name, name_len), output(data, len)) })
 }
 
 #[unsafe(no_mangle)]
