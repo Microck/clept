@@ -12,7 +12,7 @@ $tool = (Get-Content "$PSScriptRoot/tools.json" -Raw | ConvertFrom-Json -AsHasht
 foreach ($file in $tool.files.Keys) {
     [IO.File]::WriteAllText((Join-Path $env:CLEPT_DIR (Split-Path $file -Leaf)), $tool.files[$file].Replace('{items}', '500'))
 }
-Expand-Archive "$env:RUNNER_TEMP\settings-study\stock.zip" -DestinationPath $work
+Expand-Archive bench-package/clept.zip -DestinationPath $work
 $timer = (Resolve-Path bench-package/clept-bench.exe).Path
 
 function Get-CleptProcess {
@@ -48,31 +48,36 @@ try {
     & $timer display 1920x1080
     if ($LASTEXITCODE) { throw 'Display setup failed' }
     Start-CleptProfile
-    Get-CimInstance Win32_Processor | Format-Table Name, NumberOfLogicalProcessors
-    & $timer fill 500 300
+    Write-CleptMemory 'empty'
+    & $timer fill 50 300
     if ($LASTEXITCODE) { throw 'Copy failed' }
-    Start-Sleep 10
+    Start-Sleep 5
+    Write-CleptMemory 'filled'
     Stop-CleptProfile
-    $series = @('stock','text','both','fold', 'text','fold','stock','both',
-                'fold','both','text','stock', 'both','stock','fold','text')
-    foreach ($variant in $series) {
-        Expand-Archive "$env:RUNNER_TEMP\settings-study\$variant.zip" -DestinationPath $work -Force
-        Write-Host "Series $variant"
-        Start-CleptProfile
-        Write-CleptMemory $variant
-        function Measure-StudySeries([string]$metric, [int]$count, [object[]]$options) {
-            $samples = & $timer $metric @options
-            if ($LASTEXITCODE) { throw "$metric failed" }
-            $samples | ForEach-Object { Write-Host "$metric $_" }
-            $rows = @($samples | ForEach-Object { $_ | ConvertFrom-Json })
-            if ($rows.Count -ne $count -or ($rows | Where-Object {
-                $null -eq $_.drawn_ms -or $_.escapes -ne 1 -or $_.top -notlike 'clept-window.exe/*'
-            })) { throw "Could not verify every $metric of $variant" }
-        }
-        Measure-StudySeries 'open' 21 @($tool.keys, 21, "$work\open.bmp")
-        Measure-StudySeries 'search' 11 @($tool.keys, $tool.focus, 11, 500, "$work\search.bmp")
-        Stop-CleptProfile
-    }
+    Start-CleptProfile
+    Write-CleptMemory 'restarted'
+    & $timer open $tool.keys 5 "$work\open.bmp"
+    if ($LASTEXITCODE) { throw 'Open failed' }
+    Write-CleptMemory 'dismissed'
+    & $timer search $tool.keys $tool.focus 3 50 "$work\search.bmp"
+    if ($LASTEXITCODE) { throw 'Search failed' }
+    Write-CleptMemory 'searched'
+    Start-Sleep 12
+    Write-CleptMemory 'rested'
+    Start-Sleep 48
+    Write-CleptMemory 'idle'
+    & $timer open $tool.keys 3 "$work\reopen.bmp"
+    if ($LASTEXITCODE) { throw 'Reopen failed' }
+    Write-CleptMemory 'reopened'
+    # Compare reopening the retained window with launching the same window from scratch.
+    $picker = Get-CleptProcess | Where-Object ProcessName -eq 'clept-window'
+    if (!$picker) { throw 'No picker to close' }
+    $picker | Stop-Process -Force
+    if (!$picker.WaitForExit(10000)) { throw 'Picker did not close' }
+    Write-CleptMemory 'tray-only'
+    & $timer open $tool.keys 3 "$work\relaunch.bmp"
+    if ($LASTEXITCODE) { throw 'Relaunch failed' }
+    Write-CleptMemory 'relaunched'
 } finally {
     Stop-CleptProfile
 }
