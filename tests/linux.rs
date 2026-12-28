@@ -543,11 +543,12 @@ fn a_new_copy_has_its_own_privacy_hint() {
     assert_eq!(run.newest(1).text, "public");
 }
 
-/// A red and a blue pixel.
+/// A red and a blue pixel, with metadata that must survive a paste.
 fn png() -> Vec<u8> {
     let mut file = Vec::new();
     let mut encoder = png::Encoder::new(&mut file, 2, 1);
     encoder.set_color(png::ColorType::Rgb);
+    encoder.add_itxt_chunk("Description".into(), "赤と青".into()).unwrap();
     encoder.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
     file
 }

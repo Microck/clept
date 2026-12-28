@@ -29,6 +29,9 @@ pub fn decoder(png: &[u8]) -> Option<png::Reader<std::io::Cursor<&[u8]>>> {
 
 fn read_png(png: &[u8], transform: png::Transformations) -> Option<png::Reader<std::io::Cursor<&[u8]>>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    // The original PNG keeps its metadata. Reading dimensions or pixels needn't unpack it.
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(transform);
     let reader = decoder.read_info().ok()?;
     let info = reader.info();
