@@ -416,7 +416,12 @@ impl History {
         }
         self.picked = at.min(self.index.matches().len() - 1);
         tx.instant();
-        tx.scroll_into_view(row_key(self.row(self.picked).hash));
+        if self.picked == 0 {
+            // A search or reopen must also clear the fractional scroll left by the wheel.
+            tx.scroll_to_y("list", 0.0);
+        } else {
+            tx.scroll_into_view(row_key(self.row(self.picked).hash));
+        }
     }
 
     /// The row that a window's height of rows away is, going through `rows`.
@@ -917,6 +922,8 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
     let rows = col()
         .key("rows")
+        // Snap the rows together so the CPU painter can draw text and fills at whole pixels.
+        .paint_contained_self()
         .role("listbox")
         .label("History")
         .w_full()
@@ -1490,6 +1497,40 @@ mod tests {
         assert_eq!(list.state.index.matches().len(), 3);
         assert_eq!(list.state.row(0).preview, "pineapple");
         assert!(list.state.query.text.is_empty());
+    }
+
+    #[test]
+    fn reopening_after_a_search_paints_the_same_rows_at_fractional_scale() {
+        use rune::render::cpu_boot::{Scene, Target, paint};
+
+        let store = Store::memory();
+        for i in 0..60 {
+            let text = format!("item {i}");
+            let clip = Clip { kind: Kind::Text, size: (0, 0), formats: vec![("text".into(), text.as_bytes().to_vec())], text };
+            store.save(&clip, 1, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
+        }
+        let text = rune::text::TextSystem::for_window(super::FONTS, ("Inter", "ui-monospace"));
+        let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (560.0, 240.0), Env::new(false, 1.75), text);
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        let open = |list: &mut Runtime<History>| {
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
+            list.frame(0.0);
+            let core = list.core();
+            let (w, h) = (980, 420);
+            let mut pixels = vec![0; (w * h * 4) as usize];
+            let scene = Scene::new(&core.instances, &core.text.atlas, &core.images, (w, h), [0.0; 4])
+                .spatial_nodes(core.spatial_nodes());
+            paint(&scene, &mut Target::new(&mut pixels, w, h), 1).unwrap();
+            pixels
+        };
+        let first = open(&mut list);
+        list.update(|s, tx| s.move_to(2, tx));
+        list.frame(0.016);
+        list.paste("item 4");
+        list.frame(0.016);
+        list.state.hide();
+        let reopened = open(&mut list);
+        assert!(first == reopened);
     }
 
     #[test]
