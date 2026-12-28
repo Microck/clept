@@ -1,0 +1,188 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -28,3 +28,12 @@
+ /// What Linux desktops know Clept by: its desktop file, its windows, and its name on the bus.
+ #[cfg(target_os = "linux")]
+ pub const ID: &str = "io.github.microck.clept";
++
++pub fn point(stage: &str) {
++    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
++    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) },0);
++    let elapsed = |v: libc::timeval| v.tv_sec*1_000_000 + v.tv_usec;
++    eprintln!("event {} {micros} {stage} {} {} {} {} {} {}",std::process::id(), elapsed(usage.ru_utime),elapsed(usage.ru_stime),
++              usage.ru_minflt,usage.ru_majflt,usage.ru_nvcsw,usage.ru_nivcsw);
++}
+diff --git a/src/linux/hotkey.rs b/src/linux/hotkey.rs
+--- a/src/linux/hotkey.rs
++++ b/src/linux/hotkey.rs
+@@ -357,7 +357,7 @@
+         let mut released = 0;
+         loop {
+             match events.wait_for_event().map_err(Error::other)? {
+-                Event::KeyPress(press) if press.time != released => on_press(),
++                Event::KeyPress(press) if press.time != released => { clept::point("hotkey"); on_press(); },
+                 Event::KeyRelease(release) => released = release.time,
+                 _ => {}
+             }
+diff --git a/src/tray.rs b/src/tray.rs
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -312,6 +312,7 @@
+ /// Answers the id of the window's process.
+ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
+     let (process, is_new) = picker.load()?;
++    clept::point("child");
+     if is_new {
+         // Looking up every open program's name and counting files is only needed for settings.
+         picker.send(ToWindow::Settings(preferences()))?;
+@@ -335,7 +336,9 @@
+     let try_show = || {
+         let mut picker = lock(&PICKER);
+         let process = load_window(&mut picker)?;
++    clept::point("loaded");
+         let page = page(process);
++    clept::point("spot");
+         if page == Page::Settings {
+             picker.send(panel())?;
+         }
+diff --git a/window/src/main.rs b/window/src/main.rs
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -290,6 +290,7 @@
+     }
+ 
+     fn replace_list(&mut self, index: Index) {
++    clept::point("list");
+         if !self.open {
+             self.query.clear();
+         }
+@@ -319,6 +320,7 @@
+             ToWindow::Preview { request, preview } => {
+                 // The window may have closed since, or shown so many others that this one is gone.
+                 let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.request == request) else { return false };
++    clept::point("preview");
+                 asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+             }
+             ToWindow::Settings(panel) => {
+@@ -338,6 +340,7 @@
+                 #[cfg(target_os = "macos")]
+                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                 self.open = true;
++    clept::point("open");
+                 let filtered = !self.query.text.is_empty();
+                 self.query.clear();
+                 self.query.focused = true;
+@@ -363,6 +366,15 @@
+     }
+ 
+     fn hide(&mut self) {
++        static MARKS: std::sync::Once = std::sync::Once::new();
++        MARKS.call_once(|| {
++            let since = Instant::now();
++            let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
++            for (name,t) in rune::marks::marks() {
++                eprintln!("mark {} {} {name}", std::process::id(), at - since.saturating_duration_since(t).as_micros());
++            }
++        });
++        clept::point("hide");
+         self.open = false;
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
+@@ -687,6 +699,7 @@
+ }
+ 
+ fn view(s: &History, cx: &mut Cx<History>) -> El {
++    clept::point("view");
+     let (width, height) = cx.window_size();
+     s.size.set((width, height));
+     let dark = cx.system_dark();
+@@ -1156,6 +1169,7 @@
+ /// Follows the tray until its pipe closes.
+ #[cfg(not(target_os = "macos"))]
+ fn listen(window: AppHandle<History>) {
++    clept::point("listen");
+     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
+     #[cfg(target_os = "linux")]
+     let hosted = linux::List::start();
+@@ -1171,7 +1185,9 @@
+                 ToWindow::Settings(ref panel) => *height = panel.settings.size.1,
+                 ToWindow::List(bytes) => {
+                     let index = Index::from_bytes(bytes);
++    clept::point("received");
+                     linux::preload_text(font_sample(&index, (*height).into()));
++    clept::point("sample");
+                     first_height = None;
+                     window.update(move |s, _| s.replace_list(index));
+                     continue;
+@@ -1196,6 +1212,7 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++    clept::point("placed");
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+@@ -1205,6 +1222,7 @@
+                     return changed;
+                 }
+                 list.open();
++    clept::point("send");
+             }
+         }
+         changed
+@@ -1237,6 +1255,8 @@
+ }
+ 
+ fn main() {
++    clept::point("main");
++    rune::marks::mark("start");
+     #[cfg(target_os = "macos")]
+     clept::mac::run(run, |bytes, size| {
+         drop(prepare_layout(bytes, size));
+@@ -1328,7 +1348,9 @@
+         // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
+         // would follow a pointer that no longer holds it.
+         .pointer_dispatch(PointerDispatch::Immediate)
++        .on_frame_drawn(|rt| if rt.state.open { clept::point("drawn"); })
+         .on_focus(|s, focused, _| {
++            if focused { clept::point("keys"); }
+             if !focused {
+                 s.lost_keyboard();
+             }
+diff --git a/window/src/linux.rs b/window/src/linux.rs
+--- a/window/src/linux.rs
++++ b/window/src/linux.rs
+@@ -102,6 +102,7 @@
+     std::thread::spawn(move || {
+         // Rune loads the system ICU library on the first complex word break.
+         drop(rune::text::segmenter::words(&sample));
++    clept::point("words");
+         if emoji {
+             blobs::preload_paths(fontconfig::family_files(SYMBOL_FAMILIES));
+             if let Some((_, paths)) = fontconfig::emoji() {
+@@ -230,6 +231,7 @@
+ pub fn keep_place(list: &WindowHandle) {
+     let Ok(RawWindowHandle::Xcb(window)) = list.with_raw_handle(|h| h.as_raw()) else { return };
+     let id = window.window.get();
++    clept::point("window");
+     let placed = list.with_raw_display_handle(|handle| -> Result<(), Box<dyn std::error::Error>> {
+         let RawDisplayHandle::Xcb(display) = handle.as_raw() else { return Ok(()) };
+         // The display owns the connection for the duration of this callback.
+@@ -237,10 +239,14 @@
+         let (name, kind) = (AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS);
+         // ICCCM 4.1.2.3. Keep all 18 words of Rune's hints, setting just USPosition.
+         let reply = x.get_property(false, id, name, kind, 0, 18)?.reply()?;
++    clept::point("hint");
+         let mut hints: Vec<_> = reply.value32().ok_or("no size hints")?.collect();
+         if hints.len() != 18 { return Err("invalid size hints".into()) }
+         hints[0] |= 1;
+-        Ok(x.change_property32(PropMode::REPLACE, id, name, kind, &hints)?.check()?)
++    clept::point("pos");
++        x.change_property32(PropMode::REPLACE, id, name, kind, &hints)?.check()?;
++        clept::point("hinted");
++        Ok(())
+     });
+     if let Ok(Err(why)) = placed {
+         eprintln!("clept-window: the window manager chooses the place of the list: {why}");
