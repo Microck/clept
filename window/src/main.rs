@@ -1330,7 +1330,16 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
         // Without waiting for the next frame. A tap on an edge could be over by then, and the edge
         // would follow a pointer that no longer holds it.
         .pointer_dispatch(PointerDispatch::Immediate)
-        .on_focus(|s, focused, _| if !focused { s.lost_keyboard() });
+        .on_focus(|s, focused, _| {
+            if !focused {
+                s.lost_keyboard();
+            }
+            // AppKit can hold the painted panel until the run loop goes idle.
+            #[cfg(target_os = "macos")]
+            if focused && s.open {
+                rune_host::platform::macos::flush_present_transaction();
+            }
+        });
     #[cfg(target_os = "macos")]
     let app = app
         .script_fallback(*b"Hani", HAN_FONT)
