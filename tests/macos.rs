@@ -122,14 +122,19 @@ impl Running {
         }
         // The folder's own name is another one, and Finder's paths have that.
         let dir = dir.canonicalize().unwrap();
-        until("the Clept before this one to end", || clept_process().is_none().then_some(()));
-        let clept = clept().env("CLEPT_DIR", &dir).spawn().unwrap();
+        let clept = Self::launch(&dir);
+        Running { _turn: turn, clept, pasteboard: NSPasteboard::generalPasteboard(), dir }
+    }
+
+    fn launch(dir: &Path) -> Child {
+        until("the Clept before this one to end", || process(&["-x", "clept"]).is_none().then_some(()));
+        let clept = clept().env("CLEPT_DIR", dir).spawn().unwrap();
         until("the menu process", || (clept_process()? == clept.id() as i32).then_some(()));
         // The menu bar item is created only after the history and its shortcut are ready.
         until("the menu bar item", || windows().into_iter().find(|window| {
             window.process == clept.id() as i32 && window.layer != 0 && window.place.size.height < 100.0
         }));
-        Running { _turn: turn, clept, pasteboard: NSPasteboard::generalPasteboard(), dir }
+        clept
     }
 
     fn copy(&self, types: &[(&str, &[u8])]) {
@@ -262,12 +267,11 @@ fn process(args: &[&str]) -> Option<i32> {
 }
 
 fn clept_process() -> Option<i32> {
-    process(&["-x", "clept"])
+    process(&["-P", &std::process::id().to_string(), "-x", "clept"])
 }
 
 fn window_process() -> Option<i32> {
-    let parent = process(&["-P", &std::process::id().to_string(), "-x", "clept"])?;
-    process(&["-P", &parent.to_string(), "-f", "/Contents/MacOS/clept picker$"])
+    process(&["-P", &clept_process()?.to_string(), "-f", "/Contents/MacOS/clept picker$"])
 }
 
 fn is_panel(window: &Window, process: i32) -> bool {
@@ -394,6 +398,29 @@ impl Drop for Field {
 }
 
 // ---- the tests -------------------------------------------------------------------
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn saved_clips_prepare_a_hidden_picker_that_exits_when_unused() {
+    let mut run = Running::start(Some(Settings { paste: false, at_cursor: false, ..Settings::default() }));
+    run.copy_text("saved");
+    run.newest(1);
+    run.clept.kill().unwrap();
+    run.clept.wait().unwrap();
+    run.clept = Running::launch(&run.dir);
+    let picker = until("the hidden picker", window_process);
+    run.copy_text("new");
+    run.newest(2);
+    wait(3_000);
+    assert_eq!(window_process(), Some(picker));
+    assert!(!windows().iter().any(|w| w.process == picker));
+    until("the unused picker to exit", || window_process().is_none().then_some(()));
+    hotkey();
+    assert_ne!(window_process(), Some(picker));
+    press(&[DOWN, RETURN]);
+    until_closed();
+    run.until_text("saved");
+}
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
@@ -769,6 +796,7 @@ fn a_history_in_memory_leaves_no_file() {
     wait(400);
     run.copy_text("something else");
     wait(400);
+    assert!(window_process().is_none());
     pick(&[DOWN, RETURN]);
     run.until_text("hunter2");
     assert!(!run.dir.join("history").exists());

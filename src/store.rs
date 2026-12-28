@@ -346,6 +346,8 @@ impl Index {
 /// The clips, in a folder or in memory. Any number of threads and processes may use the same folder.
 pub struct Store {
     files: Mutex<Files>,
+    /// What startup found, before the clipboard thread can save a new copy.
+    pub(crate) opened_with_clips: bool,
 }
 
 /// One per window. A replacement window always gets a complete list.
@@ -386,8 +388,8 @@ impl Store {
     }
 
     fn with(files: Files) -> Result<Store, Error> {
-        let store = Store { files: Mutex::new(files) };
-        store.call(|files| check(unsafe { clept_open(files) }))?;
+        let mut store = Store { files: Mutex::new(files), opened_with_clips: false };
+        store.opened_with_clips = store.call(|files| check(unsafe { clept_open(files) }))? != 0;
         Ok(store)
     }
 

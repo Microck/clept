@@ -67,7 +67,7 @@ from the key press until the list is drawn, half of the presses were faster than
 | ryzen 5 5600x, windows 10 | 33 ms | 46 ms | 14.7 MB |
 | core i7-1355u laptop, windows 11 | 33 ms | 47 ms | 14.2 MB |
 
-on windows and linux, a second process draws the windows on the cpu. it stays ready for 15 seconds after both windows close, then exits to free memory. if you snoozed delete prompts it stays until the snooze ends. on wayland it stays connected between uses. on macos, the menu bar app creates the panel on the first shortcut and releases it after the same idle period.
+a second process draws the windows on the cpu. it stays ready for 15 seconds after startup or after both windows close, then exits to free memory. if you snoozed delete prompts it stays until the snooze ends. on wayland it stays connected between uses. on macos, clept prepares the hidden list at startup only if you have saved clips. with an empty history, the process starts when a window opens.
 
 on X11, clept lets Xlib reuse the system's Compose key table between opens in your session's runtime directory. custom Compose files and cache settings keep working as configured.
 

@@ -394,17 +394,20 @@ impl Tray {
         // Where macOS wants a program's data.
         let data = std::env::home_dir().map(|home| home.join("Library/Application Support"));
         let Some(first_run) = tray::start(data) else { return false };
+        // Know which app to ignore before the clipboard thread can see its first copy.
+        self.watch();
+        hotkey::listen();
+        tray::set_hotkey();
+        if tray::store().opened_with_clips {
+            std::thread::spawn(tray::prepare_picker);
+        }
         // A copy lasts only until the next one. Set the priority before starting:
         // changing it on an already running Rust thread left it at the default.
         // The block captures no state and runs entirely on the clipboard thread.
         let worker = unsafe { NSThread::initWithBlock(NSThread::alloc(), &RcBlock::new(clipboard::run)) };
         worker.setQualityOfService(NSQualityOfService::UserInitiated);
         worker.start();
-        hotkey::listen();
-        // The menu already owns the event loop. Open a picker session only on demand.
-        tray::set_hotkey();
         self.show_icon();
-        self.watch();
         if tray::hotkey_works() && first_run {
             // It names the hotkey, so the list would only say the same again.
             if !palette::offer() {

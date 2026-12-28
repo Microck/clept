@@ -167,17 +167,18 @@ test "a damaged or missing index comes back from the files, pins and all" {
 
 test "opening notices files the index does not know, and rows without files" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        open()?
+        assert open()? == 0
         copy_text("one", 1000, ROOMY)?
+        assert open()? == 1
         let before = Files.read("index")?
         copy_text("two", 2000, ROOMY)?
         // As if a crash came between writing the clip and writing the index.
         let to_write = std.bytes.Bytes.into_vec(move before)
         Files.write("index", mut to_write)?
-        open()?
+        assert open()? == 2
         assert shown(list()?) == "two|one"
         for name in names("clips") { Files.remove("clips/$name")? }
-        open()?
+        assert open()? == 0
         assert shown(list()?) == ""
     }
 }

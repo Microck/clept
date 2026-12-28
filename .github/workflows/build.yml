@@ -142,6 +142,7 @@ jobs:
           cargo test --release --locked --test macos -- --ignored --test-threads=1 \
             quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row \
             copies_are_kept_and_put_back a_history_in_memory_leaves_no_file \
+            saved_clips_prepare_a_hidden_picker_that_exits_when_unused \
             the_shortcut_reopens_after_the_hidden_window_exits losing_the_picker_during_recording_restores_the_shortcut
 
   linux:

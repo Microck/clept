@@ -149,6 +149,15 @@ pub fn picker_process() -> Option<u32> {
     lock(&PICKER).process()
 }
 
+/// A shortcut can get here first. The Mac picker prepares the first page as it reads it.
+#[cfg(target_os = "macos")]
+pub fn prepare_picker() {
+    let mut picker = lock(&PICKER);
+    if picker.process().is_none() && let Err(why) = load_window(&mut picker) {
+        eprintln!("Clept could not prepare its window: {why}");
+    }
+}
+
 /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
 /// told. Only from the tray's thread, like all below that say so: the hotkey belongs to it.
 #[cfg(not(target_os = "macos"))]
