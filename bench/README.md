@@ -128,7 +128,7 @@ Each tool gets a temporary home and, on macOS, a fresh unlocked login keychain. 
 
 Clept reads its settings in `CLEPT_DIR` and encrypts the history. CopyQ reads its two files under `COPYQ_SETTINGS_PATH`. On macOS its usual 500 ms polling interval and 5,000 ms tolerance can skip several copies. The worker sets `COPYQ_CLIPBOARD_MONITOR_INTERVAL_MS=100` and `COPYQ_CLIPBOARD_MONITOR_TOLERANCE_MS=0` so it can observe copies 300 ms apart.
 
-The Mac recall check uses EcoPaste’s Copy command (Cmd+C). Its Paste command (Return) needs Accessibility approval. The driver reads the clipboard and checks the full text after each pick, as it does for every tool.
+On macOS the driver sets EcoPaste’s Copy command to Ctrl+Shift+C in its temporary settings. [EcoPaste gives Cmd+C to the search field](https://github.com/ayangweb/EcoPaste/blob/v2.3.0/internal/native/macos/table.go#L310-L318) and its Paste command needs Accessibility approval. The driver reads the clipboard and checks the full text after each pick, as it does for every tool.
 
 ClipboardX starts with `--silent`. On X11 it opens in the centre and hides on blur so that the docked strip does not take the next search out of the list. Its passive panel leaves keyboard focus in the previous app. Before typing the search prefix the timer clicks the search box at (740, 343) on the 1920 × 1080 desktop and clears it. After timing, Alt+V dismisses the panel. The timer checks that the original screen returns, just as it does with Escape for other tools.
 

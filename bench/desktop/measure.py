@@ -45,9 +45,6 @@ def settings(name, home, count):
     elif MAC and name == "copyq":
         keys = "cmd+shift+e"
         tool["changed"][0] = "Show/hide main window uses Cmd+Shift+E."
-    elif MAC and name == "ecopaste":
-        pick = "cmd+c"
-        tool["changed"].append("Recall uses Copy because automatic paste requires Accessibility approval.")
     elif not MAC and name == "clipboardx":
         tool["changed"].append("Open in the centre and hide on blur instead of docking a strip on the right.")
         focus = "click@740x343,ctrl+a,backspace"
@@ -74,6 +71,14 @@ def settings(name, home, count):
     if MAC and name == "copyq":
         env.update(COPYQ_CLIPBOARD_MONITOR_INTERVAL_MS="100", COPYQ_CLIPBOARD_MONITOR_TOLERANCE_MS="0")
         tool["changed"].append("Poll the pasteboard every 100 ms with zero tolerance to keep up with 300 ms copies.")
+    elif MAC and name == "ecopaste":
+        pick = "ctrl+shift+c"
+        tool["changed"] = ["Ctrl+Shift+C copies the selected item while Cmd+C belongs to the search field."]
+        env["ECOPASTE_HOME"] = str(home)
+        settings_file = home / "prod/config/settings.json"
+        settings_file.parent.mkdir(parents=True)
+        binding = {"enabled": True, "keys": "Control+Shift+C"}
+        settings_file.write_text(json.dumps({"shortcuts": {"window": {"copy": binding}}}))
     if not MAC:
         env.update(XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(data), XDG_CACHE_HOME=str(home / ".cache"))
     return tool, items, [keys, focus, pick, dismiss, count], env
