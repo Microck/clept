@@ -74,7 +74,7 @@ jobs:
       actions: read
       contents: read
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -96,7 +96,71 @@ jobs:
           run-id: ${{ inputs.desktop_build }}
           name: bench-package
           path: bench-package
-      - run: bench/windows/profile.ps1
+      - name: Build a stand-alone popup on this disposable machine
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          cl /EHsc /std:c++17 /O2 /nologo .github\surface.cpp user32.lib gdi32.lib dwmapi.lib
+      - name: Compare static and event-based compositor scheduling with the unchanged screen timer
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/perf/desktop') {
+              throw "Use only a throwaway machine on perf/desktop"
+          }
+          Get-CimInstance Win32_Processor | Format-Table Name, NumberOfLogicalProcessors
+          $timer = (Resolve-Path bench-package/clept-bench.exe).Path
+          & $timer display 1920x1080
+          if ($LASTEXITCODE) { throw "Display setup failed" }
+          # Counterbalance requests for a faster display clock and waits for presentation.
+          $order = @(0,4,1,7,3,6,2,5, 5,2,6,3,7,1,4,0, 6,3,2,5,1,7,0,4, 4,0,7,1,5,2,3,6)
+          $failed = 0
+          $test = 0
+          foreach ($kind in $order) {
+              $test++
+              Write-Host "Surface $test $kind"
+              $sample = Start-Process -FilePath "$PWD\surface.exe" -ArgumentList "$kind" -PassThru -RedirectStandardOutput "phase-$test.txt" -RedirectStandardError "error-$test.txt"
+              try {
+                  Start-Sleep 2
+                  if ($sample.HasExited) { throw "Window failed to start" }
+                  $sample.Refresh()
+                  $cpuStart = $sample.TotalProcessorTime.Ticks
+                  Start-Sleep 2
+                  $sample.Refresh()
+                  $cpuIdle = $sample.TotalProcessorTime.Ticks
+                  Write-Host "popup-idle $test $kind $($sample.WorkingSet64) $($sample.PrivateMemorySize64) $($cpuIdle - $cpuStart)"
+                  $desktop = Get-Process -Name dwm | Where-Object SessionId -eq $sample.SessionId | Select-Object -First 1
+                  if (!$desktop) { throw "No compositor" }
+                  $desktopTime = $desktop.TotalProcessorTime.Ticks
+                  $rows = & $timer open ctrl+shift+f10 21 "open-$test.bmp"
+                  if ($LASTEXITCODE) { throw "Frame capture failed" }
+                  foreach ($row in $rows) {
+                      Write-Host "open $row"
+                  }
+                  if ($sample.HasExited) { throw "Window exited while presenting" }
+                  $sample.Refresh()
+                  $desktop.Refresh()
+                  Write-Host "desktop-time $test $kind $($desktop.TotalProcessorTime.Ticks - $desktopTime)"
+                  Write-Host "popup-memory $test $kind $($sample.WorkingSet64) $($sample.PrivateMemorySize64) $($sample.TotalProcessorTime.Ticks - $cpuIdle)"
+              } catch {
+                  $failed++
+                  Write-Host "Incomplete series $test mode $kind $_"
+              } finally {
+                  if (!$sample.HasExited) {
+                      $sample.Kill()
+                      if (!$sample.WaitForExit(5000)) { throw "Popup did not exit" }
+                  }
+                  Get-Content "phase-$test.txt", "error-$test.txt"
+              }
+          }
+          if ($failed) { throw "$failed incomplete series" }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: win-refresh-frames
+          path: open-*.bmp
+          retention-days: 7
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
