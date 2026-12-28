@@ -476,7 +476,7 @@ impl History {
             return;
         }
         if !self.panel.settings.ask_delete || self.pause.runs(Instant::now()) {
-            return self.remove(&hashes, tx);
+            return self.remove(hashes, tx);
         }
         let only = match hashes.as_slice() {
             [hash] => (0..self.index.matches().len()).find(|&at| self.hash(at) == *hash),
@@ -497,20 +497,22 @@ impl History {
         self.delete(hashes, tx);
     }
 
-    fn remove(&mut self, hashes: &[u64], tx: &mut Tx) {
-        tell(ToTray::Change { hashes: hashes.to_vec(), change: Change::Remove });
-        // Gone at once, so that a second press deletes the next one. The tray's list follows.
-        let gone = |at: &usize| hashes.contains(&self.hash(*at));
-        // What is highlighted stays so. When it is gone itself, the row that takes its place is.
-        let at = self.picked - (0..self.picked).filter(gone).count();
+    fn remove(&mut self, mut hashes: Vec<u64>, tx: &mut Tx) {
+        // Deletion ignores mark order. Sort once so each row can look up its hash.
+        hashes.sort_unstable();
+        let keep = |hash| hashes.binary_search(&hash).is_err();
+        let picked = self.index.matches().get(self.picked).copied();
         // The marked ones are deleted even when the query hides every row.
-        let moves = self.picked < self.index.matches().len() && gone(&self.picked);
-        self.index.omit(hashes);
-        self.marked.retain(|marked| !hashes.contains(marked));
-        self.picked = at;
+        self.index.retain(keep);
+        self.marked.retain(|&hash| keep(hash));
+        tell(ToTray::Change { hashes, change: Change::Remove });
         self.rows_changed();
-        if moves {
-            self.move_to(self.picked, tx);
+        // Offsets stay in order. Keep the highlight or move to the row that took its place.
+        if let Some(row) = picked {
+            match self.index.matches().binary_search(&row) {
+                Ok(at) => self.picked = at,
+                Err(at) => self.move_to(at, tx),
+            }
         }
     }
 
@@ -525,7 +527,7 @@ impl History {
             if pause {
                 self.pause.start(Instant::now());
             }
-            self.remove(&hashes, tx);
+            self.remove(hashes, tx);
         }
         self.close_over();
     }
@@ -1552,6 +1554,37 @@ mod tests {
             s.search();
             s.delete_chosen(tx);
             assert!(matches!(s.over.take(), Some(super::Over::Delete { preview: None, hashes, .. }) if hashes == [apple]));
+        });
+    }
+
+    #[test]
+    fn deleting_marks_preserves_the_highlight_and_removes_hidden_rows() {
+        let mut list = list((560.0, 420.0));
+        let store = Store::memory();
+        for name in ["apple", "pineapple", "pear", "apple pie", "apple juice"] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(clip, 1, Limits { items: 5, bytes: 4096, age_ms: 60_000 }).unwrap();
+        }
+        list.state.replace_list(Index::from_bytes(store.list().unwrap()));
+        list.update(|s, tx| {
+            s.mark(s.hash(2)); // pear, hidden by the search
+            s.mark(s.hash(0));
+            s.query.insert("app");
+            s.search();
+            s.move_to(2, tx);
+            s.delete_chosen(tx);
+            s.confirm_delete(tx);
+            assert!(s.marked.is_empty());
+            assert_eq!(s.picked, 1);
+            assert_eq!(s.row(s.picked).preview, "pineapple");
+            s.delete_chosen(tx);
+            s.confirm_delete(tx);
+            assert_eq!(s.row(s.picked).preview, "apple");
+            s.query.clear();
+            s.search();
+            assert_eq!(s.index.matches().len(), 2);
+            assert_eq!(s.row(0).preview, "apple pie");
+            assert_eq!(s.row(1).preview, "apple");
         });
     }
 

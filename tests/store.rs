@@ -44,7 +44,7 @@ fn editing_a_search_matches_a_fresh_search() {
     }
     index.filter("app");
     let gone = index.hash(index.matches()[0]);
-    index.omit(&[gone]);
+    index.retain(|hash| hash != gone);
     for query in ["apple", "a", ""] {
         index.filter(query);
         assert_eq!(index.matches(), index.search(query), "{query:?}");

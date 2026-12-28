@@ -313,10 +313,10 @@ impl Index {
     }
 
     /// Keep a deletion visible even if the user edits the search before the new list arrives.
-    pub fn omit(&mut self, hashes: &[u64]) {
-        let keep = |&at: &u32| !hashes.contains(&u64_at(&self.bytes, at as usize + 8));
-        self.offsets.retain(keep);
-        self.filtered.retain(keep);
+    pub fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+        let keep_row = |&at: &u32| keep(u64_at(&self.bytes, at as usize + 8));
+        self.offsets.retain(keep_row);
+        self.filtered.retain(keep_row);
         self.starts.clear();
     }
 
