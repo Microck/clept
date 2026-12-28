@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,8 +33,8 @@ static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
 static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new()));
 static PREVIEW_READY: Condvar = Condvar::new();
 static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
-/// The settings wait for a new hotkey.
-static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Process recording a new hotkey, or zero. The previous window can exit after the next starts.
+static RECORDING: AtomicU32 = AtomicU32::new(0);
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 pub static SKIP_NEXT: AtomicBool = AtomicBool::new(false);
 /// The files of programs that copied something since Clept started.
@@ -145,9 +145,8 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
     Some(first_run)
 }
 
-#[cfg(target_os = "macos")]
-pub fn connect(post: impl Fn(clept::picker::WindowEvent) + Send + 'static) -> std::sync::mpsc::Sender<ToTray> {
-    lock(&PICKER).connect(post)
+pub fn picker_process() -> Option<u32> {
+    lock(&PICKER).process()
 }
 
 /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
@@ -209,18 +208,10 @@ fn open_store(memory_only: bool) -> Option<Store> {
 fn from_window(process: u32, message: ToTray) {
     match message {
         ToTray::Idle(shows) => {
-            #[cfg(target_os = "macos")]
-            {
-                let _ = process;
-                lock(&PICKER).retire(shows);
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let retired = lock(&PICKER).retire(process, shows);
-                if let Some(mut child) = retired {
-                    // wait closes stdin. The tray can already start the next window.
-                    child.wait().ok();
-                }
+            let retired = lock(&PICKER).retire(process, shows);
+            if let Some(mut child) = retired {
+                // wait closes stdin. The tray can already start the next window.
+                child.wait().ok();
             }
         }
         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
@@ -236,24 +227,25 @@ fn from_window(process: u32, message: ToTray) {
         ToTray::CancelPreviews(hashes) => lock(&PREVIEWS).cancel(&hashes),
         ToTray::OpenSettings => show_settings(),
         ToTray::OpenSettingsFile => system::open_file(&settings_file()),
-        for_tray => system::pass_on(for_tray),
+        for_tray => system::pass_on(process, for_tray),
     }
 }
 
 /// What system::pass_on() brought to the tray's thread.
-pub fn answer(message: ToTray) {
+pub fn answer(process: u32, message: ToTray) {
     match message {
         ToTray::Settings(new) => change_settings(new),
         // The old hotkey has to reach the window too.
-        ToTray::Recording(true) => {
-            RECORDING.store(true, Relaxed);
+        ToTray::Recording(true) if picker_process() == Some(process) => {
+            RECORDING.store(process, Relaxed);
             system::record_hotkey();
         }
-        ToTray::Recording(false) => {
-            RECORDING.store(false, Relaxed);
+        ToTray::Recording(false) if RECORDING.load(Relaxed) == process => {
+            RECORDING.store(0, Relaxed);
             set_hotkey();
             tell(&mut lock(&PICKER), panel);
         }
+        ToTray::Recording(_) => {}
         ToTray::DeleteFromDisk => delete_from_disk(),
         _ => unreachable!("from_window does the others itself"),
     }
@@ -391,14 +383,14 @@ fn make_previews() {
 
 // ---- settings --------------------------------------------------------------------
 
-fn change_settings(new: Settings) {
+pub fn change_settings(new: Settings) {
     let old = settings();
     let moves = new.memory_only != old.memory_only;
     let replacement = if moves { open_store(new.memory_only) } else { None };
     if !moves || replacement.is_some() {
         if let Err(why) = save_settings(new, replacement) {
             alert(&format!("Clept could not save its settings.\n\n{why}"));
-        } else if !RECORDING.load(Relaxed) {
+        } else if RECORDING.load(Relaxed) == 0 {
             set_hotkey();
         }
     }
@@ -438,7 +430,7 @@ pub fn set_hotkey() {
 /// On macOS the window hears it itself, once nobody has the hotkey.
 #[cfg(not(target_os = "macos"))]
 pub fn records_hotkey() -> bool {
-    let recording = RECORDING.load(Relaxed);
+    let recording = RECORDING.load(Relaxed) != 0;
     if recording {
         tell(&mut lock(&PICKER), || ToWindow::WinV);
     }

@@ -289,9 +289,9 @@ fn paste(clip: &Clip) -> bool {
     let came_from = CAME_FROM.load(Relaxed);
     let in_front = || {
         // The settings are an ordinary window, and only the list lies over all others.
-        let list_open = || is_open(|process, layer, bounds| {
-            process as u32 == std::process::id() && layer != 0 && bounds.size.height >= f64::from(clept::settings::SIZE_MIN.1)
-        });
+        let list_open = || crate::tray::picker_process().is_some_and(|picker| is_open(|process, layer, bounds| {
+            process as u32 == picker && layer != 0 && bounds.size.height >= f64::from(clept::settings::SIZE_MIN.1)
+        }));
         front().is_some_and(|front| front.processIdentifier() == came_from) && !list_open()
     };
     if came_from == 0 || !(within(FRONT, in_front) && within(RELEASE, released) && in_front()) {

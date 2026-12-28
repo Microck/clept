@@ -1,12 +1,8 @@
-//! The tray and picker exchange the same messages on every desktop. On macOS they share a process and
-//! queue updates for each other. On Windows and Linux they send a line of words through a pipe,
+//! The tray and picker exchange messages through a pipe. Each starts with a line of words,
 //! followed by the number of bytes named in the line.
 
-use std::io::{BufRead, Error, ErrorKind, Read, Write};
-#[cfg(not(target_os = "macos"))]
-use std::{io::BufReader, process::{Child, Command, Stdio}};
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::{Sender, channel};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
+use std::process::{Child, Command, Stdio};
 
 use crate::preview::Preview;
 use crate::settings::{Program, Settings};
@@ -284,15 +280,9 @@ impl ToTray {
     }
 }
 
-/// The Mac menu processes these in order. The show count survives the
-/// window so a late idle notification cannot retire a newer one.
+/// macOS ships the menu and picker in one executable.
 #[cfg(target_os = "macos")]
-#[derive(Debug, PartialEq, Eq)]
-pub enum WindowEvent {
-    Start(u64),
-    Message(ToWindow),
-    Retire,
-}
+pub const PICKER_ARGUMENT: &str = "picker";
 
 /// Xlib otherwise parses the whole Compose table each time the picker starts.
 /// Leave custom tables alone since their included files can change independently.
@@ -321,12 +311,7 @@ fn compose_cache() -> Option<std::path::PathBuf> {
 /// The tray's end.
 pub struct Picker {
     on_message: fn(u32, ToTray),
-    #[cfg(not(target_os = "macos"))]
     child: Option<Child>,
-    #[cfg(target_os = "macos")]
-    active: bool,
-    #[cfg(target_os = "macos")]
-    post: Option<Box<dyn Fn(WindowEvent) + Send>>,
     shows: u64,
     list: ListCursor,
 }
@@ -334,28 +319,27 @@ pub struct Picker {
 impl Picker {
     /// `on_message` runs on a thread of its own.
     pub const fn new(on_message: fn(u32, ToTray)) -> Picker {
-        Picker {
-            on_message, shows: 0, list: ListCursor::new(),
-            #[cfg(not(target_os = "macos"))]
-            child: None,
-            #[cfg(target_os = "macos")]
-            active: false,
-            #[cfg(target_os = "macos")]
-            post: None,
-        }
+        Picker { on_message, child: None, shows: 0, list: ListCursor::new() }
+    }
+
+    pub fn process(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
     }
 
     /// Starts the window's process, hidden, unless it is running already. Answers its process id, and
     /// whether it is a new one, which knows nothing yet.
-    #[cfg(not(target_os = "macos"))]
     pub fn load(&mut self) -> Result<(u32, bool), Error> {
         if let Some(child) = &mut self.child
             && child.try_wait()?.is_none()
         {
             return Ok((child.id(), false));
         }
-        let program = std::env::current_exe()?.with_file_name(format!("clept-window{}", std::env::consts::EXE_SUFFIX));
+        let program = std::env::current_exe()?;
+        #[cfg(not(target_os = "macos"))]
+        let program = program.with_file_name(format!("clept-window{}", std::env::consts::EXE_SUFFIX));
         let mut picker = Command::new(program);
+        #[cfg(target_os = "macos")]
+        picker.arg(PICKER_ARGUMENT);
         #[cfg(target_os = "linux")]
         if let Some(cache) = compose_cache() {
             picker.env("XCOMPOSECACHE", cache);
@@ -366,8 +350,16 @@ impl Picker {
         let id = child.id();
         // Ends when the window's process does.
         std::thread::spawn(move || {
+            let mut recording = false;
             while let Ok(message) = ToTray::receive(&mut messages) {
+                if let ToTray::Recording(active) = message {
+                    recording = active;
+                }
                 on_message(id, message);
+            }
+            // A crash in settings must not leave the shortcut unregistered.
+            if recording {
+                on_message(id, ToTray::Recording(false));
             }
         });
         self.child = Some(child);
@@ -378,7 +370,6 @@ impl Picker {
 
     /// A shortcut may have crossed the idle message in the pipe. Detach the
     /// child under the same lock as Show so a new press always has a window.
-    #[cfg(not(target_os = "macos"))]
     pub fn retire(&mut self, process: u32, shows: u64) -> Option<Child> {
         if self.child.as_ref()?.id() != process || self.shows != shows {
             return None;
@@ -405,59 +396,12 @@ impl Picker {
 
     /// Does nothing while the picker is disconnected.
     pub fn send(&mut self, message: ToWindow) -> Result<(), Error> {
-        let show = matches!(message, ToWindow::Show(_));
-        #[cfg(target_os = "macos")]
-        {
-            if !self.active {
-                return Ok(());
-            }
-            self.post(WindowEvent::Message(message));
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let Some(child) = &mut self.child else { return Ok(()) };
-            message.send(child.stdin.as_mut().expect("stdin is piped"))?;
-        }
-        if show {
+        let Some(child) = &mut self.child else { return Ok(()) };
+        message.send(child.stdin.as_mut().expect("stdin is piped"))?;
+        if matches!(message, ToWindow::Show(_)) {
             self.shows += 1;
         }
         Ok(())
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Picker {
-    pub fn connect(&mut self, post: impl Fn(WindowEvent) + Send + 'static) -> Sender<ToTray> {
-        let (give, listen) = channel();
-        self.post = Some(Box::new(post));
-        let on_message = self.on_message;
-        std::thread::spawn(move || {
-            for message in listen {
-                on_message(std::process::id(), message);
-            }
-        });
-        give
-    }
-
-    fn post(&self, event: WindowEvent) {
-        self.post.as_ref().expect("connected before launch")(event);
-    }
-
-    pub fn load(&mut self) -> Result<(u32, bool), Error> {
-        let new = !self.active;
-        if new {
-            self.post(WindowEvent::Start(self.shows));
-            self.active = true;
-            self.list = ListCursor::default();
-        }
-        Ok((std::process::id(), new))
-    }
-
-    pub fn retire(&mut self, shows: u64) {
-        if self.active && self.shows == shows {
-            self.post(WindowEvent::Retire);
-            self.active = false;
-        }
     }
 }
 
@@ -465,28 +409,37 @@ impl Picker {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     #[test]
     fn a_late_idle_message_cannot_close_a_reopened_picker() {
-        let mut picker = Picker::new(|_, _| {});
-        let (post, events) = channel();
-        let _tray = picker.connect(move |event| post.send(event).unwrap());
+        let launch = || {
+            let mut picker = Picker::new(|_, _| {});
+            picker.child = Some(Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+            picker
+        };
         let show = ToWindow::Show(Page::List(None));
-        assert!(picker.load().unwrap().1);
+        let mut picker = launch();
+        let first = picker.load().unwrap().0;
         picker.send(show.clone()).unwrap();
-        picker.retire(1);
+        let retired = picker.retire(first, 1).unwrap();
         picker.send(ToWindow::List(vec![])).unwrap();
-        assert_eq!(events.try_recv(), Ok(WindowEvent::Start(0)));
-        assert_eq!(events.try_recv(), Ok(WindowEvent::Message(show.clone())));
-        assert_eq!(events.try_recv(), Ok(WindowEvent::Retire));
+        let output = retired.wait_with_output().unwrap();
+        let mut bytes = &output.stdout[..];
+        assert_eq!(ToWindow::receive(&mut bytes).unwrap(), show);
+        assert!(bytes.is_empty());
 
-        assert!(picker.load().unwrap().1);
+        let mut picker = launch();
+        let second = picker.load().unwrap().0;
         picker.send(show.clone()).unwrap();
-        picker.retire(1);
-        assert!(!picker.load().unwrap().1);
-        assert_eq!(events.try_recv(), Ok(WindowEvent::Start(1)));
-        assert_eq!(events.try_recv(), Ok(WindowEvent::Message(show)));
-        assert_eq!(events.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert!(picker.retire(first, 1).is_none());
+        picker.send(show.clone()).unwrap();
+        assert!(picker.retire(second, 1).is_none());
+        assert_eq!(picker.load().unwrap(), (second, false));
+        let output = picker.retire(second, 2).unwrap().wait_with_output().unwrap();
+        let mut bytes = &output.stdout[..];
+        assert_eq!(ToWindow::receive(&mut bytes).unwrap(), show);
+        assert_eq!(ToWindow::receive(&mut bytes).unwrap(), show);
+        assert!(bytes.is_empty());
     }
 
     #[test]

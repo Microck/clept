@@ -157,7 +157,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
         // Then nobody can say where the user was, so a picked item is only put on the clipboard.
         (SHOW, _) | (TRAY, WM_LBUTTONUP) => open_list(null_mut()),
         (TRAY, WM_RBUTTONUP) => menu(hwnd),
-        (FROM_WINDOW, _) => tray::answer(*unsafe { Box::from_raw(long as *mut ToTray) }),
+        (FROM_WINDOW, _) => tray::answer(wide as u32, *unsafe { Box::from_raw(long as *mut ToTray) }),
         // The scaling may have changed. Windows says that itself only to windows the user can see.
         (WM_DISPLAYCHANGE, _) => icon(hwnd, NIM_MODIFY),
         (other, _) if Some(&other) == TASKBAR_CREATED.get() => icon(hwnd, NIM_ADD),
@@ -186,9 +186,9 @@ fn open_list(front: HWND) {
 }
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
-pub fn pass_on(message: ToTray) {
+pub fn pass_on(process: u32, message: ToTray) {
     let message = Box::into_raw(Box::new(message));
-    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, 0, message as LPARAM) } == 0 {
+    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, process as WPARAM, message as LPARAM) } == 0 {
         drop(unsafe { Box::from_raw(message) });
     }
 }

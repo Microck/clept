@@ -45,6 +45,9 @@ rev = "36b98c2d02"
 default-features = false
 features = ["x11"]
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
 # Apple's fonts join emoji such as a family with tables of their own.
 [target.'cfg(target_os = "macos")'.dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"

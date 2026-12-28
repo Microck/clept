@@ -14,13 +14,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
 use block2::RcBlock;
 use clept::palette::CLEPT;
-use clept::picker::{ToTray, WindowEvent};
+use clept::picker::ToTray;
 use clept::settings::{Hotkey, HotkeyKey, Program};
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::*;
@@ -36,7 +36,6 @@ const SHOW: &str = "dev.micr.clept.show";
 
 /// The process of the program that was in front when the user pressed the hotkey, or 0.
 static CAME_FROM: AtomicI32 = AtomicI32::new(0);
-static TO_TRAY: OnceLock<Sender<ToTray>> = OnceLock::new();
 
 /// What the user calls it.
 pub const COMPUTER: &str = "Mac";
@@ -94,7 +93,7 @@ pub fn ask(text: &str) -> bool {
     !question(text, &["Cancel", "Delete"])
 }
 
-pub fn run(start: impl FnOnce(), prepare: Prepare) {
+pub fn run() {
     let main = MainThreadMarker::new().expect("main calls this");
     let mut arguments = std::env::args().skip(1);
     if arguments.next().as_deref() == Some(palette::ARGUMENT) {
@@ -106,32 +105,11 @@ pub fn run(start: impl FnOnce(), prepare: Prepare) {
     if lock.as_ref().is_ok_and(|lock| lock.try_lock().is_err()) {
         return show_running();
     }
-    let tray = Tray::new(main, prepare);
-    // Rune installs its own application delegate. Observe launch to set up the menu.
-    let center = NSNotificationCenter::defaultCenter();
-    unsafe {
-        center.addObserver_selector_name_object(
-            &tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
-        );
-    }
-    start();
-    unsafe { center.removeObserver(&tray) };
-}
-
-pub fn connect(post: impl Fn(WindowEvent) + Send + 'static) {
-    TO_TRAY.set(tray::connect(post)).unwrap();
-}
-
-pub fn tell(message: ToTray) {
-    // A standalone view can request previews without a running tray.
-    if let Some(tray) = TO_TRAY.get() {
-        tray.send(message).ok();
-    }
-}
-
-pub fn quit() {
-    tray::finish();
-    palette::turn(false);
+    let tray = Tray::new(main);
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*tray)));
+    app.run();
 }
 
 fn show_running() {
@@ -207,10 +185,10 @@ pub fn open_list() {
 }
 
 /// Brings a message from the window to this thread.
-pub fn pass_on(message: ToTray) {
+pub fn pass_on(process: u32, message: ToTray) {
     on_main(move |_| {
         let before = tray::at_cursor();
-        tray::answer(message);
+        tray::answer(process, message);
         let after = tray::at_cursor();
         if before != after {
             if after { palette::enable() } else { palette::turn(false) }
@@ -244,6 +222,7 @@ fn front() -> Option<Retained<NSRunningApplication>> {
 
 fn is_clept(program: &NSRunningApplication) -> bool {
     program.processIdentifier() as u32 == std::process::id()
+        || program.bundleIdentifier().as_deref() == Some(ns_string!(CLEPT))
 }
 
 /// The bundle identifier of a process.
@@ -297,22 +276,36 @@ pub fn open_programs() -> BTreeSet<PathBuf> {
 
 // ---- the menu bar icon -----------------------------------------------------------
 
-type Prepare = fn(Vec<u8>, (u16, u16));
-
-struct Parts {
-    item: OnceCell<Retained<NSStatusItem>>,
-    prepare: Prepare,
-}
-
 define_class!(
     /// Hears the menu, and what macOS says to the program.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CleptTray"]
-    #[ivars = Parts]
+    #[ivars = OnceCell<Retained<NSStatusItem>>]
     struct Tray;
 
     unsafe impl NSObjectProtocol for Tray {}
+
+    unsafe impl NSApplicationDelegate for Tray {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn started(&self, _note: &NSNotification) {
+            if !self.start() {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _app: &NSApplication, _has_windows: bool) -> bool {
+            open_list();
+            false
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn stopping(&self, _note: &NSNotification) {
+            tray::finish();
+            palette::turn(false);
+        }
+    }
 
     unsafe impl NSMenuDelegate for Tray {
         #[unsafe(method(menuNeedsUpdate:))]
@@ -342,13 +335,6 @@ define_class!(
     }
 
     impl Tray {
-        #[unsafe(method(started:))]
-        fn started(&self, _note: &NSNotification) {
-            if !self.start() {
-                NSApplication::sharedApplication(self.mtm()).terminate(None);
-            }
-        }
-
         #[unsafe(method(open:))]
         fn open(&self, _sender: &NSObject) {
             open_list();
@@ -399,9 +385,8 @@ define_class!(
 );
 
 impl Tray {
-    fn new(main: MainThreadMarker, prepare: Prepare) -> Retained<Tray> {
-        let parts = Parts { item: OnceCell::new(), prepare };
-        unsafe { msg_send![super(Tray::alloc(main).set_ivars(parts)), init] }
+    fn new(main: MainThreadMarker) -> Retained<Tray> {
+        unsafe { msg_send![super(Tray::alloc(main).set_ivars(OnceCell::new())), init] }
     }
 
     /// False when Clept cannot start, and the user has been told why.
@@ -427,13 +412,6 @@ impl Tray {
             }
         } else {
             palette::turn(tray::at_cursor());
-            // A worker can lay out the first page without opening an AppKit panel.
-            let prepare = self.ivars().prepare;
-            std::thread::spawn(move || {
-                if let Ok(bytes) = tray::store().list() {
-                    autoreleasepool(|_| prepare(bytes, settings().size));
-                }
-            });
         }
         true
     }
@@ -452,7 +430,7 @@ impl Tray {
         let menu = NSMenu::new(self.mtm());
         menu.setDelegate(Some(ProtocolObject::from_ref(self)));
         item.setMenu(Some(&menu));
-        self.ivars().item.get_or_init(|| item);
+        self.ivars().get_or_init(|| item);
     }
 
     fn add(&self, menu: &NSMenu, title: &str, action: objc2::runtime::Sel, on: bool) -> Retained<NSMenuItem> {

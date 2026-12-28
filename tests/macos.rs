@@ -122,9 +122,9 @@ impl Running {
         }
         // The folder's own name is another one, and Finder's paths have that.
         let dir = dir.canonicalize().unwrap();
-        until("the Clept before this one to end", || window_process().is_none().then_some(()));
+        until("the Clept before this one to end", || clept_process().is_none().then_some(()));
         let clept = clept().env("CLEPT_DIR", &dir).spawn().unwrap();
-        until("the window's process", window_process);
+        until("the menu process", || (clept_process()? == clept.id() as i32).then_some(()));
         // The menu bar item is created only after the history and its shortcut are ready.
         until("the menu bar item", || windows().into_iter().find(|window| {
             window.process == clept.id() as i32 && window.layer != 0 && window.place.size.height < 100.0
@@ -256,9 +256,18 @@ fn window_list(which: CGWindowListOption) -> Vec<Window> {
     windows.iter().filter_map(read).collect()
 }
 
-fn window_process() -> Option<i32> {
-    let found = Command::new("pgrep").args(["-x", "clept"]).output().unwrap();
+fn process(args: &[&str]) -> Option<i32> {
+    let found = Command::new("pgrep").args(args).output().unwrap();
     String::from_utf8(found.stdout).unwrap().lines().next().map(|id| id.parse().unwrap())
+}
+
+fn clept_process() -> Option<i32> {
+    process(&["-x", "clept"])
+}
+
+fn window_process() -> Option<i32> {
+    let parent = process(&["-P", &std::process::id().to_string(), "-x", "clept"])?;
+    process(&["-P", &parent.to_string(), "-f", "/Contents/MacOS/clept picker$"])
 }
 
 fn is_panel(window: &Window, process: i32) -> bool {
@@ -392,28 +401,56 @@ fn the_shortcut_reopens_after_the_hidden_window_exits() {
     let run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
     run.copy_text("first");
     run.newest(1);
+    assert!(window_process().is_none());
     assert!(!window_list(CGWindowListOption::OptionAll).iter().any(|w| is_panel(w, run.clept.id() as i32)));
     let before = hotkey();
     let number = panel().unwrap().number;
+    let picker = window_process().unwrap();
+    assert_ne!(picker, run.clept.id() as i32);
     press(&[ESCAPE]);
     until_closed();
     assert_eq!(hotkey(), before);
     assert_eq!(panel().unwrap().number, number, "a quick reopen should reuse the panel");
+    assert_eq!(window_process(), Some(picker));
     press(&[ESCAPE]);
     until_closed();
     wait(3_000);
     until("the idle panel to be destroyed", || {
         window_list(CGWindowListOption::OptionAll).iter().all(|w| w.number != number).then_some(())
     });
+    until("the picker to exit", || window_process().is_none().then_some(()));
 
     run.copy_text("second");
     run.newest(2);
     let after = hotkey();
     assert_ne!(panel().unwrap().number, number);
+    assert_ne!(window_process().unwrap(), picker);
     assert_eq!(after, before);
     press(&[DOWN, RETURN]);
     until_closed();
     run.until_text("first");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn losing_the_picker_during_recording_restores_the_shortcut() {
+    let session = Running::start(Some(Settings { paste: false, at_cursor: false, ..Settings::default() }));
+    session.copy_text("kept");
+    session.newest(1);
+    hotkey();
+    open_settings();
+    press(&[DOWN, RETURN]);
+    wait(300);
+    let recording = window_process().unwrap();
+    run("/bin/kill", &["-KILL", &recording.to_string()]);
+    until("the settings to disappear", || (!settings_open()).then_some(()));
+    session.copy_text("second");
+    session.newest(2);
+    hotkey();
+    assert_ne!(window_process(), Some(recording));
+    press(&[DOWN, RETURN]);
+    until_closed();
+    session.until_text("kept");
 }
 
 #[test]

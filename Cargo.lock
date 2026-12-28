@@ -153,6 +153,7 @@ dependencies = [
  "clept",
  "embed-resource",
  "libc",
+ "objc2",
  "rune",
  "rune-dbus",
  "rune-host",

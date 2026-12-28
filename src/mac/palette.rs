@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use clept::palette::PALETTE;
-use clept::picker::ToTray;
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType, CFURL};
 use objc2_foundation::NSString;
@@ -154,7 +153,7 @@ pub fn offer() -> bool {
     if question(&text, &["Continue", "Not Now"]) {
         enable();
     } else {
-        tray::answer(ToTray::Settings(clept::settings::Settings { at_cursor: false, ..settings() }));
+        tray::change_settings(clept::settings::Settings { at_cursor: false, ..settings() });
     }
     true
 }

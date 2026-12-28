@@ -3,9 +3,6 @@
 //! The tray starts it and sends updates (src/picker.rs). The window only shows
 //! what the tray sends. The tray has the history, and it alone touches the clipboard: on Linux a copy
 //! lives only as long as the program that made it.
-//!
-//! The picker stays ready between nearby uses. On macOS the menu bar owns the event loop, so
-//! closing a session drops just the picker. On Windows and Linux its process exits.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -184,7 +181,7 @@ struct Idle {
 impl Idle {
     const KEEP: Duration = Duration::from_secs(15);
 
-    fn start(shows: u64) -> Option<Idle> {
+    fn start() -> Option<Idle> {
         // The Wayland input method must stay connected between uses.
         #[cfg(target_os = "linux")]
         if *linux::WAYLAND {
@@ -192,7 +189,7 @@ impl Idle {
         }
         let (timer, ticks) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut next = Ok((shows, Idle::KEEP));
+            let mut next = Ok((0, Idle::KEEP));
             while let Ok((shows, delay)) = next {
                 next = match ticks.recv_timeout(delay) {
                     Ok(reset) => Ok(reset),
@@ -204,7 +201,7 @@ impl Idle {
                 };
             }
         });
-        Some(Idle { shows, timer })
+        Some(Idle { shows: 0, timer })
     }
 }
 
@@ -639,9 +636,6 @@ impl History {
 
 /// When this fails the tray is gone, and the closed pipe ends this process too.
 fn tell(message: ToTray) {
-    #[cfg(target_os = "macos")]
-    clept::mac::tell(message);
-    #[cfg(not(target_os = "macos"))]
     message.send(&mut std::io::stdout().lock()).ok();
 }
 
@@ -1163,25 +1157,33 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 
 }
 
 /// Follows the tray until its pipe closes.
-#[cfg(not(target_os = "macos"))]
 fn listen(window: AppHandle<History>) {
     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
     #[cfg(target_os = "linux")]
     let hosted = linux::List::start();
     let mut pipe = std::io::stdin().lock();
-    #[cfg(target_os = "linux")]
-    let mut first_height = Some(Settings::default().size.1);
+    #[cfg(unix)]
+    let mut first_size = Some(Settings::default().size);
     while let Ok(message) = ToWindow::receive(&mut pipe) {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
-        #[cfg(target_os = "linux")]
-        if let Some(height) = &mut first_height {
+        #[cfg(unix)]
+        if let Some(size) = &mut first_size {
             match message {
-                ToWindow::Settings(ref panel) => *height = panel.settings.size.1,
+                ToWindow::Settings(ref panel) => *size = panel.settings.size,
                 ToWindow::List(bytes) => {
-                    let index = Index::from_bytes(bytes);
-                    linux::preload_text(font_sample(&index, (*height).into()));
-                    first_height = None;
+                    // Prepare text on the reader while the main thread connects to the desktop.
+                    #[cfg(target_os = "macos")]
+                    let index = objc2::rc::autoreleasepool(|_| {
+                        std::mem::take(&mut prepare_layout(bytes, *size).state.index)
+                    });
+                    #[cfg(target_os = "linux")]
+                    let index = {
+                        let index = Index::from_bytes(bytes);
+                        linux::preload_text(font_sample(&index, size.1.into()));
+                        index
+                    };
+                    first_size = None;
                     window.update(move |s, _| s.replace_list(index));
                     continue;
                 }
@@ -1247,15 +1249,9 @@ fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
 
 fn main() {
     #[cfg(target_os = "macos")]
-    clept::mac::run(run, |bytes, size| {
-        drop(prepare_layout(bytes, size));
-        rune_host::window::rest::maybe_trim_heap();
-    });
-    #[cfg(not(target_os = "macos"))]
-    run();
-}
-
-fn run() {
+    if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
+        return objc2::rc::autoreleasepool(|_| clept::mac::run());
+    }
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]
@@ -1272,48 +1268,20 @@ fn run() {
     }
     // Let the reader drain the history pipe while Rune connects to the desktop.
     // AppHandle queues updates until the event loop starts.
-    #[cfg(not(target_os = "macos"))]
-    let first = picker("clept", 0);
-    #[cfg(target_os = "macos")]
-    let first = menu();
+    let first = picker();
     // An accessory has no Dock icon and does not take over the menu bar. Only macOS has them.
     // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
     // megabytes for as long as the window is loaded (docs/build-record.md).
     rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| [first]);
 }
 
-#[cfg(target_os = "macos")]
-fn menu() -> WindowSpec<Option<AppHandle<History>>> {
-    use clept::picker::WindowEvent;
-
-    let tray = App::new(AppSpec::new("Clept", (1.0, 1.0), || None, |_, _| el()))
-        .windowless()
-        .task_pool_keep_threads(0)
-        .on_reopen(|_, _, _| { clept::mac::open_list(); true })
-        .on_quit(|_, _| clept::mac::quit());
-    let owner = tray.handle();
-    // The menu owns the picker handle. Queue its messages and lifetime changes
-    // together so a shortcut can reopen while the previous panel is closing.
-    clept::mac::connect(move |event| owner.update_if(move |window, _| {
-        match event {
-            WindowEvent::Start(shows) => {
-                let spec = picker(format!("picker-{shows}"), shows);
-                *window = Some(spec.app.handle());
-                rune::open_window(spec);
-            }
-            WindowEvent::Message(message) => deliver(window.as_ref().expect("active picker"), message),
-            WindowEvent::Retire => window.take().expect("active picker").close(),
-        }
-        false
-    }));
-    WindowSpec::from_app("tray", tray)
-}
-
 fn window_points((width, height): (u16, u16)) -> (f32, f32) {
     (width.into(), height.into())
 }
 
-fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
+fn picker() -> WindowSpec<History> {
+    #[cfg(target_os = "macos")]
+    let launch = clept::mac::Interaction::begin();
     // Until the settings come, and then it need not change for most.
     let mut spec = AppSpec::new("Clept", window_points(Settings::default().size), || unreachable!("App::init makes the state"), view);
     spec.fonts = FONTS;
@@ -1324,7 +1292,9 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
             let me = me.clone();
             move || {
                 let mut history = History::new(Box::new(move || me.hide()));
-                history.idle = Idle::start(shows);
+                #[cfg(target_os = "macos")]
+                drop(launch);
+                history.idle = Idle::start();
                 history
             }
         })
@@ -1348,12 +1318,7 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
             }
         });
     #[cfg(target_os = "macos")]
-    let app = app
-        .script_fallback(*b"Hani", HAN_FONT)
-        // The frame buffer and list still belong to Rune inside on_close.
-        // On the next turn its idle worker can return those freed pages too.
-        .on_close(|_, _| clept::mac::on_main(|_| rune_host::window::rest::maybe_trim_heap()));
-    #[cfg(not(target_os = "macos"))]
+    let app = app.script_fallback(*b"Hani", HAN_FONT);
     let app = app.keep_running().task_pool_keep_threads(0);
     // Send the frame before focus starts text services. Waiting for presentation
     // feedback can cost two seconds when the foreground program stops responding.
@@ -1367,7 +1332,6 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
             }
         }
     });
-    #[cfg(not(target_os = "macos"))]
     std::thread::spawn(move || listen(me));
     #[cfg(target_os = "macos")]
     let options = WindowOptions::launcher_panel().transparent(false);
@@ -1385,7 +1349,7 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
     let app = app.app_id(format!("{}.list", clept::ID)).on_window(linux::keep_place);
     #[cfg(windows)]
     let app = app.on_window(windows::prepare_picker);
-    WindowSpec::from_app(key, app).options(options)
+    WindowSpec::from_app("clept", app).options(options)
 }
 
 #[cfg(test)]

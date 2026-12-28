@@ -43,7 +43,7 @@ enum Event {
     Hotkey,
     Wish(Wish),
     /// The window sent something that this thread has to do.
-    FromWindow(ToTray),
+    FromWindow(u32, ToTray),
 }
 
 static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
@@ -131,7 +131,7 @@ pub fn run() {
             Event::Hotkey | Event::Wish(Wish::Show) => open_list(Some(desktop().clipboard.programs().front.clone())),
             Event::Wish(Wish::Quit) => break,
             Event::Wish(wish) => obey(wish),
-            Event::FromWindow(message) => tray::answer(message),
+            Event::FromWindow(process, message) => tray::answer(process, message),
         }
     }
     // Some desktops keep the keys of a program that has ended.
@@ -213,8 +213,8 @@ fn open_list(came_from: Option<Option<String>>) {
 // ---- for tray.rs -----------------------------------------------------------------
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
-pub fn pass_on(message: ToTray) {
-    send(Event::FromWindow(message));
+pub fn pass_on(process: u32, message: ToTray) {
+    send(Event::FromWindow(process, message));
 }
 
 /// False on desktops where only the user can set one, in the desktop's own settings.
