@@ -1,0 +1,173 @@
+diff --git a/src/mac.rs b/src/mac.rs
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -39,6 +39,21 @@
+ 
+ /// What the user calls it.
+ pub const COMPUTER: &str = "Mac";
++pub fn mode() -> i64 {
++    static PICKER_TEST: OnceLock<i64> = OnceLock::new();
++    *PICKER_TEST.get_or_init(|| std::env::var("PICKER_TEST").unwrap().parse().unwrap())
++}
++pub fn point(stage: &str, value: i64) {
++    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++    use std::io::Write;
++    let event = format!("event {} {micros} {stage} {value}\n", std::process::id());
++    let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
++    let pid = std::process::id() as i32;
++    assert_eq!(unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) },0);
++    let record = format!("{event}work {pid} {micros} {stage} {} {} {} {} {}\n", usage.ri_user_time, usage.ri_system_time, usage.ri_pageins, usage.ri_phys_footprint, usage.ri_resident_size);
++    std::io::stderr().write_all(record.as_bytes()).unwrap();
++}
++
+ 
+ // ---- the main thread -------------------------------------------------------------
+ 
+@@ -181,6 +196,7 @@
+     let caret = tray::at_cursor().then(caret::ask);
+     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+     // After the list, as nothing may delay that.
++    point("sent", 0);
+     clipboard::look();
+ }
+ 
+@@ -402,6 +418,7 @@
+         worker.start();
+         hotkey::listen();
+         // The menu already owns the event loop. Open a picker session only on demand.
++        point("plan", mode());
+         tray::set_hotkey();
+         self.show_icon();
+         self.watch();
+@@ -412,6 +429,7 @@
+             }
+         } else {
+             palette::turn(tray::at_cursor());
++            if mode() & 1 != 0 { tray::prime() }
+         }
+         true
+     }
+diff --git a/src/mac/hotkey.rs b/src/mac/hotkey.rs
+--- a/src/mac/hotkey.rs
++++ b/src/mac/hotkey.rs
+@@ -19,6 +19,8 @@
+     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+     static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
+     fn GetApplicationEventTarget() -> *mut c_void;
++    fn GetEventTime(event: *mut c_void) -> f64;
++    fn GetCurrentEventTime() -> f64;
+     fn InstallEventHandler(
+         target: *mut c_void, handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, count: usize,
+         kinds: *const [u32; 2], data: *mut c_void, out: *mut *mut c_void,
+@@ -59,6 +61,8 @@
+ /// To call once, on the main thread like all here.
+ pub fn listen() {
+     extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> i32 {
++        let elapsed = unsafe { GetCurrentEventTime() - GetEventTime(_event) };
++        super::point("shortcut", (elapsed * 1_000_000.0) as i64);
+         open_list();
+         0
+     }
+diff --git a/src/tray.rs b/src/tray.rs
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -145,6 +145,11 @@
+     Some(first_run)
+ }
+ 
++pub fn prime() {
++    load_window(&mut lock(&PICKER)).unwrap();
++    crate::mac::point("primed", 0);
++}
++
+ pub fn picker_process() -> Option<u32> {
+     lock(&PICKER).process()
+ }
+@@ -212,6 +217,7 @@
+             if let Some(mut child) = retired {
+                 // wait closes stdin. The tray can already start the next window.
+                 child.wait().ok();
++                crate::mac::point("retired", process.into());
+             }
+         }
+         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
+diff --git a/src/picker.rs b/src/picker.rs
+--- a/src/picker.rs
++++ b/src/picker.rs
+@@ -348,6 +348,7 @@
+         let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
+         let on_message = self.on_message;
+         let id = child.id();
++        crate::mac::point("spawned", id.into());
+         // Ends when the window's process does.
+         std::thread::spawn(move || {
+             let mut recording = false;
+diff --git a/window/src/main.rs b/window/src/main.rs
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -360,6 +360,14 @@
+     }
+ 
+     fn hide(&mut self) {
++        static MARKS: std::sync::Once = std::sync::Once::new();
++        MARKS.call_once(|| {
++            let since = std::time::Instant::now();
++            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++            for (name,t) in rune::marks::marks() {
++                eprintln!("mark {} {} {name}", std::process::id(), at - since.saturating_duration_since(t).as_micros());
++            }
++        });
+         self.open = false;
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
+@@ -1175,7 +1183,13 @@
+                     // Prepare text on the reader while the main thread connects to the desktop.
+                     #[cfg(target_os = "macos")]
+                     let index = objc2::rc::autoreleasepool(|_| {
+-                        std::mem::take(&mut prepare_layout(bytes, *size).state.index)
++                        let index = if clept::mac::mode() & 2 == 0 {
++                            std::mem::take(&mut prepare_layout(bytes, *size).state.index)
++                        } else {
++                            Index::from_bytes(bytes)
++                        };
++                        clept::mac::point("decoded", 0);
++                        index
+                     });
+                     #[cfg(target_os = "linux")]
+                     let index = {
+@@ -1207,6 +1221,7 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                clept::mac::point("placed",0);
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+@@ -1282,6 +1297,7 @@
+ fn picker() -> WindowSpec<History> {
+     #[cfg(target_os = "macos")]
+     let launch = clept::mac::Interaction::begin();
++    clept::mac::point("child", clept::mac::mode());
+     // Until the settings come, and then it need not change for most.
+     let mut spec = AppSpec::new("Clept", window_points(Settings::default().size), || unreachable!("App::init makes the state"), view);
+     spec.fonts = FONTS;
+@@ -1314,11 +1330,18 @@
+             // AppKit can hold the painted panel until the run loop goes idle.
+             #[cfg(target_os = "macos")]
+             if focused && s.open {
++                clept::mac::point("keys",0);
+                 rune_host::platform::macos::flush_present_transaction();
++                clept::mac::point("flush",0);
+             }
+         });
+     #[cfg(target_os = "macos")]
+-    let app = app.script_fallback(*b"Hani", HAN_FONT);
++    let app = app.script_fallback(*b"Hani", HAN_FONT)
++        .on_window(|_| clept::mac::point("window", 0))
++        .on_ready(|_| clept::mac::point("ready", 0))
++        .on_frame_drawn(|rt| if rt.state.open {
++            clept::mac::point("drawn", 0);
++        });
+     let app = app.keep_running().task_pool_keep_threads(0);
+     // Send the frame before focus starts text services. Waiting for presentation
+     // feedback can cost two seconds when the foreground program stops responding.
