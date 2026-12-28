@@ -74,7 +74,7 @@ jobs:
       actions: read
       contents: read
     runs-on: windows-2025
-    timeout-minutes: 105
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -96,36 +96,6 @@ jobs:
           run-id: ${{ inputs.desktop_build }}
           name: bench-package
           path: bench-package
-      - name: Prepare the unranked experiment only on this disposable machine
-        shell: bash
-        run: |
-          test "$GITHUB_REF" = refs/heads/perf/desktop
-          git apply .github/win-present.patch
-      # The version and the components are in rust-toolchain.toml.
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install Blood
-        shell: bash
-        env:
-          VERSION: 0.0.22
-          SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
-        run: |
-          cd "$(cygpath -u "$RUNNER_TEMP")"
-          curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
-          echo "$SHA256  blood.zip" | sha256sum -c
-          pwsh -NoProfile -Command "Expand-Archive -Force -Path blood.zip -DestinationPath blood"
-          cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
-          # clang and lld-link, which Blood calls.
-          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-      - run: scripts/build-core.sh
-        shell: bash
-      - name: Installer and portable zip
-        shell: pwsh
-        run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
-          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;C:\Program Files\7-Zip"
-          ./scripts/package-windows.ps1
-          Copy-Item dist/*-portable.zip bench-package/clept.zip -Force
       - run: bench/windows/profile.ps1
 
   desktop:
