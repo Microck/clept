@@ -47,6 +47,20 @@ fn editing_a_search_matches_a_fresh_search() {
 }
 
 #[test]
+fn search_extends_past_the_preview_and_keeps_its_original_spelling() {
+    let store = Store::memory();
+    let prefix = format!("{}語", "a".repeat(255));
+    let long = format!("{prefix}later words");
+    for (time, body) in ["plain text", "  Café\nMÜNCHEN ", &long, "  \t\n"].into_iter().enumerate() {
+        store.save(&text(body), time as u64 + 1, LIMITS).unwrap();
+    }
+    assert_eq!(previews(&store, "PLAIN"), ["plain text"]);
+    assert_eq!(previews(&store, "café münchen"), ["Café MÜNCHEN"]);
+    assert_eq!(previews(&store, "\n"), ["", "Café MÜNCHEN"]);
+    assert_eq!(previews(&store, "a語la WORDS"), [prefix]);
+}
+
+#[test]
 fn each_window_receives_only_new_lists_including_changes_from_another_process() {
     let dir = folder("list updates");
     let reader = Store::open(&dir, &SECRET).unwrap();
@@ -238,7 +252,7 @@ fn files_on_disk_give_nothing_away() {
     assert_eq!(written.len(), 4);
     for path in written {
         let bytes = std::fs::read(&path).unwrap();
-        for secret in ["horse", "staple", "text", "CLP1", "CLX1"] {
+        for secret in ["horse", "staple", "text", "CLP1", "CLX2"] {
             assert!(!bytes.windows(secret.len()).any(|part| part == secret.as_bytes()), "{secret} is in {}", path.display());
         }
     }
@@ -371,7 +385,7 @@ fn malformed_index_and_high_timestamps_are_handled_safely() {
         vec![],
         vec![0; 4],
         vec![0; 7],
-        b"CLX1\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
+        b"CLX2\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
         b"XXXX\xff\xff\xff\x7f\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
     ] {
         assert!(Index::from_bytes(bad).search("anything").is_empty());

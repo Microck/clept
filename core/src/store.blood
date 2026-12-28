@@ -14,13 +14,14 @@
 /// Where the files are is Rust's business (src/files.rs): a folder, or memory. It also lets only
 /// one caller in at a time.
 ///
-/// Index: "CLX1", the number of rows (4), the xxh64 of the rest (8), then the rows. A row is
-/// ROW bytes of numbers, the preview, and the text as the search compares it.
+/// Index: "CLX2", the number of rows (4), the xxh64 of the rest (8), then the rows.
+/// After ROW bytes of numbers the preview starts at byte zero of the text. The search
+/// text runs to the end and starts at zero if it already includes the preview.
 namespace clept
 
 const INDEX_HEAD: u64 = 16
-/// time 8, hash 8, size 8, kind 1, pinned 1, zero 2, width 4, height 4, preview length 4, search length 4
-const ROW: u64 = 44
+/// time 8, hash 8, size 8, kind 1, pinned 1, preview length 2, width 4, height 4, search offset 2, text length 2
+const ROW: u64 = 40
 const PINNED_AT: u64 = 25
 const TIME_48_MAX: u64 = 0xffff_ffff_ffff
 const U64_MAX: u64 = 0xffff_ffff_ffff_ffff
@@ -59,19 +60,21 @@ pub struct Row {
     hash: u64
     size: u64
     pinned: bool
-    search_at: u64
+}
+
+fn search_range(index: [u8], at: u64) -> (u64, u64) {
+    let text = at + ROW
+    (text + std.bytes.load_u16_le(index, at + 36).to_u64(), text + std.bytes.load_u16_le(index, at + 38).to_u64())
 }
 
 pub fn row_at(index: [u8], at: u64) -> Row {
-    let search_at = at + ROW + std.bytes.load_u32_le(index, at + 36).to_u64()
     Row {
         at
-        end: search_at + std.bytes.load_u32_le(index, at + 40).to_u64()
+        end: search_range(index, at).1
         time: std.bytes.load_u64_le(index, at)
         hash: std.bytes.load_u64_le(index, at + 8)
         size: std.bytes.load_u64_le(index, at + 16)
         pinned: index[at + PINNED_AT] == 1
-        search_at
     }
 }
 
@@ -107,33 +110,36 @@ fn parse_name(name: str) -> Option<u64> {
 fn push_row(mut rows: std.bytes.Bytes, clip: Clip, time: u64, size: u64, pinned: bool) {
     let preview = preview_of(clip.text)
     let search = folded(clip.text[0..clip.text.floor_char_boundary(std.num.min(clip.text.len(), SEARCH_MAX))])
+    let offset = if search.starts_with(preview) { 0u64 } else { preview.len() }
     rows.push_u64_le(time)
     rows.push_u64_le(clip.hash)
     rows.push_u64_le(size)
     rows.push_byte(clip.kind)
     rows.push_byte(if pinned { 1 } else { 0 })
-    rows.push_u16_le(0)
+    rows.push_u16_le(preview.len().to_u16())
     rows.push_u32_le(clip.width)
     rows.push_u32_le(clip.height)
-    rows.push_u32_le(preview.len().to_u32())
-    rows.push_u32_le(search.len().to_u32())
-    rows.push_str(preview)
+    rows.push_u16_le(offset.to_u16())
+    rows.push_u16_le((offset + search.len()).to_u16())
+    if offset != 0 { rows.push_str(preview) }
     rows.push_str(search)
 }
 
 /// Check the lengths once and, for the window, record the offsets as we go.
 fn check_rows(index: [u8], mut offsets: [u32]) -> bool {
-    if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX1") { return false }
+    if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX2") { return false }
     let count = std.bytes.load_u32_le(index, 4).to_u64()
     if !offsets.is_empty() && count != offsets.len() { return false }
     if std.hash.xxh64(index[INDEX_HEAD..], 0) != std.bytes.load_u64_le(index, 8) { return false }
     let at = INDEX_HEAD
     for i in 0..count {
         if index.len() - at < ROW { return false }
-        let texts = std.bytes.load_u32_le(index, at + 36).to_u64() + std.bytes.load_u32_le(index, at + 40).to_u64()
-        if texts > index.len() - at - ROW { return false }
+        let (search_at, end) = search_range(index, at)
+        let preview_end = at + ROW + std.bytes.load_u16_le(index, at + 26).to_u64()
+        if end > index.len() || preview_end > end { return false }
+        if search_at != at + ROW && search_at != preview_end { return false }
         if !offsets.is_empty() { offsets[i] = at.to_u32() }
-        at += ROW + texts
+        at = end
     }
     at == index.len()
 }
@@ -146,7 +152,7 @@ fn is_whole(index: [u8]) -> bool {
 /// Reserve the header before adding rows so the final count and checksum need no second buffer.
 fn new_index(capacity: u64) -> std.bytes.Bytes {
     let index = std.bytes.Bytes.with_capacity(capacity)
-    index.push_bytes(b"CLX1")
+    index.push_bytes(b"CLX2")
     index.resize(INDEX_HEAD, 0)
     index
 }
@@ -402,8 +408,7 @@ fn filter_rows(index: [u8], query: str, mut offsets: [u32]) -> u64 {
     let found: u64 = 0
     for i in 0..offsets.len() {
         let at = offsets[i].to_u64()
-        let from = at + ROW + std.bytes.load_u32_le(index, at + 36).to_u64()
-        let end = from + std.bytes.load_u32_le(index, at + 40).to_u64()
+        let (from, end) = search_range(index, at)
         let hit = true
         for word in words {
             if std.bytes.find(index, from, end, word) == end {

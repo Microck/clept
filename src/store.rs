@@ -220,16 +220,17 @@ pub struct Row<'a> {
     pub preview: &'a str,
 }
 
+const ROW: usize = 40;
+
 impl Index {
     /// What Store::list answered, here or in another process.
     pub fn from_bytes(bytes: Vec<u8>) -> Index {
         const INDEX_HEAD: usize = 16;
-        const ROW_MIN: usize = 44;
         if bytes.len() < INDEX_HEAD || bytes.len() > u32::MAX as usize {
             return Index::default();
         }
         let count = u32_at(&bytes, 4) as usize;
-        if count == 0 || count > (bytes.len() - INDEX_HEAD) / ROW_MIN {
+        if count == 0 || count > (bytes.len() - INDEX_HEAD) / ROW {
             return Index::default();
         }
         let mut offsets = vec![0; count];
@@ -297,6 +298,7 @@ impl Index {
 
     pub fn row(&self, at: u32) -> Row<'_> {
         let row = &self.bytes[at as usize..];
+        let preview = u16::from_le_bytes([row[26], row[27]]) as usize;
         Row {
             time: u64_at(row, 0),
             hash: self.hash(at),
@@ -304,7 +306,7 @@ impl Index {
             kind: self.kind(at),
             pinned: row[25] == 1,
             size: (u32_at(row, 28), u32_at(row, 32)),
-            preview: std::str::from_utf8(&row[44..44 + u32_at(row, 36) as usize]).unwrap_or(""),
+            preview: std::str::from_utf8(&row[ROW..ROW + preview]).unwrap_or(""),
         }
     }
 }

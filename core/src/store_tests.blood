@@ -40,8 +40,9 @@ priv fn shown(index: [u8]) -> str {
         let row = row_at(index, at.to_u64())
         if !out.is_empty() { out.push("|") }
         if row.pinned { out.push("*") }
-        let from = at.to_u64() + 44
-        out.push(std.text.from_utf8_lossy(index[from..row.search_at]))
+        let from = row.at + ROW
+        let length = std.bytes.load_u16_le(index, row.at + 26).to_u64()
+        out.push(std.text.from_utf8_lossy(index[from..from + length]))
     }
     out
 }
@@ -198,15 +199,17 @@ test "bytes that lie about their lengths are refused" {
 }
 
 test "a valid checksum does not excuse a row that points outside the index" {
-    let rows = Vec.filled(44, 0u8)
-    rows[40] = 1
-    let index = std.bytes.Bytes.new()
-    index.push_bytes(b"CLX1")
-    index.push_u32_le(1)
-    index.push_u64_le(std.hash.xxh64(rows, 0))
-    index.push_bytes(rows)
-    let offsets = [0u32]
-    assert !check_rows(index, mut offsets)
+    for field in [26u64, 36u64, 38u64] {
+        let rows = Vec.filled(40, 0u8)
+        rows[field] = 1
+        let index = std.bytes.Bytes.new()
+        index.push_bytes(b"CLX2")
+        index.push_u32_le(1)
+        index.push_u64_le(std.hash.xxh64(rows, 0))
+        index.push_bytes(rows)
+        let offsets = [0u32]
+        assert !check_rows(index, mut offsets)
+    }
 }
 
 test "the preview is one line without control characters" {
