@@ -311,6 +311,21 @@ fn neighbours_are_joined_for_pasting() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_newline_in_a_file_name_cannot_stand_in_for_a_missing_clip() {
+    let dir = folder("newlines");
+    let store = Store::open(&dir, &SECRET).unwrap();
+    store.save(&text("missing"), 1, LIMITS).unwrap();
+    store.save(&text("still here"), 2, LIMITS).unwrap();
+    let clips = dir.join("clips");
+    std::fs::rename(clips.join("000000000001.clip"), clips.join("other\n000000000001.clip")).unwrap();
+
+    let reopened = Store::open(&dir, &SECRET).unwrap();
+    assert_eq!(previews(&reopened, ""), ["still here"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn malformed_index_and_high_timestamps_are_handled_safely() {
     for bad in [
         vec![],

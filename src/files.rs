@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Error, ErrorKind, Read};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -133,18 +133,31 @@ impl Files {
         }
     }
 
-    fn list(&self, folder: &str) -> Result<String, Error> {
+    /// Blood asks for the size, then passes that much space under the same lock.
+    fn list(&self, folder: &str, mut out: &mut [u8]) -> Result<usize, Error> {
+        let write = !out.is_empty();
+        let mut size = 0;
+        let mut add = |name: &[u8]| -> Result<(), Error> {
+            if write {
+                out.write_all(name)?;
+                out.write_all(&[0])?;
+            }
+            size += name.len() + 1;
+            Ok(())
+        };
         match self {
             Files::Folder(at) => {
-                let names = fs::read_dir(at.dir.join(folder))?;
-                let names = names.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
-                Ok(names.collect::<Result<Vec<_>, Error>>()?.join("\n"))
+                for entry in fs::read_dir(at.dir.join(folder))? {
+                    add(entry?.file_name().as_encoded_bytes())?;
+                }
             }
             Files::Memory(files) => {
-                let names = files.keys().filter_map(|name| name.strip_prefix(folder)?.strip_prefix('/'));
-                Ok(names.collect::<Vec<_>>().join("\n"))
+                for name in files.keys().filter_map(|name| name.strip_prefix(folder)?.strip_prefix('/')) {
+                    add(name.as_bytes())?;
+                }
             }
         }
+        Ok(size)
     }
 
     fn remove(&mut self, name: &str) -> Result<(), Error> {
@@ -199,14 +212,8 @@ unsafe fn bytes<'a>(start: *const u8, len: usize) -> &'a [u8] {
     if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(start, len) } }
 }
 
-/// How long `found` is. It is written to `out` when it fits.
-unsafe fn answer(found: Result<impl AsRef<[u8]>, Error>, out: *mut u8, out_len: usize) -> i64 {
-    let Ok(found) = found else { return -1 };
-    let found = found.as_ref();
-    if found.len() <= out_len {
-        unsafe { std::ptr::copy_nonoverlapping(found.as_ptr(), out, found.len()) };
-    }
-    found.len() as i64
+unsafe fn output<'a>(start: *mut u8, len: usize) -> &'a mut [u8] {
+    if len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(start, len) } }
 }
 
 fn done(result: Result<(), Error>) -> i64 {
@@ -220,8 +227,7 @@ unsafe extern "C" fn clept_files_size(files: &mut Files, name: *const u8, name_l
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn clept_files_read(files: &mut Files, name: *const u8, name_len: usize, out: *mut u8, out_len: usize) -> i64 {
-    let out = if out_len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(out, out_len) } };
-    files.read(unsafe { text(name, name_len) }, out).map_or(-1, |()| out_len as i64)
+    unsafe { files.read(text(name, name_len), output(out, out_len)) }.map_or(-1, |()| out_len as i64)
 }
 
 #[unsafe(no_mangle)]
@@ -231,7 +237,7 @@ unsafe extern "C" fn clept_files_write(files: &mut Files, name: *const u8, name_
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn clept_files_list(files: &mut Files, folder: *const u8, folder_len: usize, out: *mut u8, out_len: usize) -> i64 {
-    unsafe { answer(files.list(text(folder, folder_len)), out, out_len) }
+    unsafe { files.list(text(folder, folder_len), output(out, out_len)) }.map_or(-1, |size| size as i64)
 }
 
 #[unsafe(no_mangle)]
