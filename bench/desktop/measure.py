@@ -77,7 +77,7 @@ def settings(name, home, count):
 
 
 def keychain(home, env):
-    path = home / "Library/Keychains/login.keychain-db"
+    path = home / "Library/Keychains/measurement.keychain-db"
     path.parent.mkdir(parents=True, exist_ok=True)
     password = secrets.token_hex()
     for args in (["create-keychain", "-p", password], ["set-keychain-settings", "-lut", "21600"],
@@ -197,7 +197,19 @@ def exercise(applications, name, count, environment, check):
     tool, items, steps, env = settings(name, home, count)
     linux, mac = PROGRAMS[name]
     exe, = folder.glob(f"*.app/Contents/MacOS/{mac}" if MAC else linux)
-    command = [exe] + tool.get("arguments", "").split()
+    arguments = tool.get("arguments", "").split()
+    if MAC:
+        # Launch Services gives a menu bar app its normal scheduling. A direct
+        # child of the Actions shell can sleep through the next clipboard write.
+        command = ["/usr/bin/open", "-n", "-W", "--stdout", (out / "stdout.log").resolve(),
+                   "--stderr", (out / "stderr.log").resolve()]
+        for key, value in env.items():
+            command.extend(["--env", f"{key}={value}"])
+        command.append(exe.parents[2])
+        if arguments:
+            command.extend(["--args", *arguments])
+    else:
+        command = [exe, *arguments]
     log = (out / "app.log").open("ab")
     children = []
     programs = set()
