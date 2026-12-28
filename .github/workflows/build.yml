@@ -46,9 +46,6 @@ jobs:
           cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
           # clang and lld-link, which Blood calls.
           echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-      - name: Instrument the Windows picker for this experiment
-        if: ${{ github.ref == 'refs/heads/perf/desktop' && inputs.package_only && github.event.inputs.desktop_mode == 'profile' }}
-        run: git apply --exclude=bench/windows/profile.ps1 .github/win-geometry.patch
       - run: scripts/build-core.sh
       - name: Installer and portable zip
         shell: pwsh
