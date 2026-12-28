@@ -737,9 +737,17 @@ fn view(s: &History, cx: &mut Cx<History>) -> El {
     });
     let whole = || el().absolute(0.0, 0.0).size(width, height);
     let dimmed = panel.map(|panel| whole().center().fill(Color::BLACK.alpha(0.55)).child(panel));
-    // Without its edge the list would melt into a page of the same colour. It lies over the outermost
-    // pixel, so that the window keeps its size, and comes last, as the rows reach the sides.
-    window.children(dimmed).child(whole().border(1.0, colours.edge).inert()).children(grips(width, height))
+    // Cover the rows at the edges without making the CPU painter visit the whole window
+    // for a transparent border. Snap like Rune and blend each corner only once.
+    let scale = cx.env().scale;
+    let edge = rune::runtime::paint::state::pixel_snap::line_width(scale) / scale;
+    let strip = |x, y, w, h| el().absolute(x, y).size(w, h).fill(colours.edge).inert();
+    window.children(dimmed).children([
+        strip(0.0, 0.0, width, edge),
+        strip(0.0, height - edge, width, edge),
+        strip(0.0, edge, edge, height - 2.0 * edge),
+        strip(width - edge, edge, edge, height - 2.0 * edge),
+    ]).children(grips(width, height))
 }
 
 /// Along the edges, over all else. Nobody sees them, but the pointer changes there. While a panel is
@@ -1506,6 +1514,11 @@ mod tests {
             pixels
         };
         let first = open(&mut list);
+        // At 175% Rune snaps a one-point border to one pixel. Corners get one coat too.
+        let pixel = |x: usize, y: usize| &first[(y * 980 + x) * 4..][..4];
+        assert_eq!(pixel(0, 0), pixel(1, 0));
+        assert_eq!(pixel(0, 0), pixel(0, 1));
+        assert_ne!(pixel(0, 0), pixel(1, 1));
         list.update(|s, tx| s.move_to(2, tx));
         list.frame(0.016);
         list.paste("item 4");
