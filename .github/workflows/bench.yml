@@ -69,12 +69,27 @@ defaults:
 
 jobs:
   profile:
-    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
+    if: ${{ inputs.desktop_build == '52290583107' && inputs.desktop_mode == 'profile' && github.ref == 'refs/heads/perf/desktop' }}
     permissions:
       actions: read
       contents: read
-    runs-on: windows-2025
-    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            sha: 16b74aa298119dca7eae8da810740c55c998295019546df6cf8e0b21c507f130
+          - target: linux-aarch64
+            sha: 9e7f4d3bf2c8840d14af207f243e14244b68f783d29d4521f33a58c9ffb6101f
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-26.04","linux-aarch64":"ubuntu-24.04-arm"}')[matrix.target] }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      PACKAGE_SHA: ${{ matrix.sha }}
+      PROFILE_SHA: ef34c019b457f7bed7f0c3cd41a23b822fee7041
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -84,19 +99,133 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.desktop_build }}
         run: |
-          if ($env:BUILD -notmatch '^[0-9]+$') { throw 'Expected a run ID' }
-          $build = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD" | ConvertFrom-Json
-          if ($build.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
-              $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
-              $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
-          Write-Host "Profiling $($build.head_sha)"
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" | jq -e --arg sha "$PROFILE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .head_sha == $sha and .head_repository.full_name == $repo and
+            .head_branch == "perf/desktop" and .event == "workflow_dispatch" and .path == ".github/workflows/bench.yml"'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.desktop_build }}
-          name: bench-package
-          path: bench-package
-      - run: bench/windows/profile.ps1
+          name: release-${{ matrix.target }}
+          path: package
+      - name: Install X11 and application dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth openbox dbus-x11 gnome-keyring libglib2.0-bin libgtk-3-dev libxtst-dev libxres-dev \
+            libgtk-4-1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-xinerama0 \
+            libvulkan1 mesa-vulkan-drivers mesa-utils fonts-noto-color-emoji fonts-noto-cjk
+      - name: Build the native timer
+        run: |
+          rustup toolchain install
+          cd bench/desktop
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+            libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          else
+            cflags=$(pkg-config --cflags gtk+-3.0 xtst xres)
+            ldflags=$(pkg-config --libs gtk+-3.0 xtst xres x11)
+            read -ra flags <<< "$cflags"
+            read -ra libs <<< "$ldflags"
+            cc -O3 "${flags[@]}" -c x11.c -o "$RUNNER_TEMP/native.o"
+          fi
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - name: Count private pages by mapping after closing the picker on this isolated desktop
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/trace.py" <<'PY'
+          from collections import Counter
+          import json, os, re, subprocess, tempfile, time
+          from pathlib import Path
+          import packages, measure
+
+          target = os.environ["TARGET"]
+          apps = packages.runner(target)
+          assert target.startswith("linux-") and os.environ["GITHUB_REF"] == "refs/heads/perf/desktop"
+          assert os.environ["DISPLAY"].startswith(":") and not os.getenv("WAYLAND_DISPLAY")
+          apps.mkdir()
+          packages.EVIDENCE.mkdir()
+          pkg = packages.install("clept", {"commit": os.environ["PROFILE_SHA"]}, apps)
+          assert pkg["package"]["sha256"] == os.environ["PACKAGE_SHA"]
+          (packages.EVIDENCE/"clept.json").write_text(json.dumps(pkg))
+          folder = (apps / "clept").resolve()
+          exe, = folder.glob("*/bin/clept")
+          home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          _, _, steps, env = measure.settings("clept", home, 9000)
+          history = Path(env["CLEPT_DIR"]) / "history"
+          def usage(pid):
+              parts = Counter()
+              region = ""
+              for line in Path(f"/proc/{pid}/smaps").read_text().splitlines():
+                  if re.match(r"[a-f0-9]+-", line):
+                      fields = line.split()
+                      kind = fields[-1] if len(fields) >= 6 else "anon"
+                      region = "app" if kind.endswith("/clept") else "anon" if kind.startswith("[anon") else kind if kind in {"[heap]", "[stack]", "anon"} else "libs"
+                  elif line.startswith(("Private_Clean:", "Private_Dirty:")):
+                      parts[region] += int(line.split()[1])
+              return dict(parts)
+          def run(kind, extra):
+              out = packages.EVIDENCE / kind
+              out.mkdir()
+              with subprocess.Popen([exe], cwd=folder, env=dict(env, **extra), stdout=subprocess.DEVNULL, start_new_session=True) as proc:
+                  def snapshot(phase):
+                      print("map", kind, phase, measure.memory(proc.pid), json.dumps(usage(proc.pid)), flush=True)
+                  try:
+                      time.sleep(2)
+                      snapshot("startup")
+                      time.sleep(18)
+                      assert measure.processes(folder) == {proc.pid:"clept"}
+                      snapshot("idle")
+                      if kind == "fill":
+                          measure.timer(folder, out, set(), "fill", 9000, measure.PLAN["gap_ms"])
+                          time.sleep(10)
+                          snapshot("copied")
+                          print("index length", (history / "index").stat().st_size)
+                      else:
+                          for command, count in (("open", 21), ("search", 11)):
+                              rows = measure.timer(folder, out, set(), command, *steps, count)
+                              assert len(rows) == count and all(row["drawn_ms"] and row["top"] == "clept-window" and row["escapes"] == 1 for row in rows)
+                              snapshot(command)
+                          time.sleep(20)
+                          assert measure.processes(folder) == {proc.pid:"clept"}
+                          snapshot("used")
+                          rows = measure.timer(folder, out, set(), "recall", *steps, 10)
+                          assert len(rows) == 10 and all(row["found"] for row in rows)
+                      saved = sum(1 for _ in history.glob("*/*.clip"))
+                      print(kind, "saved", saved)
+                      assert saved == 9000
+                  finally:
+                      if proc.poll() is None:
+                          subprocess.run([exe, "quit"], cwd=folder, env=env, timeout=10, check=True)
+                      assert proc.wait(timeout=20) == 0
+                      time.sleep(1)
+                      assert not measure.processes(folder)
+          run("fill", {})
+          run("normal", {})
+          run("mmap", {"MALLOC_MMAP_THRESHOLD_":"131072"})
+          run("repeat", {})
+          PY
+          export HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE=x11
+          HOME=$(mktemp -d)
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          cat > "$RUNNER_TEMP/run-x11.sh" <<'SH'
+          set -e
+          gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
+          gdbus wait --session --timeout 30 org.freedesktop.secrets
+          openbox >/dev/null 2>&1 &
+          sleep 1
+          PYTHONPATH=bench/desktop python3 -u "$RUNNER_TEMP/trace.py"
+          SH
+          xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- bash "$RUNNER_TEMP/run-x11.sh"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: unranked-maps-${{ matrix.target }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
