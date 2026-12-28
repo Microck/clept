@@ -1,0 +1,330 @@
+diff --git a/src/mac.rs b/src/mac.rs
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -37,9 +37,28 @@
+ /// The process of the program that was in front when the user pressed the hotkey, or 0.
+ static CAME_FROM: AtomicI32 = AtomicI32::new(0);
+ static TO_TRAY: OnceLock<Sender<ToTray>> = OnceLock::new();
++static PANEL: AtomicI32 = AtomicI32::new(0);
++pub fn mode() -> i64 {
++    static PICKER_TEST: OnceLock<i64> = OnceLock::new();
++    *PICKER_TEST.get_or_init(|| std::env::var("PICKER_TEST").unwrap().parse().unwrap())
++}
++
++pub fn separate() -> bool { mode()!=0 }
+ 
+ /// What the user calls it.
+ pub const COMPUTER: &str = "Mac";
++pub fn point(stage: &str, value: i64) {
++    let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++    use std::io::Write;
++    let event = format!("event {} {micros} {stage} {value}\n", std::process::id());
++    let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
++    let pid = std::process::id() as i32;
++    assert_eq!(unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut usage).cast()) },0);
++    let record = format!("{event}work {pid} {micros} {stage} {} {} {} {} {}\n", usage.ri_user_time, usage.ri_system_time, usage.ri_pageins, usage.ri_phys_footprint, usage.ri_resident_size);
++    std::io::stderr().write_all(record.as_bytes()).unwrap();
++}
++
++
+ 
+ // ---- the main thread -------------------------------------------------------------
+ 
+@@ -114,18 +133,60 @@
+             &tray, sel!(started:), Some(NSApplicationDidFinishLaunchingNotification), None,
+         );
+     }
+-    start();
++    if separate() {
++        let app = NSApplication::sharedApplication(main);
++        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
++        connect(|_| unreachable!());
++        app.setDelegate(Some(ProtocolObject::from_ref(&*tray)));
++        app.run();
++    } else {
++        start();
++    }
+     unsafe { center.removeObserver(&tray) };
+ }
+ 
+ pub fn connect(post: impl Fn(WindowEvent) + Send + 'static) {
+-    TO_TRAY.set(tray::connect(post)).unwrap();
++    if !separate() {
++        TO_TRAY.set(tray::connect(post)).unwrap();
++        return;
++    }
++    use std::{io::BufReader, process::{Command, Stdio}, sync::Mutex};
++    let pipe = Mutex::new(None);
++    TO_TRAY.set(tray::connect(move |event| {
++        let mut input = pipe.lock().unwrap();
++        match event {
++            WindowEvent::Start(shows) => {
++                let mut child = Command::new(std::env::current_exe().unwrap())
++                    .arg("--study-window").arg(shows.to_string())
++                    .env("RUNE_WORK_INTERVAL","0")
++                    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
++                PANEL.store(child.id() as i32, Relaxed);
++                point("spawned",child.id().into());
++                *input = child.stdin.take();
++                let mut output = BufReader::new(child.stdout.take().unwrap());
++                std::thread::spawn(move || {
++                    while let Ok(message) = ToTray::receive(&mut output) {
++                        tell(message);
++                    }
++                    point("exiting",child.id().into());
++                    child.wait().unwrap();
++                });
++            }
++            WindowEvent::Message(message) => message.send(input.as_mut().unwrap()).unwrap(),
++            WindowEvent::Retire => {
++                point("retired",0);
++                input.take();
++            }
++        }
++    })).unwrap();
+ }
+ 
+ pub fn tell(message: ToTray) {
+     // A standalone view can request previews without a running tray.
+     if let Some(tray) = TO_TRAY.get() {
+-        tray.send(message).ok();
++        tray.send(message).unwrap();
++    } else if separate() {
++        message.send(&mut std::io::stdout().lock()).unwrap();
+     }
+ }
+ 
+@@ -199,9 +260,11 @@
+ pub fn open_list() {
+     let _opening = Activity::begin(ns_string!("Open clipboard history"));
+     let front = front().filter(|front| !is_clept(front));
++    point("active",0);
+     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
+     let caret = tray::at_cursor().then(caret::ask);
+     tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
++    point("sent", 0);
+     // After the list, as nothing may delay that.
+     clipboard::look();
+ }
+@@ -243,7 +306,7 @@
+ }
+ 
+ fn is_clept(program: &NSRunningApplication) -> bool {
+-    program.processIdentifier() as u32 == std::process::id()
++    program.processIdentifier() as u32 == std::process::id() || program.processIdentifier() == PANEL.load(Relaxed)
+ }
+ 
+ /// The bundle identifier of a process.
+@@ -313,6 +376,19 @@
+     struct Tray;
+ 
+     unsafe impl NSObjectProtocol for Tray {}
++
++    unsafe impl NSApplicationDelegate for Tray {
++        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
++        fn reopen(&self, _app: &NSApplication, _has_windows: bool) -> bool {
++            open_list();
++            false
++        }
++
++        #[unsafe(method(applicationWillTerminate:))]
++        fn quits(&self, _note: &NSNotification) {
++            quit();
++        }
++    }
+ 
+     unsafe impl NSMenuDelegate for Tray {
+         #[unsafe(method(menuNeedsUpdate:))]
+@@ -417,7 +493,12 @@
+         worker.start();
+         hotkey::listen();
+         // The menu already owns the event loop. Open a picker session only on demand.
+-        tray::set_hotkey();
++        point("separate",mode());
++        if separate() {
++            if !tray::load() { return false; }
++        } else {
++            tray::set_hotkey();
++        }
+         self.show_icon();
+         self.watch();
+         if tray::hotkey_works() && first_run {
+@@ -427,11 +508,13 @@
+             }
+         } else {
+             palette::turn(tray::at_cursor());
++            if separate() { return true; }
+             // A worker can lay out the first page without opening an AppKit panel.
+             let prepare = self.ivars().prepare;
+             std::thread::spawn(move || {
+                 if let Ok(bytes) = tray::store().list() {
+                     autoreleasepool(|_| prepare(bytes, settings().size));
++                    point("prepared",0);
+                 }
+             });
+         }
+diff --git a/src/mac/hotkey.rs b/src/mac/hotkey.rs
+--- a/src/mac/hotkey.rs
++++ b/src/mac/hotkey.rs
+@@ -19,6 +19,8 @@
+     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
+     static kTISNotifySelectedKeyboardInputSourceChanged: &'static CFString;
+     fn GetApplicationEventTarget() -> *mut c_void;
++    fn GetEventTime(event: *mut c_void) -> f64;
++    fn GetCurrentEventTime() -> f64;
+     fn InstallEventHandler(
+         target: *mut c_void, handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32, count: usize,
+         kinds: *const [u32; 2], data: *mut c_void, out: *mut *mut c_void,
+@@ -59,6 +61,8 @@
+ /// To call once, on the main thread like all here.
+ pub fn listen() {
+     extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> i32 {
++        let elapsed = unsafe { GetCurrentEventTime() - GetEventTime(_event) };
++        super::point("shortcut", (elapsed * 1_000_000.0) as i64);
+         open_list();
+         0
+     }
+diff --git a/window/src/main.rs b/window/src/main.rs
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -336,7 +336,12 @@
+             ToWindow::WinV => return false,
+             ToWindow::Show(Page::List(_)) => {
+                 #[cfg(target_os = "macos")]
+-                self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
++                {
++                    if let Some(activity) = STARTING.take() {
++                        self.interaction = Some(activity);
++                    }
++                    self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
++                }
+                 self.open = true;
+                 let filtered = !self.query.text.is_empty();
+                 self.query.clear();
+@@ -363,6 +368,14 @@
+     }
+ 
+     fn hide(&mut self) {
++        static MARKS: std::sync::Once = std::sync::Once::new();
++        MARKS.call_once(|| {
++            let since = std::time::Instant::now();
++            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
++            for (name,t) in rune::marks::marks() {
++                eprintln!("mark {} {} {name}", std::process::id(), at - since.saturating_duration_since(t).as_micros());
++            }
++        });
+         self.open = false;
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
+@@ -1154,7 +1167,6 @@
+ }
+ 
+ /// Follows the tray until its pipe closes.
+-#[cfg(not(target_os = "macos"))]
+ fn listen(window: AppHandle<History>) {
+     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
+     #[cfg(target_os = "linux")]
+@@ -1189,6 +1201,7 @@
+     let list = window.clone();
+     window.update_if(move |s, tx| {
+         let changed = s.receive(message, tx);
++        if shows.is_some() {clept::mac::point("received", 0);}
+         if let Some(spot) = shows {
+             // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+             // Rune's `open` would also give it back the size it had before a drag.
+@@ -1196,6 +1209,7 @@
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                clept::mac::point("placed",0);
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+@@ -1236,7 +1250,20 @@
+     list
+ }
+ 
++thread_local! {
++    static STARTING: Cell<Option<clept::mac::Interaction>> = const {Cell::new(None)};
++}
+ fn main() {
++    if std::env::args().nth(1).as_deref() == Some("--study-window") {
++        clept::mac::point("child", 0);
++        if clept::mac::mode()==2 {
++            STARTING.set(Some(clept::mac::Interaction::begin()));
++        }
++        let shows = std::env::args().nth(2).unwrap().parse().unwrap();
++        let first = picker("clept",shows);
++        rune::run_windows_with_cpu_first(RunOptions { accessory: true }, CpuFirst::Only, move |_| [first]);
++        return;
++    }
+     #[cfg(target_os = "macos")]
+     clept::mac::run(run, |bytes, size| {
+         drop(prepare_layout(bytes, size));
+@@ -1291,6 +1318,7 @@
+                 let spec = picker(format!("picker-{shows}"), shows);
+                 *window = Some(spec.app.handle());
+                 rune::open_window(spec);
++                clept::mac::point("queued",0);
+             }
+             WindowEvent::Message(message) => deliver(window.as_ref().expect("active picker"), message),
+             WindowEvent::Retire => window.take().expect("active picker").close(),
+@@ -1335,12 +1363,22 @@
+             // AppKit can hold the painted panel until the run loop goes idle.
+             #[cfg(target_os = "macos")]
+             if focused && s.open {
++                clept::mac::point("keys",0);
+                 rune_host::platform::macos::flush_present_transaction();
++                clept::mac::point("flush",0);
+             }
+         });
+     #[cfg(target_os = "macos")]
+     let app = app
+         .script_fallback(*b"Hani", HAN_FONT)
++        .on_window(|_| clept::mac::point("window", 0))
++        .on_ready(|_| {
++            STARTING.take();
++            clept::mac::point("ready", 0);
++        })
++        .on_frame_drawn(|rt| if rt.state.open {
++            clept::mac::point("drawn", 0);
++        })
+         // The frame buffer and list still belong to Rune inside on_close.
+         // On the next turn its idle worker can return those freed pages too.
+         .on_close(|_, _| clept::mac::on_main(|_| rune_host::window::rest::maybe_trim_heap()));
+@@ -1358,8 +1396,10 @@
+             }
+         }
+     });
+-    #[cfg(not(target_os = "macos"))]
+-    std::thread::spawn(move || listen(me));
++    let app = if clept::mac::separate() {
++        std::thread::spawn(move || listen(me));
++        app.keep_running().task_pool_keep_threads(0)
++    } else { app };
+     #[cfg(target_os = "macos")]
+     let options = WindowOptions::launcher_panel().transparent(false);
+     #[cfg(not(target_os = "macos"))]
+diff --git a/src/tray.rs b/src/tray.rs
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -152,7 +152,6 @@
+ 
+ /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
+ /// told. Only from the tray's thread, like all below that say so: the hotkey belongs to it.
+-#[cfg(not(target_os = "macos"))]
+ pub fn load() -> bool {
+     // Before the window's process starts, as that one gets to know whether it worked.
+     set_hotkey();
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -290,7 +290,7 @@
+     let in_front = || {
+         // The settings are an ordinary window, and only the list lies over all others.
+         let list_open = || is_open(|process, layer, bounds| {
+-            process as u32 == std::process::id() && layer != 0 && bounds.size.height >= f64::from(clept::settings::SIZE_MIN.1)
++            (process as u32 == std::process::id() || process == super::PANEL.load(Relaxed)) && layer != 0 && bounds.size.height >= f64::from(clept::settings::SIZE_MIN.1)
+         });
+         front().is_some_and(|front| front.processIdentifier() == came_from) && !list_open()
+     };
