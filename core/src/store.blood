@@ -387,12 +387,12 @@ pub fn change(hashes: [u64], what: Change) needs { Files } fails { Failed, Missi
     if !pending.is_empty() { fail Missing { hash: pending.items()[0] } }
 }
 
-pub fn read_clip(hash: u64) -> std.bytes.Bytes needs { Files } fails { Failed, Missing } {
+pub fn find_clip(hash: u64) -> str needs { Files } fails { Failed, Missing } {
     let index = load()?
     let at = INDEX_HEAD
     while at < index.len() {
         let row = row_at(index, at)
-        if row.hash == hash { return Files.read(name_of(row))? }
+        if row.hash == hash { return name_of(row) }
         at = row.end
     }
     fail Missing { hash }

@@ -75,7 +75,7 @@ test "newest first, and the same text only once" {
         save(text_clip("one", "<b>one</b>"), 3000, ROOMY)?
         assert shown(list()?) == "one|two"
         assert Files.list("clips")?.len() == 2
-        assert read_clip(hash_of("one"))? == text_clip("one", "<b>one</b>")
+        assert Files.read(find_clip(hash_of("one"))?)? == text_clip("one", "<b>one</b>")
     }
 }
 
@@ -261,8 +261,8 @@ test "a second spelling of a timestamp cannot make repair delete the clip" {
         Files.remove("index")?
         open()?
         assert shown(list()?) == "*two|one"
-        assert read_clip(hash_of("one"))? == text_clip("one", "")
-        assert read_clip(hash_of("two"))? == text_clip("two", "")
+        assert Files.read(find_clip(hash_of("one"))?)? == text_clip("one", "")
+        assert Files.read(find_clip(hash_of("two"))?)? == text_clip("two", "")
     }
 }
 
@@ -279,7 +279,7 @@ test "high timestamps round trip and u64 max does not trap" {
         assert rows.len() == 1
         assert row_at(index, rows[0].to_u64()).time == high
         save(clip, high, ROOMY)?
-        assert read_clip(hash_of("future"))? == clip
+        assert Files.read(find_clip(hash_of("future"))?)? == clip
 
         save(text_clip("max", ""), 0xffff_ffff_ffff_ffff, ROOMY)?
         let after: Option<()> = try save(text_clip("after max", ""), 1000, ROOMY)

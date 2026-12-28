@@ -91,9 +91,9 @@ impl Files {
         }
     }
 
-    pub(crate) fn index(&self) -> Result<Vec<u8>, Error> {
-        let mut bytes = vec![0; self.size("index")?];
-        self.read("index", &mut bytes)?;
+    pub(crate) fn load(&self, name: &str) -> Result<Vec<u8>, Error> {
+        let mut bytes = vec![0; self.size(name)?];
+        self.read(name, &mut bytes)?;
         Ok(bytes)
     }
 
@@ -229,6 +229,11 @@ fn done(result: Result<(), Error>) -> i64 {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn clept_files_size(files: &mut Files, name: *const u8, name_len: usize) -> i64 {
     files.size(unsafe { text(name, name_len) }).map_or(-1, |size| size as i64)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn clept_files_load(files: &Files, name: *const u8, name_len: usize, out: &mut Vec<u8>) -> i64 {
+    done(files.load(unsafe { text(name, name_len) }).map(|bytes| *out = bytes))
 }
 
 #[unsafe(no_mangle)]

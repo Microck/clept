@@ -126,13 +126,54 @@ fn a_clip_comes_back_as_it_went_in() {
     assert_eq!(rows[0].preview, "Añadir más café");
     assert_eq!((rows[1].kind, rows[1].size), (Kind::Image, (640, 480)));
     assert_eq!(store.read(rows[1].hash).unwrap(), picture);
-    assert_eq!(store.image(rows[1].hash, rows[1].time, false).unwrap(), picture.formats[0].1);
-    assert_eq!(store.image(rows[0].hash, rows[0].time, false), Err(Error::Missing));
+    store.with_image(rows[1].hash, rows[1].time, false, |png| assert_eq!(png, picture.formats[0].1)).unwrap();
+    assert_eq!(store.with_image(rows[0].hash, rows[0].time, false, |_| ()), Err(Error::Missing));
 
     store.change(&[rows[0].hash], Change::Pin).unwrap();
     store.clear().unwrap();
     assert_eq!(previews(&store, ""), ["Añadir más café"]);
     assert_eq!(store.read(rows[1].hash), Err(Error::Missing));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pasting_keeps_every_format_in_its_original_order() {
+    let store = Store::memory();
+    for lengths in [[0, 0, 0], [65, 20, 1], [1, 65, 1], [20, 65, 65], [8, 24, 1024]] {
+        let mut clip = text("formatted");
+        clip.formats = ["text", "html", "rtf"].into_iter().zip(lengths)
+            .map(|(name, len)| (name.into(), vec![name.as_bytes()[0]; len]))
+            .collect();
+        store.save(&clip, 123, LIMITS).unwrap();
+        let hash = Index::from_bytes(store.list().unwrap()).hash(16);
+        assert_eq!(store.read(hash).unwrap(), clip);
+    }
+}
+
+#[test]
+fn an_image_with_other_formats_uses_only_its_first_payload() {
+    let dir = folder("picture formats");
+    let high = (1u64 << 48) + 71;
+    for store in [Store::memory(), Store::open(&dir, &SECRET).unwrap()] {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 2, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&[90, 60, 30, 10, 20, 0]).unwrap();
+        let clip = Clip {
+            kind: Kind::Image, size: (2, 1), text: "📷".into(),
+            formats: vec![("png".into(), png), ("html".into(), vec![241; 100_000])],
+        };
+        store.save(&clip, high, LIMITS).unwrap();
+        let hash = Index::from_bytes(store.list().unwrap()).row(16).hash;
+        store.change(&[hash], Change::Pin).unwrap();
+        let small = store.with_image(hash, high, true, |bytes| {
+            // A paste can read the original while the preview is being decoded.
+            assert_eq!(store.read(hash).unwrap(), clip);
+            assert_eq!(bytes, clip.formats[0].1);
+            clept::preview::preview(bytes, (1, 1)).unwrap()
+        }).unwrap();
+        assert_eq!(small.rgba, [50, 40, 15, 255]);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -147,18 +188,18 @@ fn a_stale_preview_never_shows_a_different_image() {
     writer.save(&picture(1), 1000, LIMITS).unwrap();
     let hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
     writer.change(&[hash], Change::Pin).unwrap();
-    assert!(reader.image(hash, 1000, false).is_err());
-    assert_eq!(reader.image(hash, 1000, true).unwrap(), [1]);
+    assert!(reader.with_image(hash, 1000, false, |_| ()).is_err());
+    reader.with_image(hash, 1000, true, |bytes| assert_eq!(bytes, [1])).unwrap();
     writer.change(&[hash], Change::Remove).unwrap();
     writer.save(&picture(2), 1000, LIMITS).unwrap();
-    assert_eq!(reader.image(hash, 1000, false), Err(Error::Missing));
+    assert_eq!(reader.with_image(hash, 1000, false, |_| ()), Err(Error::Missing));
     let new_hash = Index::from_bytes(reader.list().unwrap()).row(16).hash;
-    assert_eq!(reader.image(new_hash, 1000, false).unwrap(), [2]);
+    reader.with_image(new_hash, 1000, false, |bytes| assert_eq!(bytes, [2])).unwrap();
     let file = dir.join("clips").join(format!("{:012x}.clip", 1000));
     let mut bad = std::fs::read(&file).unwrap();
     bad[25] ^= 1;
     std::fs::write(file, bad).unwrap();
-    assert_eq!(reader.image(new_hash, 1000, false), Err(Error::Io));
+    assert_eq!(reader.with_image(new_hash, 1000, false, |_| ()), Err(Error::Io));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -450,6 +491,8 @@ fn ten_thousand_clips() {
     store.save(&image, 100_000, roomy).unwrap();
     let hash = Index::from_bytes(store.list().unwrap()).row(16).hash;
     time("read image by hash", &mut || assert_eq!(store.read(hash).unwrap(), image));
-    time("read image by row", &mut || assert_eq!(store.image(hash, 100_000, false).unwrap(), image.formats[0].1));
+    time("read image by row", &mut || {
+        store.with_image(hash, 100_000, false, |bytes| assert_eq!(bytes, image.formats[0].1)).unwrap();
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

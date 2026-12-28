@@ -375,8 +375,9 @@ fn make_previews() {
             let waiting = PREVIEW_READY.wait_while(lock(&PREVIEWS), |jobs| jobs.0.is_empty()).unwrap_or_else(PoisonError::into_inner);
             *waiting.0.last().unwrap()
         };
-        let png = store().image(request.hash, request.time, request.pinned);
-        let preview = png.ok().and_then(|bytes| preview::preview(&bytes, request.fit));
+        let preview = store().with_image(request.hash, request.time, request.pinned, |png| {
+            preview::preview(png, request.fit)
+        }).ok().flatten();
         if lock(&PREVIEWS).finish(request) {
             lock(&PICKER).send(ToWindow::Preview { request, preview }).ok();
         }

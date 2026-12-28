@@ -13,7 +13,8 @@ unsafe extern "C" {
     fn clept_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_repair(files: u64, index: *const u8, len: usize, out: u64) -> i64;
     fn clept_read(files: u64, hash: u64, out: u64) -> i64;
-    fn clept_image(files: u64, hash: u64, time: u64, pinned: u32, out: u64) -> i64;
+    fn clept_read_at(files: u64, time: u64, pinned: u32, out: u64) -> i64;
+    fn clept_image(bytes: *const u8, len: usize, hash: u64, bounds: *mut u64, count: usize) -> i64;
     fn clept_change(files: u64, hashes: *const u64, count: usize, what: u32) -> i64;
     fn clept_clear(files: u64) -> i64;
     fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
@@ -141,33 +142,37 @@ impl Clip {
     }
 
     /// The core checked these bytes when it saved them. A file damaged since then is `None`.
-    fn from_bytes(bytes: &[u8]) -> Option<Clip> {
-        let mut at = 0usize;
-        let mut take = |len: usize| {
-            let part = bytes.get(at..at.checked_add(len)?)?;
-            at += len;
-            Some(part)
-        };
-        let head = take(20)?;
+    fn from_bytes(mut bytes: Vec<u8>) -> Option<Clip> {
+        let mut rest = bytes.as_slice();
+        let head = rest.split_off(..20)?;
         if &head[0..4] != b"CLP1" {
             return None;
         }
         let kind = kind_of(head[4])?;
-        let formats = u16::from_le_bytes([head[6], head[7]]);
-        if formats == 0 {
-            return None;
-        }
-        let text = String::from_utf8_lossy(take(u32_at(head, 16) as usize)?).into_owned();
+        let count = u16::from_le_bytes([head[6], head[7]]);
+        let text = rest.split_off(..u32_at(head, 16) as usize)?;
         let size = (u32_at(head, 8), u32_at(head, 12));
-        let formats = (0..formats)
-            .map(|_| {
-                let lens = take(10)?;
-                let name = take(u16::from_le_bytes([lens[0], lens[1]]) as usize)?;
-                let data = take(usize::try_from(u64_at(lens, 2)).ok()?)?;
-                Some((String::from_utf8_lossy(name).into_owned(), data.to_vec()))
-            })
-            .collect::<Option<_>>()?;
-        (at == bytes.len()).then_some(Clip { kind, size, text, formats })
+        let mut parts = Vec::new();
+        for _ in 0..count {
+            let lens = rest.split_off(..10)?;
+            let name = rest.split_off(..u16::from_le_bytes([lens[0], lens[1]]) as usize)?;
+            let start = bytes.len() - rest.len();
+            let payload = rest.split_off(..usize::try_from(u64_at(lens, 2)).ok()?)?;
+            parts.push((String::from_utf8_lossy(name).into_owned(), start..start + payload.len()));
+        }
+        if !rest.is_empty() { return None }
+
+        // A clip has at least one format. Keep the largest in the file buffer so a paste
+        // does not need a second allocation the size of a screenshot.
+        let largest = parts.iter().enumerate().max_by_key(|(_, (_, range))| range.len())?.0;
+        let text = String::from_utf8_lossy(text).into_owned();
+        let keep = std::mem::take(&mut parts[largest].1);
+        let mut formats: Vec<_> = parts.into_iter().map(|(name, range)| (name, bytes[range].to_vec())).collect();
+        bytes.truncate(keep.end);
+        bytes.drain(..keep.start);
+        bytes.shrink_to_fit();
+        formats[largest].1 = bytes;
+        Some(Clip { kind, size, text, formats })
     }
 }
 
@@ -390,12 +395,15 @@ impl Store {
 
     pub fn read(&self, hash: u64) -> Result<Clip, Error> {
         let bytes = self.call(|files| filled(|out| unsafe { clept_read(files, hash, out) }))?;
-        Clip::from_bytes(&bytes).ok_or(Error::BadClip)
+        Clip::from_bytes(bytes).ok_or(Error::BadClip)
     }
 
-    /// The PNG for a preview, without reading the whole index for each picture.
-    pub fn image(&self, hash: u64, time: u64, pinned: bool) -> Result<Vec<u8>, Error> {
-        self.call(|files| filled(|out| unsafe { clept_image(files, hash, time, pinned.into(), out) }))
+    /// Borrow the PNG from the decrypted clip so decoding needs no second copy or folder lock.
+    pub fn with_image<T>(&self, hash: u64, time: u64, pinned: bool, decode: impl FnOnce(&[u8]) -> T) -> Result<T, Error> {
+        let bytes = self.call(|files| filled(|out| unsafe { clept_read_at(files, time, pinned.into(), out) }))?;
+        let mut bounds = [0; 2];
+        check(unsafe { clept_image(bytes.as_ptr(), bytes.len(), hash, bounds.as_mut_ptr(), bounds.len()) })?;
+        Ok(decode(&bytes[bounds[0] as usize..bounds[1] as usize]))
     }
 
     /// Applies all selected changes before reporting a missing or inaccessible clip.
@@ -410,7 +418,7 @@ impl Store {
 }
 
 fn list(files: &mut Files) -> Result<Vec<u8>, Error> {
-    let index = files.index().unwrap_or_default();
+    let index = files.load("index").unwrap_or_default();
     let repaired = filled(|out| unsafe { clept_repair(&raw mut *files as u64, index.as_ptr(), index.len(), out) })?;
     // Even an empty history has a header, so no reply means the index was intact.
     Ok(if repaired.is_empty() { index } else { repaired })
