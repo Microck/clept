@@ -337,6 +337,8 @@ impl History {
             ToWindow::Show(Page::List(_)) => {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                #[cfg(target_os = "macos")]
+                clept::mac::census::sample("show");
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -682,6 +684,8 @@ fn age(time: u64, now: u64) -> String {
 }
 
 fn view(s: &History, cx: &mut Cx<History>) -> El {
+    #[cfg(target_os = "macos")]
+    if s.open { clept::mac::census::sample("view"); }
     let (width, height) = cx.window_size();
     s.size.set((width, height));
     let dark = cx.system_dark();
@@ -1228,6 +1232,7 @@ fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
     let mut list = rune::Runtime::with_text(history, view, window_points(size), rune::Env::default(), text);
     list.frame(0.0);
     rune_host::render::cpu_boot::fill_masks(&mut list.core_mut().text.atlas, 1);
+    clept::mac::census::sample("layout");
     list
 }
 
@@ -1235,6 +1240,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     clept::mac::run(run, |bytes, size| {
         drop(prepare_layout(bytes, size));
+        clept::mac::census::sample("dropped");
         rune_host::window::rest::maybe_trim_heap();
     });
     #[cfg(not(target_os = "macos"))]
@@ -1283,6 +1289,7 @@ fn menu() -> WindowSpec<Option<AppHandle<History>>> {
     clept::mac::connect(move |event| owner.update_if(move |window, _| {
         match event {
             WindowEvent::Start(shows) => {
+                clept::mac::census::sample("start");
                 let spec = picker(format!("picker-{shows}"), shows);
                 *window = Some(spec.app.handle());
                 rune::open_window(spec);
@@ -1329,7 +1336,21 @@ fn picker(key: impl Into<String>, shows: u64) -> WindowSpec<History> {
         .script_fallback(*b"Hani", HAN_FONT)
         // The frame buffer and list still belong to Rune inside on_close.
         // On the next turn its idle worker can return those freed pages too.
-        .on_close(|_, _| clept::mac::on_main(|_| rune_host::window::rest::maybe_trim_heap()));
+        .on_window(|_| clept::mac::census::sample("window"))
+        .on_frame_drawn(|rt| if rt.state.open { clept::mac::census::sample("drawn") })
+        .on_close(|_, _| {
+            clept::mac::census::sample("closing");
+            clept::mac::on_main(|_| {
+                clept::mac::census::sample("closed");
+                rune_host::window::rest::maybe_trim_heap();
+                std::thread::spawn(|| {
+                    for secs in [1, 5, 12] {
+                        std::thread::sleep(Duration::from_secs(secs));
+                        clept::mac::census::sample("freed");
+                    }
+                });
+            });
+        });
     #[cfg(not(target_os = "macos"))]
     let app = app.keep_running().task_pool_keep_threads(0);
     // Send the frame before focus starts text services. Waiting for presentation
