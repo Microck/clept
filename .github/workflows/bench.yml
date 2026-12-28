@@ -68,124 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  mac-paint:
-    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
-    defaults:
-      run:
-        shell: bash
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install Blood
-        env:
-          VERSION: 0.0.22
-          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
-          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
-          mkdir -p blood
-          tar xzf blood.tar.gz -C blood
-          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
-      - run: pipx install dmgbuild==1.6.7
-      - name: Apply diagnostics on this disposable machine only
-        run: git apply .github/mac-paint.patch
-      - run: scripts/build-core.sh
-      - name: Build the ad-hoc diagnostic application
-        run: |
-          set -euo pipefail
-          clang -x objective-c -fsyntax-only -Werror=incompatible-function-pointer-types - <<'OBJC'
-          #import <Carbon/Carbon.h>
-          double (*createdAt)(EventRef) = GetEventTime;
-          double (*now)(void) = GetCurrentEventTime;
-          OBJC
-          scripts/bundle-macos.sh
-          mkdir package
-          cp target/clept-*-macos-arm64.dmg package/
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: mac-paint-app
-          path: package
-          if-no-files-found: error
-          retention-days: 1
-
-  first-panel:
-    needs: mac-paint
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        first: [0, 1, 3, 2]
-    env:
-      FIRST: ${{ matrix.first }}
-    runs-on: macos-15
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: mac-paint-app
-          path: package
-      - run: rustup toolchain install
-      - name: Build the unchanged timer
-        run: |
-          set -euo pipefail
-          cd bench/desktop
-          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
-          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
-          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
-          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
-      - name: Trace the first and second set of openings on a fresh machine
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("bench/desktop/measure.py")
-          src = path.read_text()
-          prefix = "        for key, value in env.items():"
-          assert src.count(prefix) == 1
-          src = src.replace(prefix, '        env["PAINT_TEST"] = os.environ["PAINT_TEST"]\n'+prefix)
-          path.write_text(src)
-          PY
-          PYTHONPATH=bench/desktop caffeinate -di python3 -u - <<'PY'
-          import json, os, packages, measure
-          from pathlib import Path
-          target = "macos-arm64"
-          apps = packages.runner(target)
-          assert all(packages.permissions().values())
-          apps.mkdir()
-          pkg = packages.install("clept", {"commit": os.environ["GITHUB_SHA"]}, apps)
-          env = measure.machine(target)
-          for cycle in (1, 2):
-              mode = (int(os.environ["FIRST"]) + cycle - 1) % 2
-              print("Unranked cycle",cycle,"paint",mode,flush=True)
-              os.environ["PAINT_TEST"] = str(mode)
-              measure.EVIDENCE = Path("evidence") / str(cycle)
-              measure.EVIDENCE.mkdir(parents=True)
-              (measure.EVIDENCE / "clept.json").write_text(json.dumps(pkg))
-              measure.exercise(apps,"clept",500,env,False)
-          PY
-      - name: Collect timings without clip content
-        if: always()
-        run: grep -hE '^(event|work|mark) ' evidence/*/clept/stderr.log
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: mac-paint-times-${{ matrix.first }}
-          path: evidence
-          if-no-files-found: error
-          retention-days: 7
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -230,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
