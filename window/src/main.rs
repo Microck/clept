@@ -892,6 +892,8 @@ fn field(s: &History, colours: &Colours) -> El {
         .on_input_change(|s: &mut History, tx: &mut Tx| {
             s.search();
             s.move_to(0, tx);
+            #[cfg(target_os = "macos")]
+            tx.request_urgent_frame();
         })
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
     // The keyboard stays in the field while the arrows move in the list. This tells a screen reader
@@ -1221,8 +1223,11 @@ fn prepare_layout(bytes: Vec<u8>, size: (u16, u16)) -> rune::Runtime<History> {
     history.replace_list(Index::from_bytes(bytes));
     let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
     text.set_script_fallback(*b"Hani", HAN_FONT);
+    // Use the CPU painter's batched glyph path here too, before the first shortcut.
+    rune_host::render::cpu_boot::attach_text(&mut text.atlas);
     let mut list = rune::Runtime::with_text(history, view, window_points(size), rune::Env::default(), text);
     list.frame(0.0);
+    rune_host::render::cpu_boot::fill_masks(&mut list.core_mut().text.atlas, 1);
     list
 }
 
