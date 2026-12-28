@@ -42,7 +42,6 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
                     (&raw const disabled).cast(),
                     size_of_val(&disabled) as u32,
                 );
-                if std::env::var_os("CLEPT_GDI_DIRECT").is_some() { return; }
                 // Give the CPU painter a retained GDI surface. The list is opaque.
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
