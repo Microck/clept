@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Error, ErrorKind, Read, Write};
+use std::io::{BufWriter, Error, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -125,10 +125,14 @@ impl Files {
                 // and a crash leaves at most one of them behind.
                 let half = folder.dir.join("half-written");
                 {
-                    let mut file = File::create(&half)?;
+                    // Send small files in one write. Large clips already fill a write on their own.
+                    let size = bytes.len() + SEALED;
+                    let capacity = if size <= 64 * 1024 { size } else { 0 };
+                    let mut file = BufWriter::with_capacity(capacity, File::create(&half)?);
                     file.write_all(&nonce)?;
                     file.write_all(bytes)?;
                     file.write_all(&tag)?;
+                    file.flush()?;
                 }
                 fs::rename(half, folder.dir.join(name))
             }
