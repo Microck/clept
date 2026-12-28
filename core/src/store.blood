@@ -409,23 +409,30 @@ pub fn find_clip(hash: u64) -> str needs { Files } fails { Failed, Missing } {
 
 // ---- search ------------------------------------------------------------------
 
-/// Keep matching offsets in order, in place. The window owns the immutable index and the
-/// offsets returned by check_rows together, so searches need only look at the search texts.
-fn filter_rows(index: [u8], query: str, mut offsets: [u32]) -> u64 {
+/// Keep matching offsets and the first hit of the last word together, in order.
+/// Extending a word cannot move its first hit to the left. A new word can be anywhere.
+fn filter_rows(index: [u8], query: str, mut offsets: [u32], mut starts: [u16]) -> u64 {
     let words = [std.bytes.of_str(word) for word in folded(query).split(" ") if !word.is_empty()]
     if words.is_empty() { return offsets.len() }
     let found: u64 = 0
     for i in 0..offsets.len() {
         let at = offsets[i].to_u64()
         let (from, end) = search_range(index, at)
-        let hit = true
+        let begin = from + starts[i].to_u64()
+        let matched = from
         for word in words {
-            if std.bytes.find(index, from, end, word) == end {
-                hit = false
-                break
+            matched = if begin + word.len() > end {
+                end
+            } else if std.slice.eq(index[begin..begin + word.len()], word) {
+                begin
+            } else {
+                std.bytes.find(index, begin + 1, end, word)
             }
+            if matched == end { break }
+            begin = from
         }
-        if hit {
+        if matched != end {
+            starts[found] = (matched - from).to_u16()
             offsets[found] = offsets[i]
             found += 1
         }

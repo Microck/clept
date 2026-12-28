@@ -20,7 +20,7 @@ unsafe extern "C" {
     fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
     fn clept_search(
         index: *const u8, index_len: usize, query: *const u8, query_len: usize,
-        out: *mut u32, out_len: usize,
+        out: *mut u32, out_len: usize, starts: *mut u16, starts_len: usize,
     ) -> i64;
     /// Why the last call on this thread stopped, or 0. A stopped call answers 0 too.
     fn blood_last_trap_code() -> i32;
@@ -226,6 +226,8 @@ pub struct Index {
     offsets: Vec<u32>,
     query: String,
     filtered: Vec<u32>,
+    /// Where the final word first matched in each filtered row, in bytes.
+    starts: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,18 +265,19 @@ impl Index {
     /// the query is empty.
     pub fn search(&self, query: &str) -> Vec<u32> {
         let mut found = self.offsets.clone();
-        Self::filter_rows(&self.bytes, query, &mut found);
+        Self::filter_rows(&self.bytes, query, &mut found, &mut Vec::new());
         found
     }
 
-    fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>) {
+    fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>, starts: &mut Vec<u16>) {
         if query.is_empty() || found.is_empty() {
             return;
         }
+        starts.resize(found.len(), 0);
         let count = unsafe {
             clept_search(
                 bytes.as_ptr(), bytes.len(), query.as_ptr(), query.len(),
-                found.as_mut_ptr(), found.len(),
+                found.as_mut_ptr(), found.len(), starts.as_mut_ptr(), starts.len(),
             )
         };
         found.truncate(count.max(0) as usize);
@@ -290,12 +293,14 @@ impl Index {
             let mut terms = query;
             if self.query.is_empty() || !narrows {
                 self.filtered.clone_from(&self.offsets);
-            } else if let Some(added) = query[self.query.len()..].strip_prefix(' ') {
-                terms = added;
+                self.starts.clear();
+            } else if self.query.ends_with(' ') || query[self.query.len()..].starts_with(' ') {
+                terms = query[self.query.len()..].trim_start_matches(' ');
+                self.starts.clear();
             } else if let Some(space) = self.query.rfind(' ') {
                 terms = &query[space + 1..];
             }
-            Self::filter_rows(&self.bytes, terms, &mut self.filtered);
+            Self::filter_rows(&self.bytes, terms, &mut self.filtered, &mut self.starts);
         } else {
             self.filtered.clear();
         }
@@ -312,6 +317,7 @@ impl Index {
         let keep = |&at: &u32| !hashes.contains(&u64_at(&self.bytes, at as usize + 8));
         self.offsets.retain(keep);
         self.filtered.retain(keep);
+        self.starts.clear();
     }
 
     pub fn kind(&self, at: u32) -> Kind {
