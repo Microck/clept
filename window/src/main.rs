@@ -656,8 +656,16 @@ fn size_after(kept: (u16, u16), before: (f32, f32), now: (f32, f32)) -> (u16, u1
     (side(kept.0, before.0, now.0, SIZE_MIN.0), side(kept.1, before.1, now.1, SIZE_MIN.1))
 }
 
+// Rune copies short virtual row keys inline. Only the focused row and
+// scroll requests need an owned string, even when thousands of rows match.
+fn with_row_key<T>(hash: u64, read: impl FnOnce(&str) -> T) -> T {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let pairs = hash.to_be_bytes().map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
+    read(str::from_utf8(pairs.as_flattened()).expect("hex digits are ASCII"))
+}
+
 fn row_key(hash: u64) -> String {
-    format!("{hash:016x}")
+    with_row_key(hash, str::to_owned)
 }
 
 /// How long ago, short enough for its column.
@@ -911,9 +919,11 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .label("History")
         .w_full()
         .growth(GrowthSpec::default())
-        .virtual_rows(count, ROW_HEIGHT, |s: &History, at| row_key(s.index.hash(s.index.matches()[at])).into(), move |s: &History, at| {
-            clip_row(s, at, &colours(dark), scale, now)
-        })
+        .virtual_rows_key_with(
+            count, ROW_HEIGHT,
+            |s: &History, at, emit| with_row_key(s.index.hash(s.index.matches()[at]), emit),
+            move |s: &History, at| clip_row(s, at, &colours(dark), scale, now),
+        )
         .virtual_overscan(OVERSCAN, 0.1)
         // Navigation, thumbnail replies and searches that keep every match
         // leave the order and heights intact.
@@ -1475,6 +1485,13 @@ mod tests {
         assert_eq!(list.state.index.matches().len(), 3);
         assert_eq!(list.state.row(0).preview, "pineapple");
         assert!(list.state.query.text.is_empty());
+    }
+
+    #[test]
+    fn row_keys_keep_all_the_digits_of_the_clip_hash() {
+        for hash in [0, u64::MAX, 0x0123_4567_89ab_cdef].into_iter().chain((0..64).map(|bit| 1u64 << bit)) {
+            assert_eq!(super::row_key(hash), format!("{hash:016x}"));
+        }
     }
 
     #[test]
