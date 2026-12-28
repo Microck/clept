@@ -221,6 +221,8 @@ fn from_window(process: u32, message: ToTray) {
             if let Some(mut child) = retired {
                 // wait closes stdin. The tray can already start the next window.
                 child.wait().ok();
+                #[cfg(target_os = "macos")]
+                system::release_picker_memory();
             }
         }
         ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),

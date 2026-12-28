@@ -184,6 +184,16 @@ pub fn open_list() {
     clipboard::look();
 }
 
+/// The menu process can keep whole pages from the index and image previews
+/// after the picker exits. Return unused pages between sessions.
+pub(crate) fn release_picker_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::malloc_zone_t, goal: usize) -> usize;
+    }
+    // A null zone selects all allocators. A zero goal requests maximum relief.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
 /// Brings a message from the window to this thread.
 pub fn pass_on(process: u32, message: ToTray) {
     on_main(move |_| {
