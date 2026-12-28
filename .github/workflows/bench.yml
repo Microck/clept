@@ -69,33 +69,12 @@ defaults:
 
 jobs:
   profile:
-    if: ${{ inputs.desktop_build == '52306642419' && inputs.desktop_mode == 'profile' && github.ref == 'refs/heads/perf/desktop' }}
+    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
       actions: read
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x86_64
-            count: 500
-            sha: 6f098be2d4f54916975788bb8193672b8871123d1370aac6f01b0962ff3aad77
-          - target: linux-x86_64
-            count: 9000
-            sha: 6f098be2d4f54916975788bb8193672b8871123d1370aac6f01b0962ff3aad77
-          - target: linux-aarch64
-            count: 9000
-            sha: 98c0c1da7e8e9395218c22a0c7b8d3a8cd764ec8d0d56b39ede85e71d10f07ec
-    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-26.04","linux-aarch64":"ubuntu-24.04-arm"}')[matrix.target] }}
-    timeout-minutes: 100
-    defaults:
-      run:
-        shell: bash
-    env:
-      COUNT: ${{ matrix.count }}
-      TARGET: ${{ matrix.target }}
-      PACKAGE_SHA: ${{ matrix.sha }}
-      PROFILE_SHA: b1c211f3aa937de032f5a9c042bae17dacf5eeb9
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -105,128 +84,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.desktop_build }}
         run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" | jq -e --arg sha "$PROFILE_SHA" --arg repo "$GITHUB_REPOSITORY" '
-            .head_sha == $sha and .head_repository.full_name == $repo and
-            .head_branch == "perf/desktop" and .event == "workflow_dispatch" and .path == ".github/workflows/bench.yml"'
+          if ($env:BUILD -notmatch '^[0-9]+$') { throw 'Expected a run ID' }
+          $build = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD" | ConvertFrom-Json
+          if ($build.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
+              $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
+              $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
+          Write-Host "Profiling $($build.head_sha)"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
           run-id: ${{ inputs.desktop_build }}
-          name: release-${{ matrix.target }}
-          path: package
-      - name: Install X11 and application dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            xvfb xauth openbox dbus-x11 gnome-keyring libglib2.0-bin libgtk-3-dev libxtst-dev libxres-dev \
-            libgtk-4-1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-xinerama0 \
-            libvulkan1 mesa-vulkan-drivers mesa-utils fonts-noto-color-emoji fonts-noto-cjk
-      - name: Build a separate frame recorder for this diagnostic
-        run: |
-          rustup toolchain install
-          cd bench/desktop
-          if [[ "$RUNNER_OS" == 'macOS' ]]; then
-            clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
-            libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
-          else
-            cflags=$(pkg-config --cflags gtk+-3.0 xtst xres)
-            ldflags=$(pkg-config --libs gtk+-3.0 xtst xres x11)
-            read -ra flags <<< "$cflags"
-            read -ra libs <<< "$ldflags"
-            cc -O3 "${flags[@]}" -c x11.c -o "$RUNNER_TEMP/native.o"
-          fi
-          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
-          python3 - <<'PY'
-          from pathlib import Path
-          code = Path("timer.rs").read_text()
-          hook = "        let drawn = judge(&before, &frames, self.width);"
-          assert code.count(hook) == 1
-          trace = """
-                  if picture == Some("open") {
-                      use std::sync::atomic::{AtomicUsize, Ordering};
-                      static TRIAL: AtomicUsize = AtomicUsize::new(0);
-                      let trial = TRIAL.fetch_add(1, Ordering::Relaxed);
-                      self.save(&format!("frame-{trial:02}-0000.00"), &before);
-                      for frame in &frames {
-                          self.save(&format!("frame-{trial:02}-{:07.2}", frame.ms), &frame.gray);
-                      }
-                  }
-          """
-          Path("unranked.rs").write_text(code.replace(hook, hook + trace))
-          PY
-          rustc --edition 2024 -O unranked.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
-      - name: Save changed frames after judging each open on this isolated desktop
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/trace.py" <<'PY'
-          import json, os, subprocess, tempfile, time
-          from pathlib import Path
-          import packages, measure
-
-          target = os.environ["TARGET"]
-          apps = packages.runner(target)
-          count = int(os.environ["COUNT"])
-          assert target.startswith("linux-") and os.environ["GITHUB_REF"] == "refs/heads/perf/desktop"
-          assert os.environ["DISPLAY"].startswith(":") and not os.getenv("WAYLAND_DISPLAY")
-          apps.mkdir()
-          packages.EVIDENCE.mkdir()
-          archive, = Path("package").glob("clept-*.tar.xz")
-          assert packages.digest(archive) == os.environ["PACKAGE_SHA"]
-          pkg = packages.install("clept", {"commit": os.environ["PROFILE_SHA"]}, apps)
-          (packages.EVIDENCE/"clept.json").write_text(json.dumps(pkg))
-          folder = (apps / "clept").resolve()
-          exe, = folder.glob("*/bin/clept")
-          home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
-          _, _, steps, env = measure.settings("clept", home, count)
-          history = Path(env["CLEPT_DIR"]) / "history"
-          for phase in ("fill", "original", "after-recall"):
-              out = packages.EVIDENCE / phase
-              out.mkdir()
-              with subprocess.Popen([exe], cwd=folder, env=env, stdout=subprocess.DEVNULL, start_new_session=True) as proc:
-                  try:
-                      time.sleep(20)
-                      assert measure.processes(folder) == {proc.pid:"clept"}
-                      if phase == "fill":
-                          measure.timer(folder, out, set(), "fill", count, measure.PLAN["gap_ms"])
-                          time.sleep(10)
-                      else:
-                          for command, trials in (("open", 21), ("search", 11)):
-                              rows = measure.timer(folder, out, set(), command, *steps, trials)
-                              assert len(rows) == trials and all(row["drawn_ms"] and row["top"] == "clept-window" and row["escapes"] == 1 for row in rows)
-                          time.sleep(20)
-                          assert measure.processes(folder) == {proc.pid:"clept"}
-                          rows = measure.timer(folder, out, set(), "recall", *steps, 10)
-                          assert len(rows) == 10 and all(row["found"] for row in rows)
-                      saved = sum(1 for _ in history.glob("*/*.clip"))
-                      print(phase, "saved", saved)
-                      assert saved == count
-                  finally:
-                      if proc.poll() is None:
-                          subprocess.run([exe, "quit"], cwd=folder, env=env, timeout=10, check=True)
-                      assert proc.wait(timeout=20) == 0
-                      time.sleep(1)
-                      assert not measure.processes(folder)
-          PY
-          export HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE=x11
-          HOME=$(mktemp -d)
-          XDG_RUNTIME_DIR=$(mktemp -d)
-          cat > "$RUNNER_TEMP/run-x11.sh" <<'SH'
-          set -e
-          gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
-          gdbus wait --session --timeout 30 org.freedesktop.secrets
-          openbox >/dev/null 2>&1 &
-          sleep 1
-          PYTHONPATH=bench/desktop python3 -u "$RUNNER_TEMP/trace.py"
-          SH
-          xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- bash "$RUNNER_TEMP/run-x11.sh"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: unranked-frames-${{ matrix.target }}-${{ matrix.count }}
-          path: evidence
-          if-no-files-found: error
-          retention-days: 7
+          name: bench-package
+          path: bench-package
+      - run: bench/windows/profile.ps1
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
