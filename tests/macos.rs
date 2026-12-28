@@ -445,7 +445,10 @@ fn quick_copies_after_an_image_stay_in_order() {
 }
 
 fn copy_burst(delay: u64, count: usize) {
-    let ignored = vec![Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() }];
+    let ignored = vec![
+        Program { file: "com.apple.TextEdit".into(), name: "TextEdit".into() },
+        Program { file: "test.clept.removed".into(), name: "Removed".into() },
+    ];
     let run = Running::start(Some(Settings { ignore_programs: true, ignored, ..Settings::default() }));
     wait(delay);
     // Another process can keep the history busy through several pasteboard changes.
@@ -477,6 +480,9 @@ fn copy_burst(delay: u64, count: usize) {
         assert_eq!(clips.next().unwrap().text, text(n));
     }
     run.copy(&[(TEXT, b"ignored"), ("org.nspasteboard.source", b"com.apple.TextEdit")]);
+    wait(300);
+    // A clipboard relay can name an app that is no longer installed.
+    run.copy(&[(TEXT, b"relayed"), ("org.nspasteboard.source", b"test.clept.removed")]);
     wait(300);
     run.copy(&[(TEXT, b"private"), ("org.nspasteboard.ConcealedType", b"")]);
     wait(300);

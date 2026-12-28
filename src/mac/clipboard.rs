@@ -17,7 +17,7 @@ use dispatch2::{
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSPasteboard, NSWorkspace};
 use objc2_core_graphics::*;
-use objc2_foundation::{NSURL, ns_string};
+use objc2_foundation::{NSString, NSURL, ns_string};
 
 use super::formats::{is_private, read, types, write};
 use super::hotkey::PASTE_KEY;
@@ -199,24 +199,43 @@ struct Clipboard {
     timer: ClipboardTimer,
 }
 
+struct Reading {
+    clip: Option<Clip>,
+    source: Option<Retained<NSString>>,
+}
+
 impl Clipboard {
     /// Saves a new copy only after the pasteboard and its privacy marks have settled.
     fn look(&self, mut generation: isize) {
+        // A delayed write can outlast the foreground lookback. Keep the same
+        // candidates until the pasteboard changes hands.
+        let mut sources = Self::in_front();
         for _ in 0..RETRIES {
             self.seen.set(generation);
-            // Capture the source before the user switches apps. A new copy needs its own
-            // source and a full settling interval, even on the last attempt.
-            let sources = self.sources();
             self.timer.settle();
             if PAUSED.load(Relaxed) {
                 return;
             }
-            let clip = self.read();
+            let settings = settings();
+            let reading = self.read(settings.skip_private);
             generation = self.pasteboard.changeCount();
             if generation != self.seen.get() {
+                sources = Self::in_front();
                 continue;
             }
-            let Ok(clip) = clip else { continue };
+            let Ok(Reading { clip, source }) = reading else { continue };
+            if let Some(id) = source {
+                // A relay can name an ignored app even when Launch Services cannot find it.
+                if settings.ignore_programs && settings.chose(&id.to_string()) {
+                    return;
+                }
+                if let Some(bundle) = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&id)
+                    && let Some(path) = bundle.path()
+                {
+                    sources.clear();
+                    sources.push(path.to_string().into());
+                }
+            }
             if !wants_from(sources) {
                 return;
             }
@@ -229,29 +248,28 @@ impl Clipboard {
         }
     }
 
-    /// None when there is nothing to keep. An error when there is nothing at all yet.
-    fn read(&self) -> Result<Option<Clip>, ()> {
-        let skips = settings().skip_private;
+    fn read(&self, skip_private: bool) -> Result<Reading, ()> {
+        const SOURCE: &str = "org.nspasteboard.source";
         let before = types(&self.pasteboard);
         if before.is_empty() {
             return Err(());
         }
-        if skips && is_private(&before) {
-            return Ok(None);
+        let clip = if skip_private && is_private(&before) { None } else { read(&self.pasteboard, &before) };
+        // A privacy mark or the source can arrive after the text without another count.
+        let after = types(&self.pasteboard);
+        if after.is_empty() {
+            return Err(());
         }
-        let clip = read(&self.pasteboard, &before);
-        // The mark can come after the text, without another count.
-        Ok(clip.filter(|_| !(skips && is_private(&types(&self.pasteboard)))))
+        let source = if after.iter().any(|name| name == SOURCE) {
+            Some(self.pasteboard.stringForType(ns_string!(SOURCE)).ok_or(())?)
+        } else {
+            None
+        };
+        let clip = clip.filter(|_| !(skip_private && is_private(&after)));
+        Ok(Reading { clip, source })
     }
 
-    /// The program that made the last copy, when it said so. If not, the one in front, and also the one
-    /// before when that was only just now.
-    fn sources(&self) -> Vec<PathBuf> {
-        if let Some(name) = self.pasteboard.stringForType(ns_string!("org.nspasteboard.source"))
-            && let Some(bundle) = NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&name)
-        {
-            return bundle.path().map(|path| path.to_string().into()).into_iter().collect();
-        }
+    fn in_front() -> Vec<PathBuf> {
         let in_front = IN_FRONT.lock().unwrap_or_else(PoisonError::into_inner);
         let before = in_front.before.iter().filter(|(_, until)| until.elapsed() < RECENT).map(|(path, _)| path);
         in_front.now.iter().chain(before).cloned().collect()
