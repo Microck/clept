@@ -68,6 +68,58 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-lean:
+    if: ${{ inputs.desktop_mode == 'profile' && github.ref == 'refs/heads/perf/desktop' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1]
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - run: |
+          set -uo pipefail
+          clang -g -O1 -fobjc-arc -framework Cocoa -framework Carbon -framework QuartzCore .github/lean.m -o lean || exit 1
+          # Which classes and settings the input analytics have
+          cat > names.lldb <<'L'
+          breakpoint set -n main
+          run menu
+          image lookup -r -n NSIATextInputActions
+          image lookup -r -s NSIATextInput
+          disassemble -n "-[NSTextInputContext activate]"
+          disassemble -n "-[NSIATextInputActionsContext updateInputMode]"
+          disassemble -n "-[NSIATextInputActionsContext init]"
+          disassemble -n "+[NSIATextInputActionsContext sharedContext]"
+          kill
+          quit
+          L
+          lldb -b -s names.lldb ./lean > names.txt 2>&1 || true
+          for round in 1 2; do
+            for arm in text traits nocontext nokeys plain; do
+              ./lean $arm > $arm-$round.txt & pid=$!
+              until grep -q READY $arm-$round.txt; do kill -0 $pid || break; sleep 1; done
+              kill $pid; wait $pid || true
+              sed "s/^/$round /" $arm-$round.txt
+            done
+          done
+          for arm in menu plain text; do
+            MallocStackLogging=lite ./lean $arm > logged-$arm.txt 2>&1 & pid=$!
+            until grep -q READY logged-$arm.txt; do kill -0 $pid || break; sleep 1; done
+            malloc_history $pid -allBySize > sites-$arm.txt 2>&1 || true
+            footprint $pid > footprint-$arm.txt || true
+            kill $pid; wait $pid || true
+          done
+          ls -la *.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: mac-lean2-${{ matrix.machine }}
+          path: "*.txt"
+          retention-days: 7
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
