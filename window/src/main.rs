@@ -306,10 +306,7 @@ impl History {
                 windows::prepare_emoji(self, tx);
             }
             ToWindow::Prepare => {
-                let sample = font_sample(&self.index, self.panel.settings.size.1.into());
-                if !sample.is_empty() {
-                    std::thread::spawn(move || prepare_fonts(&sample));
-                }
+                prepare_fonts(font_sample(&self.index, self.panel.settings.size.1.into()));
                 return false;
             }
             ToWindow::Preview { request, preview } => {
@@ -986,20 +983,23 @@ fn font_sample(index: &Index, height: f32) -> String {
     sample
 }
 
-/// Rune's idle text preparation waits for a first frame. Run on a worker
-/// so the system can load the same fonts without opening the picker.
-fn prepare_fonts(sample: &str) {
-    let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
-    #[cfg(target_os = "macos")]
-    text.set_script_fallback(*b"Hani", HAN_FONT);
-    // Shaping alone leaves glyph outlines and colour strikes on disk.
-    let mut glyphs = Vec::new();
-    for label in sample.lines() {
-        glyphs.clear();
-        text.glyphs(label, TEXT, 1.0, [0.0, 0.0], &mut glyphs);
-    }
-    #[cfg(windows)]
-    windows::prefetch_mapped_fonts();
+/// Rune's idle text preparation waits for a first frame. A worker makes
+/// the system load the same fonts before that.
+fn prepare_fonts(sample: String) {
+    if sample.is_empty() { return }
+    std::thread::spawn(move || {
+        let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
+        #[cfg(target_os = "macos")]
+        text.set_script_fallback(*b"Hani", HAN_FONT);
+        // Shaping alone leaves glyph outlines and colour strikes on disk.
+        let mut glyphs = Vec::new();
+        for label in sample.lines() {
+            glyphs.clear();
+            text.glyphs(label, TEXT, 1.0, [0.0, 0.0], &mut glyphs);
+        }
+        #[cfg(windows)]
+        windows::prefetch_mapped_fonts();
+    });
 }
 
 /// What a clip is called, and what more there is to say when that is not its whole text.
@@ -1187,6 +1187,8 @@ fn listen(window: AppHandle<History>) {
                     let index = Index::from_bytes(bytes);
                     #[cfg(target_os = "linux")]
                     linux::preload_text(font_sample(&index, size.1.into()));
+                    #[cfg(target_os = "macos")]
+                    prepare_fonts(font_sample(&index, size.1.into()));
                     first_size = None;
                     window.update(move |s, _| s.replace_list(index));
                     continue;
@@ -1240,6 +1242,8 @@ fn main() {
     if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
         return objc2::rc::autoreleasepool(|_| clept::mac::run());
     }
+    #[cfg(target_os = "macos")]
+    clept::mac::find_graphics();
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]

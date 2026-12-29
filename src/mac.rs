@@ -173,6 +173,21 @@ impl Drop for Interaction {
     }
 }
 
+/// AppKit looks for the graphics devices while it makes a program's first window, on the main thread and
+/// also when the CPU draws that window. The picker does it on another thread while AppKit starts.
+pub fn find_graphics() {
+    #[link(name = "Metal", kind = "framework")]
+    unsafe extern "C" {
+        fn MTLCopyAllDevices() -> *mut NSObject;
+    }
+    std::thread::spawn(|| {
+        objc2::rc::autoreleasepool(|_| {
+            // Never released, so that Metal still has them when AppKit asks.
+            unsafe { MTLCopyAllDevices() };
+        });
+    });
+}
+
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
