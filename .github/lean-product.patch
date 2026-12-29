@@ -1,0 +1,69 @@
+diff --git a/window/Cargo.toml b/window/Cargo.toml
+index 0a4247f995..c13f1dfee4 100644
+--- a/window/Cargo.toml
++++ b/window/Cargo.toml
+@@ -26,7 +26,8 @@
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows-sys = { version = "0.61", features = [
+-    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
++    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Controls",
++    "Win32_UI_WindowsAndMessaging",
+ ] }
+ 
+ [target.'cfg(not(windows))'.dependencies]
+diff --git a/window/src/main.rs b/window/src/main.rs
+index 4d9cd2733d..7f24dd7c7e 100644
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -1244,9 +1244,6 @@
+     // Windows can warm just the system locale's CJK face.
+     #[cfg(windows)]
+     rune::text::prewarm_system_fonts();
+-    // Number 1 in assets.rc. The title bar and the taskbar show it for the settings.
+-    #[cfg(windows)]
+-    rune::set_app_icon_resource(1);
+     #[cfg(target_os = "linux")]
+     {
+         rune::set_app_id(clept::ID);
+diff --git a/window/src/settings.rs b/window/src/settings.rs
+index 8fefaa251c..f319a240e9 100644
+--- a/window/src/settings.rs
++++ b/window/src/settings.rs
+@@ -110,6 +110,10 @@
+         if self.settings_window.as_ref().is_some_and(|window| !window.is_closed()) {
+             return tx.focus_window(WINDOW);
+         }
++        // Number 1 in assets.rc, for the title bar and the taskbar. The list has neither, and set any
++        // earlier it would decode the icon before its first frame.
++        #[cfg(windows)]
++        rune::set_app_icon_resource(1);
+         let window = SharedWindowSpec::new(WINDOW, "Clept settings", (WIDTH, 480.0), view)
+             // macOS puts a program without a Dock icon in front only when it likes to, and the window would open
+             // behind others. A panel gets the keys without that. Level 0 is that of ordinary windows.
+diff --git a/window/src/windows.rs b/window/src/windows.rs
+index 04dd2320c8..f35610c73a 100644
+--- a/window/src/windows.rs
++++ b/window/src/windows.rs
+@@ -5,9 +5,11 @@
+ 
+ use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
+ use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
++use windows_sys::Win32::UI::Controls::SetWindowTheme;
+ use windows_sys::Win32::UI::WindowsAndMessaging::{
+     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+ };
++use windows_sys::w;
+ 
+ /// Rune normally discovers the Windows emoji face after the first frame. If the
+ /// first page needs it, map the same system file before laying out those rows.
+@@ -42,6 +44,9 @@
+                     (&raw const disabled).cast(),
+                     size_of_val(&disabled) as u32,
+                 );
++                // A change of style makes the theme measure the text of a title bar, which the list never
++                // shows, and load the fonts for it. No theme has these names, so nothing is measured.
++                SetWindowTheme(hwnd, w!(" "), w!(" "));
+                 // Give the CPU painter a retained GDI surface. The list is opaque.
+                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
