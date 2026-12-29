@@ -1,0 +1,339 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 93fa317..667dc3d 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -24,6 +24,29 @@ pub mod picker;
+ pub mod preview;
+ pub mod settings;
+ pub mod store;
++// Temporary unranked timing study on a disposable desktop. Write only after dismissal.
++#[cfg(windows)]
++pub fn spare() -> &'static str {
++    static ARM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    ARM.get_or_init(|| std::env::var("CLEPT_SPARE_STUDY").unwrap_or_default())
++}
++#[cfg(windows)]
++pub fn stage(label: &'static str) {
++    use std::{io::Write, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
++    static LOG: Mutex<Vec<(&str,u128)>> = Mutex::new(Vec::new());
++    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
++    let mut stamps = LOG.lock().unwrap();
++    stamps.push((label,t));
++    if matches!(label, "hide" | "previous") {
++        let folder = std::path::PathBuf::from(std::env::var_os("CLEPT_DIR").unwrap());
++        let pid = std::process::id();
++        let log = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(format!("clock-{pid}.txt"))).unwrap();
++        let mut out = std::io::BufWriter::new(log);
++        for (stage, ts) in stamps.drain(..) {
++            writeln!(out,"timing {pid} {ts} {stage}").unwrap();
++        }
++    }
++}
+ 
+ /// What Linux desktops know Clept by: its desktop file, its windows, and its name on the bus.
+ #[cfg(target_os = "linux")]
+diff --git a/src/picker.rs b/src/picker.rs
+index a422771..77fe1ba 100644
+--- a/src/picker.rs
++++ b/src/picker.rs
+@@ -312,6 +312,8 @@ fn compose_cache() -> Option<std::path::PathBuf> {
+ pub struct Picker {
+     on_message: fn(u32, ToTray),
+     child: Option<Child>,
++    /// The next one, started but still without a window.
++    spare: Option<Child>,
+     shows: u64,
+     list: ListCursor,
+ }
+@@ -319,7 +321,7 @@ pub struct Picker {
+ impl Picker {
+     /// `on_message` runs on a thread of its own.
+     pub const fn new(on_message: fn(u32, ToTray)) -> Picker {
+-        Picker { on_message, child: None, shows: 0, list: ListCursor::new() }
++        Picker { on_message, child: None, spare: None, shows: 0, list: ListCursor::new() }
+     }
+ 
+     pub fn process(&self) -> Option<u32> {
+@@ -334,6 +336,35 @@ impl Picker {
+         {
+             return Ok((child.id(), false));
+         }
++        let mut spare = self.spare.take();
++        let ended = match &mut spare { Some(spare) => spare.try_wait()?.is_some(), None => true };
++        let child = match spare {
++            Some(spare) if !ended => {
++                if crate::spare() == "suspended" {
++                    use std::os::windows::io::AsRawHandle;
++                    #[link(name = "ntdll")]
++                    unsafe extern "system" { fn NtResumeProcess(process: *mut std::ffi::c_void) -> i32; }
++                    assert_eq!(unsafe { NtResumeProcess(spare.as_raw_handle().cast()) }, 0);
++                }
++                spare
++            }
++            _ => self.launch(false)?,
++        };
++        let id = child.id();
++        self.child = Some(child);
++        self.shows = 0;
++        self.list = ListCursor::default();
++        Ok((id, true))
++    }
++
++    /// Start the next picker as far as it can go without memory for a window.
++    pub fn keep_spare(&mut self) {
++        if crate::spare() != "stock" && self.child.is_none() && self.spare.is_none() {
++            self.spare = self.launch(crate::spare() == "suspended").ok();
++        }
++    }
++
++    fn launch(&self, suspended: bool) -> Result<Child, Error> {
+         let program = std::env::current_exe()?;
+         #[cfg(not(target_os = "macos"))]
+         let program = program.with_file_name(format!("clept-window{}", std::env::consts::EXE_SUFFIX));
+@@ -344,6 +375,11 @@ impl Picker {
+         if let Some(cache) = compose_cache() {
+             picker.env("XCOMPOSECACHE", cache);
+         }
++        if suspended {
++            use std::os::windows::process::CommandExt;
++            // CREATE_SUSPENDED
++            picker.creation_flags(4);
++        }
+         let mut child = picker.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+         let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
+         let on_message = self.on_message;
+@@ -362,10 +398,7 @@ impl Picker {
+                 on_message(id, ToTray::Recording(false));
+             }
+         });
+-        self.child = Some(child);
+-        self.shows = 0;
+-        self.list = ListCursor::default();
+-        Ok((id, true))
++        Ok(child)
+     }
+ 
+     /// A shortcut may have crossed the idle message in the pipe. Detach the
+diff --git a/src/tray.rs b/src/tray.rs
+index a63be05..0bea824 100644
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -215,12 +215,17 @@ fn open_store(memory_only: bool) -> Option<Store> {
+ 
+ /// Runs on the thread that hears the window.
+ fn from_window(process: u32, message: ToTray) {
++    if matches!(message, ToTray::CancelPreviews(_) | ToTray::Idle(_)) {
++        clept::stage("previous");
++    }
+     match message {
+         ToTray::Idle(shows) => {
+             let retired = lock(&PICKER).retire(process, shows);
+             if let Some(mut child) = retired {
+                 // wait closes stdin. The tray can already start the next window.
+                 child.wait().ok();
++                #[cfg(windows)]
++                lock(&PICKER).keep_spare();
+                 #[cfg(target_os = "macos")]
+                 system::release_picker_memory();
+             }
+@@ -338,12 +343,14 @@ fn show(page: impl FnOnce(u32) -> Page) {
+     let try_show = || {
+         let mut picker = lock(&PICKER);
+         let process = load_window(&mut picker)?;
++        clept::stage("ready");
+         let page = page(process);
+         if page == Page::Settings {
+             picker.send(panel())?;
+         }
+         #[cfg(not(target_os = "macos"))]
+         system::hand_over_keyboard(process);
++        clept::stage("send");
+         picker.send(ToWindow::Show(page))
+     };
+     if let Err(why) = try_show() {
+diff --git a/src/win.rs b/src/win.rs
+index faf403a..d5c0b7b 100644
+--- a/src/win.rs
++++ b/src/win.rs
+@@ -170,6 +170,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
+ 
+ /// `front` is the window the user types in, or null when nobody knows.
+ fn open_list(front: HWND) {
++    clept::stage("shortcut");
+     // It can answer while the list is on its way to the window, so the user hardly waits for it.
+     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
+     tray::show_list(|picker| {
+diff --git a/window/src/main.rs b/window/src/main.rs
+index 4d9cd27..8c9a619 100644
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -301,6 +301,7 @@ impl History {
+         match message {
+             ToWindow::List(index) => {
+                 self.replace_list(Index::from_bytes(index));
++                clept::stage("index");
+                 tx.instant();
+                 #[cfg(windows)]
+                 windows::prepare_emoji(self, tx);
+@@ -315,6 +316,7 @@ impl History {
+             ToWindow::Preview { request, preview } => {
+                 // The window may have closed since, or shown so many others that this one is gone.
+                 let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.request == request) else { return false };
++                clept::stage("image");
+                 asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+             }
+             ToWindow::Settings(panel) => {
+@@ -334,6 +336,7 @@ impl History {
+                 #[cfg(target_os = "macos")]
+                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                 self.open = true;
++                clept::stage("state");
+                 let filtered = !self.query.text.is_empty();
+                 self.query.clear();
+                 self.query.focused = true;
+@@ -344,6 +347,7 @@ impl History {
+                 if filtered {
+                     self.search();
+                 }
++                clept::stage("selected");
+                 self.move_to(0, tx);
+                 // Start decoding the visible images while the OS places and focuses
+                 // the window. Layout reuses these requests and adjusts for scale.
+@@ -363,6 +367,7 @@ impl History {
+         #[cfg(target_os = "macos")]
+         self.interaction.take();
+         (self.close)();
++        clept::stage("hide");
+         // Drop the pixels and stop decoding rows that will never use them.
+         let previews = self.previews.get_mut();
+         if !previews.is_empty() {
+@@ -693,6 +698,7 @@ fn age(time: u64, now: u64) -> String {
+ 
+ fn view(s: &History, cx: &mut Cx<History>) -> El {
+     let (width, height) = cx.window_size();
++    clept::stage("view");
+     s.size.set((width, height));
+     let dark = cx.system_dark();
+     let colours = colours(dark);
+@@ -1167,14 +1173,17 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32;
+ }
+ 
+ /// Follows the tray until its pipe closes.
+-fn listen(window: AppHandle<History>) {
++fn listen(window: AppHandle<History>, first: Option<ToWindow>) {
+     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
+     #[cfg(target_os = "linux")]
+     let hosted = linux::List::start();
+     let mut pipe = std::io::stdin().lock();
++    clept::stage("reader");
+     #[cfg(unix)]
+     let mut first_size = Some(Settings::default().size);
+-    while let Ok(message) = ToWindow::receive(&mut pipe) {
++    let mut first = first;
++    while let Ok(message) = first.take().map_or_else(|| ToWindow::receive(&mut pipe), Ok) {
++        if matches!(message, ToWindow::Show(_)) {clept::stage("pipe");}
+         #[cfg(target_os = "linux")]
+         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
+         #[cfg(unix)]
+@@ -1204,6 +1213,7 @@ fn deliver(window: &AppHandle<History>, message: ToWindow) {
+     let list = window.clone();
+     window.update_if(move |s, tx| {
+         let changed = s.receive(message, tx);
++        if shows.is_some() {clept::stage("received");}
+         if let Some(spot) = shows {
+             // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+             // Rune's `open` would also give it back the size it had before a drag.
+@@ -1211,12 +1221,14 @@ fn deliver(window: &AppHandle<History>, message: ToWindow) {
+                 list.focus();
+             } else {
+                 let opened = put(&list, tx, spot, &s.panel.settings);
++                clept::stage("placed");
+                 s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                 tx.request_urgent_frame();
+                 #[cfg(windows)]
+                 if list.is_minimized() != Some(true) {
+                     s.focus_after_paint.set(true);
+                     list.show();
++                    clept::stage("show");
+                     return changed;
+                 }
+                 list.open();
+@@ -1236,6 +1248,15 @@ pub(crate) const FONTS: &[&[u8]] = &[
+ ];
+ 
+ fn main() {
++    clept::stage("main");
++    // A spare picker waits here, before it loads a font or makes a window. It ends with the tray.
++    let waited = if clept::spare() == "waiting" {
++        let Ok(message) = ToWindow::receive(&mut std::io::stdin().lock()) else { return };
++        clept::stage("woken");
++        Some(message)
++    } else {
++        None
++    };
+     #[cfg(target_os = "macos")]
+     if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
+         return objc2::rc::autoreleasepool(|_| clept::mac::run());
+@@ -1256,7 +1277,7 @@ fn main() {
+     }
+     // Let the reader drain the history pipe while Rune connects to the desktop.
+     // AppHandle queues updates until the event loop starts.
+-    let first = picker();
++    let first = picker(waited);
+     // An accessory has no Dock icon and does not take over the menu bar. Only macOS has them.
+     // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
+     // megabytes for as long as the window is loaded (docs/build-record.md).
+@@ -1267,7 +1288,7 @@ fn window_points((width, height): (u16, u16)) -> (f32, f32) {
+     (width.into(), height.into())
+ }
+ 
+-fn picker() -> WindowSpec<History> {
++fn picker(waited: Option<ToWindow>) -> WindowSpec<History> {
+     #[cfg(target_os = "macos")]
+     let launch = clept::mac::Interaction::begin();
+     // Until the settings come, and then it need not change for most.
+@@ -1280,6 +1301,7 @@ fn picker() -> WindowSpec<History> {
+             let me = me.clone();
+             move || {
+                 let mut history = History::new(Box::new(move || me.hide()));
++                clept::stage("init");
+                 #[cfg(target_os = "macos")]
+                 drop(launch);
+                 history.idle = Idle::start();
+@@ -1296,6 +1318,7 @@ fn picker() -> WindowSpec<History> {
+         // would follow a pointer that no longer holds it.
+         .pointer_dispatch(PointerDispatch::Immediate)
+         .on_focus(|s, focused, _| {
++            if focused { clept::stage("keys"); }
+             if !focused {
+                 s.lost_keyboard();
+             }
+@@ -1314,13 +1337,15 @@ fn picker() -> WindowSpec<History> {
+     let app = app.on_frame_drawn({
+         let list = me.clone();
+         move |rt| {
++            if rt.state.open { clept::stage("rendered"); }
+             if rt.state.focus_after_paint.take() && rt.state.open {
+                 unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
++                clept::stage("draw");
+                 list.focus();
+             }
+         }
+     });
+-    std::thread::spawn(move || listen(me));
++    std::thread::spawn(move || listen(me, waited));
+     #[cfg(target_os = "macos")]
+     let options = WindowOptions::launcher_panel().transparent(false);
+     #[cfg(not(target_os = "macos"))]
+diff --git a/window/src/windows.rs b/window/src/windows.rs
+index 04dd232..8455d08 100644
+--- a/window/src/windows.rs
++++ b/window/src/windows.rs
+@@ -31,6 +31,7 @@ pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {
+ 
+ /// Rune keeps the list concealed until it has painted it. Let that first frame appear at once.
+ pub fn prepare_picker(window: &rune::WindowHandle) {
++    clept::stage("window");
+     let _ = window.with_raw_handle(|handle| {
+         if let rune::raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw() {
+             let hwnd = raw.hwnd.get() as _;
