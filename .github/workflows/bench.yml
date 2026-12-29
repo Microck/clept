@@ -68,134 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  mac-idle:
-    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
-    permissions:
-      actions: read
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        vm: [0, 1, 2, 3]
-    defaults:
-      run:
-        shell: bash
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52604144455
-          name: release-macos-arm64
-          path: packages/new
-      - name: Build the unchanged timer
-        run: |
-          set -euo pipefail
-          rustup toolchain install
-          cd bench/desktop
-          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
-          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
-          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
-          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
-      - name: Follow the idle memory of the shipped package, unranked
-        run: |
-          set -euo pipefail
-          caffeinate -di env PYTHONPATH=bench/desktop:bench python3 -u - <<'PY'
-          """Unranked. Where the idle menu process has its second level of memory, and whether one more release ends it."""
-          import json, os, subprocess, tempfile, time
-          from pathlib import Path
-          import measure, packages
-
-          count = 9000
-          apps = packages.runner("macos-arm64")
-          assert all(packages.permissions().values())
-          apps.mkdir()
-          out = Path("evidence").resolve()
-          out.mkdir()
-
-
-          class Clept:
-              def __init__(self, name):
-                  self.name = name
-                  package, = Path("packages", name).glob("clept-*")
-                  self.folder = (apps / name).resolve()
-                  packages.extract(package, self.folder)
-                  self.home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
-                  _, _, self.steps, self.env = measure.settings("clept", self.home, count)
-                  measure.keychain(self.home, self.env)
-                  exe, = self.folder.glob("*.app/Contents/MacOS/clept")
-                  self.command = ["/usr/bin/open", "-n", "-W"]
-                  for key, value in self.env.items():
-                      self.command += ["--env", f"{key}={value}"]
-                  self.command.append(exe.parents[2])
-
-              def start(self, wait):
-                  self.child = subprocess.Popen(self.command, env=self.env, start_new_session=True)
-                  time.sleep(wait)
-
-              def stop(self):
-                  for pid in measure.processes(self.folder):
-                      try:
-                          os.kill(pid, 9)
-                      except ProcessLookupError:
-                          pass
-                  self.child.wait(timeout=10)
-                  time.sleep(1)
-
-              def mib(self):
-                  live = measure.processes(self.folder)
-                  return len(live), sum(measure.memory(pid) for pid in live) / 2**20
-
-
-          def tool(*command):
-              done = subprocess.run(["sudo", *command], capture_output=True, text=True, timeout=120)
-              return done.stdout + done.stderr
-
-
-          app = Clept("new")
-          app.start(20)
-          try:
-              measure.timer(app.folder, out, set(), "fill", count, 100)
-              time.sleep(10)
-          finally:
-              app.stop()
-          print("saved", sum(1 for _ in Path(app.env["CLEPT_DIR"], "history").glob("*/*.clip")), flush=True)
-          with (out / "idle.jsonl").open("w") as results:
-              for number in range(14):
-                  app.start(1)
-                  try:
-                      course = []
-                      begin = time.monotonic()
-                      while time.monotonic() - begin < 55:
-                          course.append((round(time.monotonic() - begin, 1), *app.mib()))
-                          time.sleep(1)
-                      pid, = measure.processes(app.folder)
-                      idle = app.mib()[1]
-                      # Reading the regions first shows how much the reader itself changes.
-                      (out / f"{number}-before.txt").write_text(tool("vmmap", "-summary", str(pid)) + tool("footprint", str(pid)))
-                      read = app.mib()[1]
-                      # The expression runs in the menu process, as release_picker_memory does.
-                      said = tool("lldb", "--batch", "-p", str(pid),
-                                  "-o", "expr -- (unsigned long)malloc_zone_pressure_relief((void *)0, (unsigned long)0)", "-o", "detach")
-                      time.sleep(3)
-                      released = app.mib()[1]
-                      (out / f"{number}-after.txt").write_text(tool("vmmap", "-summary", str(pid)) + tool("footprint", str(pid)) + said)
-                  finally:
-                      app.stop()
-                  print(json.dumps({"number": number, "idle": idle, "read": read, "released": released, "course": course}), file=results, flush=True)
-          PY
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: mac-idle-${{ matrix.vm }}
-          path: evidence
-          if-no-files-found: error
-          retention-days: 7
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -240,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
