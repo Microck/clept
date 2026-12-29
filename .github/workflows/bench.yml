@@ -68,6 +68,94 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-check:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - run: scripts/build-core.sh
+      - name: Build the unchanged application, and then the check beside it
+        run: |
+          set -euo pipefail
+          scripts/bundle-macos.sh
+          git diff --exit-code
+          git apply .github/mac-check.patch
+          test "$(git diff --name-only)" = tests/macos.rs
+          cargo test --release --locked --test macos --no-run --message-format=json > built.json
+          mkdir package
+          cp "$(jq -r 'select(.executable != null and .target.name == "macos") | .executable' built.json)" package/check
+          cp -R target/Clept.app package/
+          shasum -a 256 package/check package/Clept.app/Contents/MacOS/clept | tee package/sha256.txt
+          tar czf package.tgz package
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-check-app
+          path: package.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  checked-mac:
+    needs: mac-check
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [0, 1, 2, 3, 4]
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mac-check-app
+      - name: Use the prepared picker on this disposable Mac, with a keychain that outlives the check
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          tar xzf package.tgz
+          mkdir evidence
+          cp package/sha256.txt evidence/
+          { sw_vers; sysctl -n machdep.cpu.brand_string; } > evidence/machine.txt
+          chain="$RUNNER_TEMP/clept-check.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$chain"
+          trap 'security delete-keychain "$chain"' EXIT
+          security set-keychain-settings -lut 21600 "$chain"
+          security unlock-keychain -p "$password" "$chain"
+          security list-keychains -d user -s "$chain"
+          security default-keychain -d user -s "$chain"
+          CLEPT_APP="$PWD/package/Clept.app" CHECK_OUT="$PWD/evidence" \
+            package/check --ignored --exact --nocapture check_the_prepared_picker 2>&1 | tee evidence/test.log
+          security default-keychain -d user | grep -q clept-check
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: mac-check-${{ matrix.vm }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +200,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
