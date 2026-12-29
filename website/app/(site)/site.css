@@ -3,12 +3,16 @@
  * thin rules between the sections. The colours come from docs/design/palette.md. Dark only.
  */
 
+/*
+ * Both files are asked for only once this sheet is read, so a first visit misses the 100 ms that
+ * font-display: optional allows. swap puts them in whenever they arrive.
+ */
 @font-face {
   font-family: "Ioskeley Mono";
   src: url("/assets/fonts/ioskeley-mono-regular-latin.woff2") format("woff2");
   font-style: normal;
   font-weight: 400;
-  font-display: optional;
+  font-display: swap;
   unicode-range: U+0000-00FF, U+2000-206F, U+2190-21FF, U+2212;
 }
 
@@ -17,7 +21,7 @@
   src: url("/assets/fonts/ioskeley-mono-medium-latin.woff2") format("woff2");
   font-style: normal;
   font-weight: 500;
-  font-display: optional;
+  font-display: swap;
   unicode-range: U+0000-00FF, U+2000-206F, U+2190-21FF, U+2212;
 }
 

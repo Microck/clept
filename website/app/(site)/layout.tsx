@@ -6,7 +6,8 @@ import { SiteShell } from '@/components/site/site-shell';
 import { appName, siteUrl } from '@/lib/shared';
 import { HOME } from '@/lib/site/copy';
 
-const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'optional' });
+// Not 'optional': a font that misses its first 100 ms would then stay out for the whole visit.
+const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
 
 export const viewport: Viewport = { themeColor: '#131315', colorScheme: 'dark' };
 
