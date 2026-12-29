@@ -68,6 +68,274 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-prep-confirm:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - name: Apply diagnostics on this disposable machine only
+        run: git apply .github/mac-prep-confirm.patch
+      - run: scripts/build-core.sh
+      - name: Build the ad-hoc diagnostic application
+        run: |
+          set -euo pipefail
+          scripts/bundle-macos.sh
+          mkdir package
+          cp target/clept-*-macos-arm64.dmg package/
+      - name: Check the prepared picker, its first keys and its exit on this disposable Mac
+        timeout-minutes: 8
+        run: |
+          chain="$RUNNER_TEMP/clept-tests.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$chain"
+          trap 'security delete-keychain "$chain"' EXIT
+          security unlock-keychain -p "$password" "$chain"
+          security list-keychains -d user -s "$chain"
+          security default-keychain -d user -s "$chain"
+          cargo test --release --locked --test macos -- --ignored --test-threads=1 \
+            saved_clips_prepare_a_hidden_picker_that_exits_when_unused \
+            the_prepared_picker_accepts_keys_on_first_open the_shortcut_reopens_after_the_hidden_window_exits
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-prep-confirm-app
+          path: package
+          if-no-files-found: error
+          retention-days: 1
+
+  fresh-mac:
+    needs: mac-prep-confirm
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { vm: 0, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 1, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 2, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 3, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 4, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 5, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 6, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 7, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 8, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 9, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 10, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 11, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 12, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 13, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 14, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 15, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 16, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 17, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 18, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 19, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 20, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 21, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 22, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 23, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 24, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 25, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 26, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 27, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 28, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 29, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 30, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 31, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 32, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 33, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 34, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 35, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 36, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 37, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 38, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 39, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 40, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 41, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 42, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 43, plan: '[0, [1, 0, 0, 1]]' }
+          - { vm: 44, plan: '[1, [1, 0, 0, 1]]' }
+          - { vm: 45, plan: '[0, [0, 1, 1, 0]]' }
+          - { vm: 46, plan: '[1, [0, 1, 1, 0]]' }
+          - { vm: 47, plan: '[0, [1, 0, 0, 1]]' }
+    env:
+      PLAN: ${{ matrix.plan }}
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mac-prep-confirm-app
+          path: package
+      - run: rustup toolchain install
+      - name: Build the unchanged timer
+        run: |
+          set -euo pipefail
+          cd bench/desktop
+          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - name: Build a counter of the visible windows of one process
+        run: |
+          clang -O2 -fobjc-arc -framework Cocoa -x objective-c - -o "$RUNNER_TEMP/visible" <<'OBJC'
+          #import <Cocoa/Cocoa.h>
+          int main(int argc, char **argv) {
+              NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+              int seen = 0;
+              for (NSDictionary *w in list)
+                  seen += [w[(id)kCGWindowOwnerPID] intValue] == atoi(argv[1]) && [w[(id)kCGWindowAlpha] doubleValue] > 0;
+              printf("%d", seen);
+          }
+          OBJC
+          echo "VISIBLE=$RUNNER_TEMP/visible" >> "$GITHUB_ENV"
+      - name: Compare saved-clip preparation with none, unranked
+        run: |
+          set -euo pipefail
+          PYTHONPATH=bench/desktop:bench caffeinate -di python3 -u - <<'PY'
+          """Unranked. One new machine: the unchanged driver's 180 s cycle with one arm, then short launches with both."""
+          import json, os, subprocess, time
+          from pathlib import Path
+          import measure, packages, gate
+
+          target = "macos-arm64"
+          arm, early = json.loads(os.environ["PLAN"])
+          apps = packages.runner(target)
+          assert all(packages.permissions().values())
+          apps.mkdir()
+          root = Path("evidence").resolve()
+          root.mkdir()
+          pkg = packages.install("clept", {"commit": os.environ["GITHUB_SHA"]}, apps)
+          machine = measure.machine(target)
+          seen = {}
+          settings = measure.settings
+
+
+          def switched(*args):
+              tool, items, steps, env = settings(*args)
+              env["CLEPT_PREPARE"] = str(arm)
+              seen.update(env=env, steps=steps)
+              return tool, items, steps, env
+
+
+          measure.settings = switched
+          measure.EVIDENCE = root / "late"
+          measure.EVIDENCE.mkdir()
+          (measure.EVIDENCE / "clept.json").write_text(json.dumps(pkg))
+          (root / "plan.json").write_text(json.dumps({"arm": arm, "early": early, "machine": machine}))
+          # The first press comes 200 s after the restart. The prepared helper left after 15 s.
+          measure.exercise(apps, "clept", 500, machine, False)
+
+          # Same history and machine, now warm. These launches show what the living helper gives, nothing about the 180 s press.
+          folder = (apps / "clept").resolve()
+          exe, = folder.glob("*.app/Contents/MacOS/clept")
+          env, steps = seen["env"], seen["steps"]
+          home = Path(env["HOME"])
+          login = measure.keychain(home, env)
+          rows = (root / "short.jsonl").open("w")
+
+
+          def note(**row):
+              print(json.dumps(row), flush=True)
+              print(json.dumps(row), file=rows, flush=True)
+
+
+          def helper():
+              """The menu is Launch Services' child. The picker is the menu's."""
+              table = {}
+              for line in subprocess.check_output(["ps", "-ax", "-o", "pid=,args="], text=True).splitlines():
+                  pid, args = line.split(None, 1)
+                  if args.startswith(str(exe)):
+                      table[int(pid)] = args.endswith(" picker")
+              return [pid for pid, picker in table.items() if picker], len(table)
+
+
+          def launch(prepare):
+              switches = dict(env, CLEPT_PREPARE=str(prepare))
+              command = ["/usr/bin/open", "-n", "-W"]
+              for key, value in switches.items():
+                  command += ["--env", f"{key}={value}"]
+              return subprocess.Popen([*command, exe.parents[2]], env=switches, start_new_session=True), time.monotonic()
+
+
+          def stop(child):
+              for pid in measure.processes(folder):
+                  try:
+                      os.kill(pid, 9)
+                  except ProcessLookupError:
+                      pass
+              child.wait(timeout=10)
+              time.sleep(1)
+              gate.require(not measure.processes(folder), "Clept is still running")
+
+
+          child = None
+          try:
+              for number, prepare in enumerate(early):
+                  out = root / f"early-{number}"
+                  out.mkdir()
+                  child, began = launch(prepare)
+                  time.sleep(5)
+                  ready, _ = helper()
+                  opened, = measure.timer(folder, out, set(), "open", *steps, 1)
+                  after, _ = helper()
+                  recall = measure.timer(folder, out, set(), "recall", *steps, 2)
+                  note(kind="early", number=number, prepare=prepare, ready=ready, after=after, open=opened, recall=recall,
+                       seconds=round(time.monotonic() - began, 1))
+                  stop(child)
+              for prepare in (arm, 1 - arm):
+                  child, began = launch(prepare)
+                  first = last = None
+                  visible = polls = 0
+                  while (at := time.monotonic() - began) < 25:
+                      pids, _ = helper()
+                      if pids:
+                          first, last = first or at, at
+                          polls += 1
+                          if polls % 4 == 1:
+                              visible += int(subprocess.check_output([os.environ["VISIBLE"], str(pids[0])]))
+                      time.sleep(0.25)
+                  note(kind="retire", prepare=prepare, first=first, last=last, visible=visible, polls=polls, left=helper()[1])
+                  stop(child)
+              note(kind="saved", clips=sum(1 for _ in (Path(env["CLEPT_DIR"]) / "history").glob("*/*.clip")))
+          finally:
+              if measure.processes(folder):
+                  stop(child)
+              subprocess.run(["security", "delete-keychain", login], env=env, check=True)
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: mac-prep-confirm-${{ matrix.vm }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +380,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
