@@ -68,6 +68,494 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-first-build:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - run: scripts/build-core.sh
+      - name: Add the two arms of the study
+        run: |
+          set -euo pipefail
+          git apply <<'DIFF'
+          diff --git a/src/mac.rs b/src/mac.rs
+          index 2142c75..5446d6a 100644
+          --- a/src/mac.rs
+          +++ b/src/mac.rs
+          @@ -8,6 +8,8 @@ pub mod clipboard;
+           mod formats;
+           mod hotkey;
+           mod palette;
+          +/// Unranked study only.
+          +pub mod study;
+           
+           use std::cell::{Cell, OnceCell};
+           use std::collections::BTreeSet;
+          @@ -173,13 +175,32 @@ impl Drop for Interaction {
+               }
+           }
+           
+          +/// AppKit looks for the graphics devices while it makes a program's first window, on the main thread and
+          +/// also when the CPU draws that window. The picker does it on another thread while AppKit starts.
+          +pub fn find_graphics() {
+          +    #[link(name = "Metal", kind = "framework")]
+          +    unsafe extern "C" {
+          +        fn MTLCopyAllDevices() -> *mut NSObject;
+          +    }
+          +    std::thread::spawn(|| {
+          +        objc2::rc::autoreleasepool(|_| {
+          +            // Never released, so that Metal still has them when AppKit asks.
+          +            unsafe { MTLCopyAllDevices() };
+          +        });
+          +    });
+          +}
+          +
+           /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
+           pub fn open_list() {
+               let _opening = Activity::begin(ns_string!("Open clipboard history"));
+          +    study::point("handled");
+               let front = front().filter(|front| !is_clept(front));
+               CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
+          +    study::point("fronted");
+               let caret = tray::at_cursor().then(caret::ask);
+               tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+          +    study::point("sent");
+          +    study::press();
+               // After the list, as nothing may delay that.
+               clipboard::look();
+           }
+          diff --git a/src/mac/hotkey.rs b/src/mac/hotkey.rs
+          index c167080..79a7117 100644
+          --- a/src/mac/hotkey.rs
+          +++ b/src/mac/hotkey.rs
+          @@ -35,6 +35,8 @@ unsafe extern "C" {
+                   length: *mut usize, out: *mut u16,
+               ) -> i32;
+               fn CFRelease(what: *const c_void);
+          +    fn GetEventTime(event: *mut c_void) -> f64;
+          +    fn GetCurrentEventTime() -> f64;
+           }
+           
+           const CMD: u32 = 1 << 8;
+          @@ -58,7 +60,9 @@ pub static PASTE_KEY: AtomicU16 = AtomicU16::new(9);
+           
+           /// To call once, on the main thread like all here.
+           pub fn listen() {
+          -    extern "C" fn pressed(_next: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> i32 {
+          +    extern "C" fn pressed(_next: *mut c_void, event: *mut c_void, _data: *mut c_void) -> i32 {
+          +        let late = unsafe { GetCurrentEventTime() - GetEventTime(event) };
+          +        super::study::earlier("key", late);
+                   open_list();
+                   0
+               }
+          diff --git a/src/mac/study.rs b/src/mac/study.rs
+          new file mode 100644
+          index 0000000..b99f29c
+          --- /dev/null
+          +++ b/src/mac/study.rs
+          @@ -0,0 +1,56 @@
+          +//! Unranked study only. When each step of an open happened.
+          +
+          +use std::fmt::Write as _;
+          +use std::io::Write as _;
+          +use std::path::PathBuf;
+          +use std::sync::{LazyLock, Mutex};
+          +
+          +static FOLDER: LazyLock<PathBuf> = LazyLock::new(|| std::env::var_os("KEY_STUDY").expect("the study sets it").into());
+          +pub static ARM: LazyLock<u8> = LazyLock::new(|| std::fs::read_to_string(FOLDER.join("arm")).unwrap().trim().parse().unwrap());
+          +static POINTS: Mutex<Vec<(String, u128)>> = Mutex::new(Vec::new());
+          +
+          +pub fn now() -> u128 {
+          +    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros()
+          +}
+          +
+          +pub fn point(name: &str) {
+          +    POINTS.lock().unwrap().push((name.to_owned(), now()));
+          +}
+          +
+          +/// Something that happened this many seconds ago.
+          +pub fn earlier(name: &str, seconds: f64) {
+          +    let at = now() - (seconds.max(0.0) * 1e6) as u128;
+          +    POINTS.lock().unwrap().push((name.to_owned(), at));
+          +}
+          +
+          +fn text(points: &[(String, u128)]) -> String {
+          +    points.iter().fold(String::new(), |mut out, (name, at)| {
+          +        _ = write!(out, "{name} {at};");
+          +        out
+          +    })
+          +}
+          +
+          +/// The tray's part of one press.
+          +pub fn press() {
+          +    let points = std::mem::take(&mut *POINTS.lock().unwrap());
+          +    let mut file = std::fs::File::options().create(true).append(true).open(FOLDER.join("tray.txt")).unwrap();
+          +    writeln!(file, "{}", text(&points)).unwrap();
+          +}
+          +
+          +/// The window's part so far, with what Rune noted.
+          +pub fn save(marks: Vec<(String, u128)>) {
+          +    let mut points = POINTS.lock().unwrap().clone();
+          +    points.extend(marks);
+          +    std::fs::write(FOLDER.join(format!("{}.txt", std::process::id())), format!("arm {};{}", *ARM, text(&points))).unwrap();
+          +}
+          +
+          +/// The first thing that the window's process does.
+          +pub fn start() {
+          +    point("main");
+          +    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+          +    let size = size_of::<libc::proc_bsdinfo>() as i32;
+          +    let read = unsafe { libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+          +    assert_eq!(read, size);
+          +    let born = u128::from(info.pbi_start_tvsec) * 1_000_000 + u128::from(info.pbi_start_tvusec);
+          +    POINTS.lock().unwrap().push(("born".to_owned(), born));
+          +}
+          diff --git a/src/picker.rs b/src/picker.rs
+          index a422771..911c5a6 100644
+          --- a/src/picker.rs
+          +++ b/src/picker.rs
+          @@ -345,6 +345,8 @@ impl Picker {
+                       picker.env("XCOMPOSECACHE", cache);
+                   }
+                   let mut child = picker.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+          +        #[cfg(target_os = "macos")]
+          +        crate::mac::study::point("spawned");
+                   let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
+                   let on_message = self.on_message;
+                   let id = child.id();
+          diff --git a/src/tray.rs b/src/tray.rs
+          index a63be05..36bda8b 100644
+          --- a/src/tray.rs
+          +++ b/src/tray.rs
+          @@ -321,6 +321,8 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
+               }
+               // Load the list while the new window is hidden. Later presses need only check for changes.
+               picker.update_list(&store())?;
+          +    #[cfg(target_os = "macos")]
+          +    system::study::point("listed");
+               Ok(process)
+           }
+           
+          diff --git a/window/src/main.rs b/window/src/main.rs
+          index 7f24dd7..db31fb2 100644
+          --- a/window/src/main.rs
+          +++ b/window/src/main.rs
+          @@ -306,10 +306,7 @@ impl History {
+                           windows::prepare_emoji(self, tx);
+                       }
+                       ToWindow::Prepare => {
+          -                let sample = font_sample(&self.index, self.panel.settings.size.1.into());
+          -                if !sample.is_empty() {
+          -                    std::thread::spawn(move || prepare_fonts(&sample));
+          -                }
+          +                prepare_fonts(font_sample(&self.index, self.panel.settings.size.1.into()));
+                           return false;
+                       }
+                       ToWindow::Preview { request, preview } => {
+          @@ -359,6 +356,8 @@ impl History {
+               }
+           
+               fn hide(&mut self) {
+          +        #[cfg(target_os = "macos")]
+          +        study_save();
+                   self.open = false;
+                   #[cfg(target_os = "macos")]
+                   self.interaction.take();
+          @@ -986,20 +985,23 @@ fn font_sample(index: &Index, height: f32) -> String {
+               sample
+           }
+           
+          -/// Rune's idle text preparation waits for a first frame. Run on a worker
+          -/// so the system can load the same fonts without opening the picker.
+          -fn prepare_fonts(sample: &str) {
+          -    let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
+          -    #[cfg(target_os = "macos")]
+          -    text.set_script_fallback(*b"Hani", HAN_FONT);
+          -    // Shaping alone leaves glyph outlines and colour strikes on disk.
+          -    let mut glyphs = Vec::new();
+          -    for label in sample.lines() {
+          -        glyphs.clear();
+          -        text.glyphs(label, TEXT, 1.0, [0.0, 0.0], &mut glyphs);
+          -    }
+          -    #[cfg(windows)]
+          -    windows::prefetch_mapped_fonts();
+          +/// Rune's idle text preparation waits for a first frame. A worker makes
+          +/// the system load the same fonts before that.
+          +fn prepare_fonts(sample: String) {
+          +    if sample.is_empty() { return }
+          +    std::thread::spawn(move || {
+          +        let mut text = rune::text::TextSystem::for_window(FONTS, ("Inter", "ui-monospace"));
+          +        #[cfg(target_os = "macos")]
+          +        text.set_script_fallback(*b"Hani", HAN_FONT);
+          +        // Shaping alone leaves glyph outlines and colour strikes on disk.
+          +        let mut glyphs = Vec::new();
+          +        for label in sample.lines() {
+          +            glyphs.clear();
+          +            text.glyphs(label, TEXT, 1.0, [0.0, 0.0], &mut glyphs);
+          +        }
+          +        #[cfg(windows)]
+          +        windows::prefetch_mapped_fonts();
+          +    });
+           }
+           
+           /// What a clip is called, and what more there is to say when that is not its whole text.
+          @@ -1166,6 +1168,14 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32;
+               [x.min(right.saturating_sub(width)).max(left), y.min(bottom.saturating_sub(height)).max(top), width, height]
+           }
+           
+          +/// Unranked study only.
+          +#[cfg(target_os = "macos")]
+          +fn study_save() {
+          +    let (since, at) = (std::time::Instant::now(), clept::mac::study::now());
+          +    let marks = rune::marks::marks().into_iter().map(|(name, t)| (name.to_owned(), at - since.saturating_duration_since(t).as_micros()));
+          +    clept::mac::study::save(marks.collect());
+          +}
+          +
+           /// Follows the tray until its pipe closes.
+           fn listen(window: AppHandle<History>) {
+               // On most Wayland desktops the list is not Rune's own window. That one then never opens.
+          @@ -1187,6 +1197,10 @@ fn listen(window: AppHandle<History>) {
+                               let index = Index::from_bytes(bytes);
+                               #[cfg(target_os = "linux")]
+                               linux::preload_text(font_sample(&index, size.1.into()));
+          +                    #[cfg(target_os = "macos")]
+          +                    if *clept::mac::study::ARM == 1 {
+          +                        prepare_fonts(font_sample(&index, size.1.into()));
+          +                    }
+                               first_size = None;
+                               window.update(move |s, _| s.replace_list(index));
+                               continue;
+          @@ -1204,6 +1218,10 @@ fn deliver(window: &AppHandle<History>, message: ToWindow) {
+               let list = window.clone();
+               window.update_if(move |s, tx| {
+                   let changed = s.receive(message, tx);
+          +        #[cfg(target_os = "macos")]
+          +        if shows.is_some() {
+          +            clept::mac::study::point("show");
+          +        }
+                   if let Some(spot) = shows {
+                       // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+                       // Rune's `open` would also give it back the size it had before a drag.
+          @@ -1240,6 +1258,10 @@ fn main() {
+               if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
+                   return objc2::rc::autoreleasepool(|_| clept::mac::run());
+               }
+          +    #[cfg(target_os = "macos")]
+          +    if *clept::mac::study::ARM == 1 {
+          +        clept::mac::find_graphics();
+          +    }
+               // On Linux a full fontconfig warm-up competes with the first layout.
+               // Windows can warm just the system locale's CJK face.
+               #[cfg(windows)]
+          @@ -1265,6 +1287,8 @@ fn window_points((width, height): (u16, u16)) -> (f32, f32) {
+           }
+           
+           fn picker() -> WindowSpec<History> {
+          +    #[cfg(target_os = "macos")]
+          +    clept::mac::study::start();
+               #[cfg(target_os = "macos")]
+               let launch = clept::mac::Interaction::begin();
+               // Until the settings come, and then it need not change for most.
+          @@ -1300,10 +1324,11 @@ fn picker() -> WindowSpec<History> {
+                       #[cfg(target_os = "macos")]
+                       if focused && s.open {
+                           rune_host::platform::macos::flush_present_transaction();
+          +                clept::mac::study::point("flush");
+                       }
+                   });
+               #[cfg(target_os = "macos")]
+          -    let app = app.script_fallback(*b"Hani", HAN_FONT);
+          +    let app = app.script_fallback(*b"Hani", HAN_FONT).on_frame_drawn(|_| clept::mac::study::point("frame"));
+               let app = app.keep_running().task_pool_keep_threads(0);
+               // Send the frame before focus starts text services. Waiting for presentation
+               // feedback can cost two seconds when the foreground program stops responding.
+          DIFF
+          scripts/bundle-macos.sh
+          mkdir package
+          cp target/clept-*-macos-arm64.dmg package/
+      - name: Build a copy of the timer that also writes when each capture began, ended and was displayed
+        run: |
+          set -euo pipefail
+          cp -r bench/desktop "$RUNNER_TEMP/study"
+          mkdir -p "$RUNNER_TEMP/timer/src"
+          cp bench/timer/src/judge.rs "$RUNNER_TEMP/timer/src/"
+          cd "$RUNNER_TEMP/study"
+          python3 - <<'PY'
+          """Unranked study only. Makes the COPY of the timer in this folder write when each capture began, ended and was on the display."""
+          from pathlib import Path
+          def sub(path, pairs):
+              p = Path(path); s = p.read_text()
+              for a, b in pairs:
+                  assert s.count(a) == 1, a
+                  s = s.replace(a, b)
+              p.write_text(s)
+          sub("macos.m", [
+              ("bool capture(unsigned char *gray) {\n", """static uint64_t displayed;
+          // How long ago the captured picture came on the display.
+          double age(void) {
+              mach_timebase_info_data_t base;
+              mach_timebase_info(&base);
+              return displayed ? (double)(mach_absolute_time() - displayed) * base.numer / base.denom / 1e6 : -1;
+          }
+
+          bool capture(unsigned char *gray) {
+          """),
+              ("                    image = CVPixelBufferRetain", """                    NSDictionary *info = ((__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, NO)).firstObject;
+                              displayed = [info[SCStreamFrameInfoDisplayTime] unsignedLongLongValue];
+                              image = CVPixelBufferRetain"""),
+              ("#import <Carbon/Carbon.h>\n", "#import <Carbon/Carbon.h>\n#import <mach/mach_time.h>\n")])
+          sub("timer.rs", [
+              ("    fn capture(gray: *mut u8) -> bool;\n", "    fn capture(gray: *mut u8) -> bool;\n    fn age() -> f64;\n"),
+              ("        let started = Instant::now();\n        let mut change = started;", "        let mut captures = vec![];\n        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();\n        let started = Instant::now();\n        let mut change = started;"),
+              ("            let gray = self.shot();\n            let ms =", "            let asked = started.elapsed().as_secs_f64() * 1000.;\n            let gray = self.shot();\n            let old = unsafe { age() };\n            let ms ="),
+              ("            let previous = frames.last()", "            let had = frames.len();\n            let previous = frames.last()"),
+              ("            let can_finish_early", "            captures.push(format!(\"[{asked:.2},{ms:.2},{},{old:.2}]\", frames.len() - had));\n            let can_finish_early"),
+              ("        let drawn = judge(&before, &frames, self.width);", "        writeln!(std::fs::File::options().create(true).append(true).open(\"captures.jsonl\").unwrap(), \"[{wall},{}]\", captures.join(\",\")).unwrap();\n        let drawn = judge(&before, &frames, self.width);")])
+          PY
+          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - run: cp "$RUNNER_TEMP/clept-bench" package/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-first-build
+          path: package
+          if-no-files-found: error
+          retention-days: 7
+
+  mac-first:
+    needs: mac-first-build
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mac-first-build
+          path: package
+      - name: Open the list with each arm in turn, unranked
+        env:
+          VM: ${{ matrix.vm }}
+        run: |
+          set -euo pipefail
+          mv package/clept-bench "$RUNNER_TEMP/"
+          chmod +x "$RUNNER_TEMP/clept-bench"
+          PYTHONPATH=bench/desktop:bench caffeinate -di python3 -u - <<'PY'
+          """Unranked. A first and a second open of each new picker, with the product and with the change, on one Mac."""
+          import json, os, subprocess, tempfile, time
+          from pathlib import Path
+          import gate, measure, packages
+
+          vm = int(os.environ["VM"])
+          order = [arm for block in range(12) for arm in ((0, 1) if (vm + block) % 2 else (1, 0))]
+          apps = packages.runner("macos-arm64")
+          assert all(packages.permissions().values())
+          apps.mkdir()
+          out = Path("evidence").resolve()
+          (out / "study").mkdir(parents=True)
+          packages.install("clept", {"commit": os.environ["GITHUB_SHA"]}, apps)
+          folder = (apps / "clept").resolve()
+          home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          _, _, steps, env = measure.settings("clept", home, 500)
+          env["KEY_STUDY"] = str(out / "study")
+          arm_file = out / "study" / "arm"
+          arm_file.write_text("0")
+          exe, = folder.glob("*.app/Contents/MacOS/clept")
+          login = measure.keychain(home, env)
+          command = ["/usr/bin/open", "-n", "-W"]
+          for key, value in env.items():
+              command += ["--env", f"{key}={value}"]
+          command.append(exe.parents[2])
+
+
+          def start():
+              child = subprocess.Popen(command, env=env, start_new_session=True)
+              time.sleep(22)
+              return child
+
+
+          def stop(child):
+              for pid in measure.processes(folder):
+                  try:
+                      os.kill(pid, 9)
+                  except ProcessLookupError:
+                      pass
+              child.wait(timeout=10)
+              time.sleep(1)
+
+
+          def pickers():
+              rows = subprocess.check_output(["ps", "-ax", "-o", "pid=,args="], text=True).splitlines()
+              return [int(row.split(None, 1)[0]) for row in rows if row.split(None, 1)[1].startswith(str(exe)) and row.endswith(" picker")]
+
+
+          results = (out / "opens.jsonl").open("w")
+          child = start()
+          try:
+              measure.timer(folder, out, set(), "fill", 500, 300)
+              time.sleep(10)
+              stop(child)
+              child = start()
+              # As in the official run, the first press comes long after the start.
+              time.sleep(180)
+              for number, arm in enumerate(order):
+                  gate.require(not pickers(), "A picker is still there")
+                  arm_file.write_text(str(arm))
+                  where = out / f"{number}"
+                  where.mkdir()
+                  rows = measure.timer(folder, where, set(), "open", *steps, 2)
+                  time.sleep(4)
+                  pid, = pickers()
+                  for press, row in enumerate(rows):
+                      row.update(number=number, press=press, arm=arm, picker=pid, footprint=measure.memory(pid))
+                      print(json.dumps(row), file=results, flush=True)
+                  for _ in range(60):
+                      if not pickers():
+                          break
+                      time.sleep(0.5)
+                  time.sleep(2)
+          finally:
+              stop(child)
+              subprocess.run(["security", "delete-keychain", login], env=env, check=True)
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: mac-first-${{ matrix.vm }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +600,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
