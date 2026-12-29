@@ -68,6 +68,138 @@ defaults:
     shell: pwsh
 
 jobs:
+  arm-search:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [0, 1, 2, 3, 4, 5, 6, 7]
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52535011148
+          name: release-linux-aarch64
+          path: package
+      - name: Install X11 and application dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb xauth openbox dbus-x11 gnome-keyring libglib2.0-bin libgtk-3-dev libxtst-dev libxres-dev \
+            libgtk-4-1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-xinerama0 \
+            libvulkan1 mesa-vulkan-drivers mesa-utils fonts-noto-color-emoji fonts-noto-cjk
+      - name: Build a copy of the timer that also writes when each capture began and ended
+        run: |
+          rustup toolchain install
+          cp -r bench/desktop "$RUNNER_TEMP/study"
+          mkdir -p "$RUNNER_TEMP/timer/src"
+          cp bench/timer/src/judge.rs "$RUNNER_TEMP/timer/src/"
+          cd "$RUNNER_TEMP/study"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("timer.rs"); s = p.read_text()
+          def sub(a, b):
+              global s
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          sub("            let gray = self.shot();\n            let ms =", "            let asked = started.elapsed().as_secs_f64() * 1000.;\n            let gray = self.shot();\n            let ms =")
+          sub("            let previous = frames.last()", "            let had = frames.len();\n            let previous = frames.last()")
+          sub("            let can_finish_early", "            captures.push(format!(\"[{asked:.2},{ms:.2},{}]\", frames.len() - had));\n            let can_finish_early")
+          sub("        let started = Instant::now();\n        let mut change = started;", "        let mut captures = vec![];\n        let started = Instant::now();\n        let mut change = started;")
+          sub("        let drawn = judge(&before, &frames, self.width);", "        writeln!(std::fs::File::options().create(true).append(true).open(\"captures.jsonl\").unwrap(), \"[{}]\", captures.join(\",\")).unwrap();\n        let drawn = judge(&before, &frames, self.width);")
+          p.write_text(s)
+          PY
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+            libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          else
+            cflags=$(pkg-config --cflags gtk+-3.0 xtst xres)
+            ldflags=$(pkg-config --libs gtk+-3.0 xtst xres x11)
+            read -ra flags <<< "$cflags"
+            read -ra libs <<< "$ldflags"
+            cc -O3 "${flags[@]}" -c x11.c -o "$RUNNER_TEMP/native.o"
+          fi
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - name: Search the list, unranked
+        run: |
+          cat > "$RUNNER_TEMP/arm-search.py" <<'PY'
+          """Unranked. Which capture first shows a search, and when each capture began and ended."""
+          import json, os, subprocess, tempfile, time
+          from pathlib import Path
+          import measure, packages
+
+          apps = packages.runner("linux-aarch64")
+          apps.mkdir()
+          out = Path("evidence").resolve()
+          out.mkdir()
+          packages.install("clept", {"commit": "c16bf779b1c637d29f94087fb80afc8e0865c505"}, apps)
+          folder = (apps / "clept").resolve()
+          home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
+          _, _, steps, env = measure.settings("clept", home, 500)
+          (out / "cpu.txt").write_text(subprocess.check_output(["lscpu"], text=True))
+          exe, = folder.glob("*/bin/clept")
+
+
+          def start():
+              child = subprocess.Popen([exe], cwd=folder, env=env, start_new_session=True)
+              time.sleep(22)
+              return child
+
+
+          def stop(child):
+              for pid in measure.processes(folder):
+                  try:
+                      os.kill(pid, 9)
+                  except ProcessLookupError:
+                      pass
+              child.wait(timeout=10)
+
+
+          child = start()
+          try:
+              measure.timer(folder, out, set(), "fill", 500, 300)
+              time.sleep(10)
+              stop(child)
+              time.sleep(1)
+              child = start()
+              floor = ["ctrl+shift+k", "-", "-", "escape", 500]
+              for name, keys in (("search", steps), ("floor", floor)):
+                  where = out / name
+                  where.mkdir()
+                  measure.timer(folder, where, set(), name, *keys, 20)
+          finally:
+              stop(child)
+          PY
+          HOME=$(mktemp -d)
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export HOME XDG_RUNTIME_DIR XDG_SESSION_TYPE=x11 PYTHONPATH="$PWD/bench/desktop:$PWD/bench"
+          xvfb-run -a -s '-screen 0 1920x1080x24' dbus-run-session -- bash -ec '
+            gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
+            gdbus wait --session --timeout 30 org.freedesktop.secrets
+            openbox >/dev/null 2>&1 &
+            sleep 1
+            "$@"
+          ' desktop python3 -u "$RUNNER_TEMP/arm-search.py"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: arm-search-${{ matrix.vm }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +244,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
