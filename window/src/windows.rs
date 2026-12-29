@@ -5,9 +5,11 @@ use std::sync::OnceLock;
 
 use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
+use windows_sys::w;
 
 /// Rune normally discovers the Windows emoji face after the first frame. If the
 /// first page needs it, map the same system file before laying out those rows.
@@ -42,6 +44,9 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
                     (&raw const disabled).cast(),
                     size_of_val(&disabled) as u32,
                 );
+                // A change of style makes the theme measure the text of a title bar, which the list never
+                // shows, and load the fonts for it. No theme has these names, so nothing is measured.
+                SetWindowTheme(hwnd, w!(" "), w!(" "));
                 // Give the CPU painter a retained GDI surface. The list is opaque.
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);

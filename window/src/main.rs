@@ -1244,9 +1244,6 @@ fn main() {
     // Windows can warm just the system locale's CJK face.
     #[cfg(windows)]
     rune::text::prewarm_system_fonts();
-    // Number 1 in assets.rc. The title bar and the taskbar show it for the settings.
-    #[cfg(windows)]
-    rune::set_app_icon_resource(1);
     #[cfg(target_os = "linux")]
     {
         rune::set_app_id(clept::ID);
