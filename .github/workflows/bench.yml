@@ -69,16 +69,12 @@ defaults:
 
 jobs:
   profile:
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [0, 1]
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
       actions: read
       contents: read
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -100,137 +96,7 @@ jobs:
           run-id: ${{ inputs.desktop_build }}
           name: bench-package
           path: bench-package
-      # The version and the components are in rust-toolchain.toml.
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install Blood
-        shell: bash
-        env:
-          VERSION: 0.0.22
-          SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
-        run: |
-          cd "$(cygpath -u "$RUNNER_TEMP")"
-          curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
-          echo "$SHA256  blood.zip" | sha256sum -c
-          pwsh -NoProfile -Command "Expand-Archive -Force -Path blood.zip -DestinationPath blood"
-          cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
-          # clang and lld-link, which Blood calls.
-          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-      - run: scripts/build-core.sh
-        shell: bash
-      - name: Trace the processor during first opens on this runner only
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/perf/desktop') {
-              throw "Use only a throwaway machine on perf/desktop"
-          }
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
-          Copy-Item .github/win-trace.py $env:RUNNER_TEMP
-          $env:PATH += ';C:\Program Files (x86)\NSIS;C:\Program Files\7-Zip'
-          # The same machine code, with its symbols beside it.
-          $env:CARGO_PROFILE_RELEASE_DEBUG = 'line-tables-only'
-          $env:CARGO_PROFILE_RELEASE_STRIP = 'none'
-          ./scripts/package-windows.ps1
-          if ($LASTEXITCODE) { throw 'Build failed' }
-          @'
-          #Requires -Version 7
-          # A short diagnostic trace of the two Clept processes, separate from the scored trials.
-          $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-              throw 'Only run on a disposable GitHub-hosted desktop'
-          }
-
-          $work = (New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE 'clept-profile')).FullName
-          $env:CLEPT_DIR = Join-Path $work 'state'
-          New-Item -ItemType Directory -Path $env:CLEPT_DIR | Out-Null
-          $tool = (Get-Content "$PSScriptRoot/tools.json" -Raw | ConvertFrom-Json -AsHashtable).tools.clept
-          foreach ($file in $tool.files.Keys) {
-              [IO.File]::WriteAllText((Join-Path $env:CLEPT_DIR (Split-Path $file -Leaf)), $tool.files[$file].Replace('{items}', '500'))
-          }
-          Expand-Archive (Get-Item "dist/*portable.zip").FullName -DestinationPath $work
-          $timer = (Resolve-Path bench-package/clept-bench.exe).Path
-
-          function Get-CleptProcess {
-              Get-Process -Name clept, clept-window -ErrorAction SilentlyContinue |
-                  Where-Object { $_.Path -and $_.Path.StartsWith("$work\", [StringComparison]::OrdinalIgnoreCase) }
-          }
-
-          function Write-CleptMemory([string]$Phase) {
-              $running = @(Get-CleptProcess)
-              if (!$running) { throw "Clept exited during $Phase" }
-              Get-CimInstance Win32_PerfRawData_PerfProc_Process | Where-Object { $_.IDProcess -in $running.Id } |
-                  ForEach-Object {
-                      [ordered]@{
-                          phase = $Phase; name = $_.Name; id = $_.IDProcess; threads = $_.ThreadCount
-                          private_kib = $_.WorkingSetPrivate / 1KB; commit_kib = $_.PrivateBytes / 1KB
-                          working_kib = $_.WorkingSet / 1KB
-                      } | ConvertTo-Json -Compress
-                  }
-          }
-
-          function Start-CleptProfile {
-              Start-Process -FilePath "$work\clept.exe" -WorkingDirectory $work
-              Start-Sleep 20
-          }
-
-          function Stop-CleptProfile {
-              Get-CleptProcess | Stop-Process -Force -ErrorAction SilentlyContinue
-              Start-Sleep 2
-              if (Get-CleptProcess) { throw 'Clept did not stop' }
-          }
-
-          try {
-              & $timer display 1920x1080
-              if ($LASTEXITCODE) { throw 'Display setup failed' }
-              Start-CleptProfile
-              Get-CimInstance Win32_Processor | Format-Table Name, NumberOfLogicalProcessors
-              & $timer fill 500 300
-              if ($LASTEXITCODE) { throw 'Copy failed' }
-              Start-Sleep 10
-              $saved = @(Get-ChildItem -LiteralPath (Join-Path $env:CLEPT_DIR 'history/clips') -File -Filter '*.clip').Count
-              Write-Host "Saved $saved"
-              if ($saved -ne 500) { throw 'Incomplete history' }
-              Stop-CleptProfile
-              $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\Windows Performance Toolkit"
-              if (-not (Test-Path "$kit\xperf.exe")) {
-                  Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2289980' -OutFile "$env:RUNNER_TEMP\adksetup.exe"
-                  Start-Process "$env:RUNNER_TEMP\adksetup.exe" '/quiet /norestart /features OptionId.WindowsPerformanceToolkit' -Wait
-              }
-              if (-not (Test-Path "$kit\xperf.exe")) { throw 'No xperf' }
-              Start-CleptProfile
-              if (@(Get-CleptProcess).Count -ne 1) { throw 'Picker did not retire' }
-              function Open-First([string]$name) {
-                  $raw = & $timer open $tool.keys 1 "$work\new.bmp"
-                  if ($LASTEXITCODE) { throw 'New open failed' }
-                  Write-Host "$name $raw"
-                  Start-Sleep 17
-                  if (@(Get-CleptProcess).Count -ne 1) { throw 'Picker did not retire' }
-              }
-              for ($i=0; $i -lt 6; $i++) { Open-First 'plain' }
-              & "$kit\xperf.exe" -setprofint 1221
-              & "$kit\xperf.exe" -on PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER+HARD_FAULTS+DISK_IO -stackwalk Profile+CSwitch+ReadyThread -BufferSize 1024 -MinBuffers 256 -MaxBuffers 1024
-              if ($LASTEXITCODE) { throw 'Trace did not start' }
-              for ($i=0; $i -lt 8; $i++) { Open-First 'traced' }
-              & "$kit\xperf.exe" -d "$work\first.etl"
-              Copy-Item "$work\new.bmp" open-1.bmp
-              $env:_NT_SYMBOL_PATH = "$PWD\target\x86_64-pc-windows-msvc\release;srv*$work\symbols*https://msdl.microsoft.com/download/symbols"
-              $env:_NT_SYMCACHE_PATH = "$work\symcache"
-              & "$kit\xperf.exe" -i "$work\first.etl" -o "$work\first.txt" -symbols -a dumper
-              python -I "$env:RUNNER_TEMP\win-trace.py" "$work\first.txt" "$PWD\first-picker.txt"
-              7z a first-picker.7z first-picker.txt | Out-Null
-              Get-Item "$work\first.etl", "$work\first.txt", first-picker.txt, first-picker.7z | Format-Table Name, Length
-          } finally {
-              Stop-CleptProfile
-          }
-          '@ | Set-Content -Encoding utf8 bench/windows/startup.ps1
-          ./bench/windows/startup.ps1
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: win-trace-${{ matrix.machine }}
-          path: |
-            open-*.bmp
-            first-picker.7z
-          retention-days: 7
+      - run: bench/windows/profile.ps1
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
