@@ -69,16 +69,12 @@ defaults:
 
 jobs:
   profile:
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: [0, 1, 2, 3]
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
       actions: read
       contents: read
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -100,177 +96,7 @@ jobs:
           run-id: ${{ inputs.desktop_build }}
           name: bench-package
           path: bench-package
-      # The version and the components are in rust-toolchain.toml.
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Install Blood
-        shell: bash
-        env:
-          VERSION: 0.0.22
-          SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
-        run: |
-          cd "$(cygpath -u "$RUNNER_TEMP")"
-          curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
-          echo "$SHA256  blood.zip" | sha256sum -c
-          pwsh -NoProfile -Command "Expand-Archive -Force -Path blood.zip -DestinationPath blood"
-          cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
-          # clang and lld-link, which Blood calls.
-          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-      - run: scripts/build-core.sh
-        shell: bash
-      - name: Compare the clean start-up change with the current product on this runner only
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/perf/desktop') {
-              throw "Use only a throwaway machine on perf/desktop"
-          }
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
-          $env:PATH += ';C:\Program Files (x86)\NSIS;C:\Program Files\7-Zip'
-          ./scripts/package-windows.ps1
-          if ($LASTEXITCODE) { throw 'Build failed' }
-          Move-Item dist dist-old
-          git apply .github/lean-product.patch
-          if ($LASTEXITCODE) { throw 'Product patch failed' }
-          ./scripts/package-windows.ps1
-          if ($LASTEXITCODE) { throw 'Build failed' }
-          Move-Item dist dist-new
-          Get-ChildItem dist-old, dist-new | ForEach-Object { Write-Host "Package $($_.Directory.Name) $($_.Name) $($_.Length)" }
-          @'
-          #Requires -Version 7
-          # A short diagnostic trace of the two Clept processes, separate from the scored trials.
-          $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
-              throw 'Only run on a disposable GitHub-hosted desktop'
-          }
-
-          $work = (New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE 'clept-profile')).FullName
-          $env:CLEPT_DIR = Join-Path $work 'state'
-          New-Item -ItemType Directory -Path $env:CLEPT_DIR | Out-Null
-          $tool = (Get-Content "$PSScriptRoot/tools.json" -Raw | ConvertFrom-Json -AsHashtable).tools.clept
-          foreach ($file in $tool.files.Keys) {
-              [IO.File]::WriteAllText((Join-Path $env:CLEPT_DIR (Split-Path $file -Leaf)), $tool.files[$file].Replace('{items}', '500'))
-          }
-          foreach ($arm in 'old', 'new') {
-              Expand-Archive (Get-Item "dist-$arm/*portable.zip").FullName -DestinationPath "$work\$arm"
-              Get-ChildItem "$work\$arm\*.exe" | ForEach-Object { Write-Host "Installed $arm $($_.Name) $($_.Length)" }
-          }
-          $timer = (Resolve-Path bench-package/clept-bench.exe).Path
-
-          function Get-CleptProcess {
-              Get-Process -Name clept, clept-window -ErrorAction SilentlyContinue |
-                  Where-Object { $_.Path -and $_.Path.StartsWith("$work\", [StringComparison]::OrdinalIgnoreCase) }
-          }
-
-          function Write-CleptMemory([string]$Phase) {
-              $running = @(Get-CleptProcess)
-              if (!$running) { throw "Clept exited during $Phase" }
-              Get-CimInstance Win32_PerfRawData_PerfProc_Process | Where-Object { $_.IDProcess -in $running.Id } |
-                  ForEach-Object {
-                      [ordered]@{
-                          phase = $Phase; name = $_.Name; id = $_.IDProcess; threads = $_.ThreadCount
-                          private_kib = $_.WorkingSetPrivate / 1KB; commit_kib = $_.PrivateBytes / 1KB
-                          working_kib = $_.WorkingSet / 1KB
-                      } | ConvertTo-Json -Compress
-                  }
-          }
-
-          function Start-CleptProfile([string]$arm) {
-              Start-Process -FilePath "$work\$arm\clept.exe" -WorkingDirectory "$work\$arm"
-              Start-Sleep 20
-          }
-
-          function Stop-CleptProfile {
-              Get-CleptProcess | Stop-Process -Force -ErrorAction SilentlyContinue
-              Start-Sleep 2
-              if (Get-CleptProcess) { throw 'Clept did not stop' }
-          }
-
-          try {
-              & $timer display 1920x1080
-              if ($LASTEXITCODE) { throw 'Display setup failed' }
-              Start-CleptProfile old
-              Get-CimInstance Win32_Processor | Format-Table Name, NumberOfLogicalProcessors
-              & $timer fill 500 300
-              if ($LASTEXITCODE) { throw 'Copy failed' }
-              Start-Sleep 10
-              $saved = @(Get-ChildItem -LiteralPath (Join-Path $env:CLEPT_DIR 'history/clips') -File -Filter '*.clip').Count
-              Write-Host "Saved $saved"
-              if ($saved -ne 500) { throw 'Incomplete history' }
-              Stop-CleptProfile
-              $series = @(('old','new','new','old','old','new','new','old'), ('new','old','old','new','new','old','old','new'),
-                          ('old','new','new','old','new','old','old','new'), ('new','old','old','new','old','new','new','old'))[${{ matrix.machine }}]
-              $round = 0
-              foreach ($variant in $series) {
-                  $expect = 'clept-window.exe/*'
-                  $round++
-                  Write-Host "Series $variant"
-                  Start-CleptProfile $variant
-                  Write-CleptMemory $variant
-                  $spares = 0
-                  if (@(Get-CleptProcess).Count -ne 1 + $spares) { throw 'Picker did not retire' }
-                  function Measure-StudySeries([string]$metric, [int]$count, [object[]]$options) {
-                      $samples = & $timer $metric @options
-                      if ($LASTEXITCODE) { throw "$metric failed" }
-                      $samples | ForEach-Object { Write-Host "$metric $_" }
-                      $rows = @($samples | ForEach-Object { $_ | ConvertFrom-Json })
-                      if ($rows.Count -ne $count -or ($rows | Where-Object {
-                          $null -eq $_.drawn_ms -or $_.escapes -ne 1 -or $_.top -notlike $expect
-                      })) { throw "Could not verify every $metric of $variant" }
-                  }
-                  for ($i=0; $i -lt 8; $i++) {
-                      if (@(Get-CleptProcess | Where-Object ProcessName -eq 'clept-window').Count -ne $spares) { throw "Wrong pickers before a new launch" }
-                      $raw = & $timer open $tool.keys 1 "$work\new.bmp"
-                      if ($LASTEXITCODE) { throw 'New open failed' }
-                      $sample = $raw | ConvertFrom-Json
-                      if ($null -eq $sample.drawn_ms -or $sample.escapes -ne 1 -or $sample.top -notlike $expect) {
-                          throw "Could not verify a new launch of $variant"
-                      }
-                      Write-Host "cold $raw"
-                      Start-Sleep 16
-                      Write-CleptMemory "retired-$i"
-                  }
-                  Measure-StudySeries 'open' 31 @($tool.keys, 31, "$work\open.bmp")
-                  Copy-Item "$work\open.bmp" "open-$round-$variant.bmp"
-                  Stop-CleptProfile
-              }
-              # The settings must still have their icon in the title bar and the taskbar.
-              Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-              Add-Type -Namespace Study -Name User -MemberDefinition @"
-          [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(IntPtr type, string title);
-          [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr window, uint message, UIntPtr kind, IntPtr value);
-          "@
-              function Send-Chord([byte]$hold, [byte]$key) {
-                  [Study.User]::keybd_event($hold, 0, 0, [UIntPtr]::Zero); [Study.User]::keybd_event($key, 0, 0, [UIntPtr]::Zero)
-                  [Study.User]::keybd_event($key, 0, 2, [UIntPtr]::Zero); [Study.User]::keybd_event($hold, 0, 2, [UIntPtr]::Zero)
-              }
-              foreach ($arm in 'old', 'new') {
-                  Start-CleptProfile $arm
-                  Send-Chord 0x5B 0x56
-                  Start-Sleep 3
-                  Send-Chord 0x11 0xBC
-                  Start-Sleep 4
-                  $window = [Study.User]::FindWindowW([IntPtr]::Zero, 'Clept settings')
-                  $small = [Study.User]::SendMessageW($window, 0x7F, [UIntPtr]::Zero, [IntPtr]::Zero)
-                  $big = [Study.User]::SendMessageW($window, 0x7F, [UIntPtr]1, [IntPtr]::Zero)
-                  Write-Host "settings $arm open $($window -ne 0) small $($small -ne 0) big $($big -ne 0)"
-                  $picture = [Drawing.Bitmap]::new(1920, 1080)
-                  [Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-                  $picture.Save("$PWD\open-settings-$arm.png")
-                  Stop-CleptProfile
-              }
-          } finally {
-              Stop-CleptProfile
-          }
-          '@ | Set-Content -Encoding utf8 bench/windows/startup.ps1
-          ./bench/windows/startup.ps1
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: lean-product-frames-${{ matrix.machine }}
-          path: |
-            open-*.bmp
-            open-*.png
-          retention-days: 7
+      - run: bench/windows/profile.ps1
 
   desktop:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
