@@ -12,7 +12,7 @@ npm run build
 npm run verify
 ```
 
-`npm run dev` opens the site on port 3000, and `npm start` serves what the build wrote. `npm run verify` checks that every page is there and that no link inside the site is broken.
+`npm run dev` opens the site on port 3000, and `npm start` serves what the build wrote. `npm run verify` checks that every page is there, that no link inside the site is broken and that the benchmark numbers follow from their trials.
 
 | where | what |
 | --- | --- |
@@ -20,3 +20,4 @@ npm run verify
 | `lib/site/copy.ts` | the text of the landing pages |
 | `lib/site/measurements.ts` | the times and the memory. change them with `docs/build-record.md` |
 | `components/site/list-demo.tsx` | the list to try on the first page. it follows `window/src/main.rs` |
+| `public/benchmarks/benchmark-results.json` | the results behind the benchmark pages. `scripts/export-benchmarks.py` writes it from checked runs, never by hand |

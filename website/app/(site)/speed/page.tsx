@@ -44,6 +44,7 @@ export default function SpeedPage() {
 
       <RelatedLinks
         links={[
+          { href: '/benchmarks/', label: 'Compare Clept with other clipboard tools' },
           { href: '/install/', label: 'Install Clept' },
           { href: '/docs/troubleshooting/', label: 'What to do when something is slow or fails' },
         ]}

@@ -4,6 +4,7 @@
  */
 
 import { version } from '@/lib/shared';
+import { COMMIT, SOURCES, SUMMARY } from '@/lib/site/benchmarks';
 
 /** A bold lead and the text after it. */
 export interface Point {
@@ -158,6 +159,7 @@ export const SPEED = {
   rivals:
     'Automated 500-item comparison on GitHub Actions `windows-2025` runners (AMD EPYC 9V45, 4 logical cores, 16 GiB RAM, Windows Server 2025 Datacenter `10.0.26100.34034`, `Microsoft Basic Render Driver` with no graphics card), measured on 2026-12-26 after 180 idle seconds. These numbers are never mixed with the real-hardware tables above.',
   rivalsNotes: [
+    'This run is from an older commit that is part of version 0.1.1. Newer results of a development build on Windows, macOS, and Linux are on the [benchmark page](/benchmarks/).',
     'GitHub runners have no graphics card, so Windows draws everything in software. Ropy and ClipboardX draw with a graphics card on a normal PC, so no claim that Clept is faster than a GPU-drawn tool rests on these numbers. Real-hardware comparisons wait for a manual run on a GPU laptop ([bench/windows/laptop.md](https://github.com/Microck/clept/blob/main/bench/windows/laptop.md)).',
     'On this software-rendered runner, Clept has the fastest search (`20.7 ms`), while Ropy opens faster (`37.9 ms` first press, `19.4 ms` later presses) and Ditto uses less memory (`1.8 MiB` idle, `3.6 MiB` after use) and has a smaller download (`5.77 MB`).',
     'Rival numbers are medians across two machines of this processor stored in [bench/windows/baseline.json.gz](https://github.com/Microck/clept/blob/main/bench/windows/baseline.json.gz); Clept is from one matching machine. `bench` measures Clept from its portable zip (`10.12 MB`); the NSIS installer is smaller. CopyQ had a global shortcut assigned and screen-capture hiding turned off so the timer could read its window; all pinned versions and setting overrides are in [bench/windows/tools.json](https://github.com/Microck/clept/blob/main/bench/windows/tools.json).',
@@ -181,6 +183,69 @@ export const SPEED = {
       text: 'The GitHub runner comparison uses [bench/README.md](https://github.com/Microck/clept/blob/main/bench/README.md): a screen-reading timer measures when the real list or search result reaches 90% of its finished pixels and letter detail, after copying 500 items (1 in 10 a picture) through the real Windows clipboard and waiting 180 seconds.',
     },
   ] as Point[],
+} satisfies PageCopy & Record<string, unknown>;
+
+export const BENCHMARKS = {
+  heading: 'Benchmarks',
+  tagline:
+    'Clept and five other clipboard tools, measured with the same clips on the same kinds of virtual machine.',
+  title: 'Benchmarks against five clipboard tools',
+  description:
+    'Opening time, search time, memory, and size of a Clept development build next to Ropy, Ditto, EcoPaste, CopyQ, and ClipboardX on Windows, macOS, and Linux.',
+  /** Which build this is, and the result with its losses. */
+  intro: [
+    `These are the results of a development build, commit [${COMMIT}](${SOURCES.clept}). It is not a release, and the published version ${version} was not part of these runs.`,
+    `Clept has the lowest value in ${SUMMARY.clept_is_lower} of ${SUMMARY.comparisons} comparisons across ${SUMMARY.setups_compared} setups. Ropy is lower in the other ${SUMMARY.comparisons - SUMMARY.clept_is_lower}.`,
+  ] as string[],
+  /** Under the race, so nobody sees the times without it. */
+  race: [
+    'The virtual machines have no graphics card of their own. Ropy and ClipboardX draw with the graphics card on a normal PC, so these times do not show that Clept is faster than either of them there.',
+  ] as string[],
+  tables: [
+    'Later presses are the median of 20, and search is the median of 11. Lower is better in every column, and the lowest value is highlighted. Compare memory only within one system, as each system counts it in its own way.',
+    'Ditto runs only on Windows. CopyQ and ClipboardX have no Linux ARM64 build in the measured releases.',
+  ] as string[],
+  notCompared:
+    'GitHub assigned this run a processor for which no rivals were stored with the same timer. It is a result of Clept alone and counts in none of the comparisons above.',
+  limits: [
+    {
+      title: 'Virtual machines',
+      text: 'All runs used the standard machines of GitHub Actions. Windows and Linux drew in software there. A PC with a graphics card can give another order.',
+    },
+    {
+      title: 'Separate runs',
+      text: 'Each tool ran once per setup. The rivals ran earlier and their trials were stored. Clept ran later on a machine with the same processor, memory, system version, display, and timer.',
+    },
+    {
+      title: 'First press on macOS',
+      text: 'Clept ran alone on a new virtual machine, while the stored rivals ran one after another on theirs, with Ropy last. In separate diagnostic runs the first opening on a new virtual machine was slower than later ones, so the conditions were not equal. The results above still count these as losses for Clept.',
+    },
+    {
+      title: 'Time after the start',
+      text: 'The first press comes about 260 seconds after the tool restarts: 20 seconds to start, 180 idle, and 60 of memory samples. It says nothing about a press right after signing in.',
+    },
+    {
+      title: 'Two lengths, different processors',
+      text: 'On Windows x64 and Linux x64 the runs with 500 and 9,000 clips had different processors, so the difference between them is not the cost of a longer history.',
+    },
+    {
+      title: 'Linux desktop',
+      text: 'Linux was measured on X11 with Openbox. These runs say nothing about Wayland, GNOME, or KDE.',
+    },
+  ] as Point[],
+  method: [
+    'Install the pinned version of one tool. Raise its history limit only as far as the clips need, and write down every other changed setting.',
+    'Copy 500 or 9,000 clips through the real clipboard, 300 ms apart. Every tenth is a picture.',
+    'Restart the tool, leave it idle for 180 seconds, then take 12 memory samples, 5 seconds apart.',
+    'Press its shortcut 21 times. The clock stops at the first frame with 90% of the finished picture and 90% of its detail, such as the edges of letters. An empty window does not count.',
+    'Search 11 times, timed from the last key until the result is drawn. Take 6 more memory samples 20 seconds later.',
+    'Search for ten clips from the oldest to the newest and pick each one. All ten have to come back, or the run does not count.',
+  ] as string[],
+  /** Follows the download link. */
+  data: '. It has every timed press, search, and memory sample behind this page, the package checksums, the machines, and the changed settings.',
+  sources: [
+    `The repository has the [method](${SOURCES.method}), the [stored Windows rivals](${SOURCES.windows_rivals}), the [stored macOS and Linux rivals](${SOURCES.desktop_rivals}), and the pinned downloads in [windows/tools.json](${SOURCES.windows_tools}) and [desktop/tools.json](${SOURCES.desktop_tools}). Each Clept run named above links to its job on GitHub Actions.`,
+  ] as string[],
 } satisfies PageCopy & Record<string, unknown>;
 
 export const PRIVACY = {

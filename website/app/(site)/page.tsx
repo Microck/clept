@@ -47,6 +47,7 @@ export default function OverviewPage() {
       <RelatedLinks
         links={[
           { href: '/install/', label: 'Install Clept' },
+          { href: '/benchmarks/', label: 'Compare Clept with other clipboard tools' },
           { href: '/privacy/', label: 'What happens to what you copy' },
           { href: '/docs/', label: 'Read the docs' },
         ]}

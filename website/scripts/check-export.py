@@ -3,6 +3,7 @@
 from html.parser import HTMLParser
 import json
 from pathlib import Path
+from statistics import median
 from urllib.parse import unquote, urljoin, urlsplit
 
 SITE = Path(__file__).resolve().parents[1]
@@ -29,10 +30,42 @@ class Document(HTMLParser):
                 self.anchors.add(value)
 
 
+def check_benchmarks(path):
+    """The downloadable numbers have to follow from their own trials, with every loss left in."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    rows = []
+    for setup in data["setups"]:
+        for one in setup["results"]:
+            trials = one["trials"]
+            first, *later = trials["open_ms"]
+            expected = {
+                "open_first_ms": first,
+                "open_ms": median(later),
+                "search_ms": median(trials["search_ms"]),
+                "idle_mib": median(trials["idle_mib"]),
+                "used_mib": median(trials["used_mib"]),
+                "download_bytes": one["package"]["bytes"],
+            }
+            if len(later) != 20 or any(one["metrics"][key] != value for key, value in expected.items()):
+                raise SystemExit(f"{setup['id']}, {one['tool']}: the numbers do not follow from the trials")
+        clept, *rivals = setup["results"]
+        if bool(rivals) != setup["compared"] or len(setup["comparison"]) != (len(data["metrics"]) if rivals else 0):
+            raise SystemExit(f"{setup['id']}: incomplete comparison")
+        for row in setup["comparison"]:
+            best = min(one["metrics"][row["metric"]] for one in rivals)
+            if (row["best_rival"], row["clept_is_lower"]) != (best, clept["metrics"][row["metric"]] < best):
+                raise SystemExit(f"{setup['id']}, {row['metric']}: wrong comparison")
+            rows.append(row["clept_is_lower"])
+    if (data["summary"]["comparisons"], data["summary"]["clept_is_lower"]) != (len(rows), sum(rows)):
+        raise SystemExit("the benchmark summary does not match its rows")
+
+
 def main():
     expected = {
         "index.html",
         "speed/index.html",
+        "benchmarks/index.html",
+        "benchmarks/benchmark-results.json",
         "privacy/index.html",
         "install/index.html",
         "faq/index.html",
@@ -58,6 +91,7 @@ def main():
         raise SystemExit("unexpected CNAME")
     if not json.loads((OUT / "api/search").read_text(encoding="utf-8")):
         raise SystemExit("empty search index")
+    check_benchmarks(OUT / "benchmarks/benchmark-results.json")
 
     docs = {path: Document(path) for path in OUT.rglob("*.html")}
     broken = []

@@ -1,0 +1,4733 @@
+{
+ "schema": 1,
+ "clept": {
+  "commit": "5fbedcea80cde92445d6db97845f47602ed8840f",
+  "release": null,
+  "note": "A development build, not a published release."
+ },
+ "sources": {
+  "clept": "https://github.com/Microck/clept/tree/5fbedcea80cde92445d6db97845f47602ed8840f",
+  "method": "https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/README.md",
+  "windows_rivals": "https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/windows/baseline.json.gz",
+  "desktop_rivals": "https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/desktop/baseline.json.gz",
+  "windows_tools": "https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/windows/tools.json",
+  "desktop_tools": "https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/desktop/tools.json"
+ },
+ "metrics": {
+  "open_first_ms": "First press after the idle time, ms",
+  "open_ms": "Later presses, ms",
+  "search_ms": "Search, ms",
+  "idle_mib": "Memory when idle, MiB",
+  "used_mib": "Memory after use, MiB",
+  "download_bytes": "Download, bytes",
+  "installed_bytes": "Installed, bytes"
+ },
+ "summary": {
+  "setups_compared": 8,
+  "comparisons": 56,
+  "clept_is_lower": 48
+ },
+ "setups": [
+  {
+   "id": "windows-x64-500",
+   "platform": "windows-x64",
+   "clips": 500,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52370594623",
+   "machine": {
+    "system": "Windows Server 2025 Datacenter 10.0.26100",
+    "processor": "AMD EPYC 9V74 80-Core Processor",
+    "logical_processors": 4,
+    "memory_gib": 16,
+    "graphics": [
+     "Microsoft Basic Render Driver"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "b62cbcd118b175eaf46010a10f89905595c5b4534d3fb77f3c489be1a8f5f724"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 66.6,
+     "best_rival": 63.2,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "open_ms",
+     "clept": 20.3,
+     "best_rival": 15.899999999999999,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "search_ms",
+     "clept": 20.7,
+     "best_rival": 30.0,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 1.32,
+     "best_rival": 1.781,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 1.336,
+     "best_rival": 3.5155000000000003,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 5733406,
+     "best_rival": 5773896,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 15744860,
+     "best_rival": 17147548,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "Setup.exe",
+      "bytes": 5733406,
+      "sha256": "90948e6c6f2784397d1dd5dd18c777e50579b9aec02da947136c042d811ab8e8"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 66.6,
+      "open_ms": 20.3,
+      "search_ms": 20.7,
+      "idle_mib": 1.32,
+      "used_mib": 1.336,
+      "download_bytes": 5733406,
+      "installed_bytes": 15744860
+     },
+     "trials": {
+      "floor_ms": [
+       28.5,
+       46.1,
+       46.0,
+       36.3,
+       32.5,
+       39.9,
+       44.3,
+       46.1,
+       47.1,
+       40.4,
+       36.2,
+       40.7,
+       39.0,
+       42.0,
+       43.7,
+       36.1,
+       39.8,
+       41.3,
+       34.1,
+       36.9,
+       34.7
+      ],
+      "open_ms": [
+       66.6,
+       18.1,
+       17.6,
+       19.2,
+       20.8,
+       32.5,
+       32.7,
+       21.5,
+       19.8,
+       18.3,
+       30.7,
+       31.9,
+       17.9,
+       19.1,
+       30.7,
+       19.6,
+       19.0,
+       26.5,
+       44.3,
+       26.8,
+       17.9
+      ],
+      "search_ms": [
+       20.6,
+       23.7,
+       20.7,
+       20.1,
+       18.9,
+       21.9,
+       22.5,
+       30.5,
+       20.6,
+       29.6,
+       20.4
+      ],
+      "idle_mib": [
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32,
+       1.32
+      ],
+      "used_mib": [
+       1.336,
+       1.336,
+       1.336,
+       1.336,
+       1.336,
+       1.336
+      ]
+     }
+    },
+    {
+     "tool": "ClipboardX",
+     "version": "0.8.24",
+     "package": {
+      "file": "clipboardx-windows-x86_64-setup.exe",
+      "bytes": 11224926,
+      "sha256": "040d613f0f433d3aacff12147b52863bd216625ec063775e0bbd340060a15fee"
+     },
+     "changed_settings": [
+      "No update by itself.",
+      "It starts with --silent, its own option for a start without a window."
+     ],
+     "metrics": {
+      "open_first_ms": 181.3,
+      "open_ms": 191.75,
+      "search_ms": 95.0,
+      "idle_mib": 2.734,
+      "used_mib": 17.457,
+      "download_bytes": 11224926,
+      "installed_bytes": 44671187
+     },
+     "trials": {
+      "floor_ms": [
+       34.5,
+       32.5,
+       36.3,
+       34.3,
+       47.1,
+       42.1,
+       37.8,
+       37.8,
+       33.3,
+       36.3,
+       32.3,
+       37.5,
+       40.0,
+       34.2,
+       34.3,
+       36.3,
+       41.8,
+       48.1,
+       33.0,
+       37.0,
+       34.1
+      ],
+      "open_ms": [
+       181.3,
+       177.6,
+       172.4,
+       202.2,
+       198.2,
+       185.1,
+       193.7,
+       184.3,
+       202.9,
+       189.8,
+       185.5,
+       196.7,
+       199.5,
+       203.7,
+       170.1,
+       207.3,
+       168.7,
+       203.9,
+       175.3,
+       202.4,
+       177.3
+      ],
+      "search_ms": [
+       79.8,
+       95.3,
+       104.5,
+       88.1,
+       103.8,
+       104.4,
+       107.7,
+       93.2,
+       84.9,
+       85.4,
+       95.0
+      ],
+      "idle_mib": [
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734,
+       2.734
+      ],
+      "used_mib": [
+       17.551,
+       17.527,
+       17.484,
+       17.43,
+       17.387,
+       17.352
+      ]
+     }
+    },
+    {
+     "tool": "CopyQ",
+     "version": "17.0.0",
+     "package": {
+      "file": "copyq-17.0.0-setup.exe",
+      "bytes": 19207133,
+      "sha256": "33585174067273b391df13c0332adb60a3797ec47bfff9c26ff7c26e7dcd85d8"
+     },
+     "changed_settings": [
+      "CopyQ has no shortcut until its user picks one. Ctrl+Shift+F10 is given to its own command \"Show/hide main window\".",
+      "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+      "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended."
+     ],
+     "metrics": {
+      "open_first_ms": 425.6,
+      "open_ms": 74.15,
+      "search_ms": 229.3,
+      "idle_mib": 4.828,
+      "used_mib": 29.308500000000002,
+      "download_bytes": 19207133,
+      "installed_bytes": 71698406
+     },
+     "trials": {
+      "floor_ms": [
+       30.0,
+       32.2,
+       28.4,
+       46.4,
+       32.3,
+       45.8,
+       33.4,
+       43.8,
+       45.8,
+       34.1,
+       43.2,
+       38.0,
+       35.7,
+       47.5,
+       36.2,
+       59.4,
+       33.6,
+       38.1,
+       38.3,
+       34.5,
+       44.6
+      ],
+      "open_ms": [
+       425.6,
+       66.5,
+       71.3,
+       82.0,
+       99.3,
+       73.7,
+       74.6,
+       77.4,
+       70.0,
+       79.9,
+       71.6,
+       76.3,
+       84.6,
+       59.9,
+       58.8,
+       70.6,
+       76.0,
+       75.1,
+       68.5,
+       71.3,
+       76.4
+      ],
+      "search_ms": [
+       222.5,
+       234.2,
+       229.3,
+       233.6,
+       220.0,
+       234.5,
+       223.2,
+       236.2,
+       232.3,
+       220.6,
+       228.0
+      ],
+      "idle_mib": [
+       4.949,
+       4.863,
+       4.828,
+       4.828,
+       4.828,
+       4.828,
+       4.828,
+       4.828,
+       4.828,
+       4.828,
+       4.828,
+       4.828
+      ],
+      "used_mib": [
+       31.75,
+       31.707,
+       30.734,
+       27.883,
+       26.609,
+       24.051
+      ]
+     }
+    },
+    {
+     "tool": "Ditto",
+     "version": "3.25.113.0",
+     "package": {
+      "file": "DittoSetup_3_25_113_0.exe",
+      "bytes": 5773896,
+      "sha256": "fc354f1e9b9d2984099d4da93b4c569866dfe9bf1f590c1313e85e07f41224d3"
+     },
+     "changed_settings": [
+      "SaveClipDelay is 0 instead of 500. With 500 it ignores a copy that comes within half a second of the last one, and the clips are copied 300 ms apart.",
+      "No update check and no message at the start."
+     ],
+     "metrics": {
+      "open_first_ms": 2788.5,
+      "open_ms": 34.849999999999994,
+      "search_ms": 281.4,
+      "idle_mib": 1.781,
+      "used_mib": 3.5155000000000003,
+      "download_bytes": 5773896,
+      "installed_bytes": 17147548
+     },
+     "trials": {
+      "floor_ms": [
+       34.2,
+       42.1,
+       47.4,
+       33.6,
+       45.9,
+       34.3,
+       46.9,
+       42.1,
+       34.1,
+       42.5,
+       43.5,
+       38.3,
+       35.6,
+       35.8,
+       35.2,
+       36.4,
+       41.6,
+       22.0,
+       33.8,
+       34.3,
+       40.1
+      ],
+      "open_ms": [
+       2788.5,
+       34.8,
+       36.7,
+       33.5,
+       34.9,
+       38.2,
+       33.6,
+       40.1,
+       36.2,
+       38.0,
+       34.8,
+       44.4,
+       34.0,
+       34.7,
+       34.6,
+       46.5,
+       35.0,
+       34.4,
+       20.5,
+       36.8,
+       24.9
+      ],
+      "search_ms": [
+       281.4,
+       293.7,
+       285.2,
+       247.6,
+       263.7,
+       299.3,
+       281.1,
+       279.6,
+       299.2,
+       261.7,
+       291.9
+      ],
+      "idle_mib": [
+       1.809,
+       1.789,
+       1.789,
+       1.789,
+       1.789,
+       1.781,
+       1.781,
+       1.781,
+       1.781,
+       1.781,
+       1.781,
+       1.777
+      ],
+      "used_mib": [
+       3.527,
+       3.527,
+       3.527,
+       3.504,
+       3.48,
+       3.48
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-windows-x64-setup.exe",
+      "bytes": 14783812,
+      "sha256": "f452d08f3801f36539ea52fc69ec1a7cf82a88002fc566a4c5c7256b3c420ce9"
+     },
+     "changed_settings": [
+      "Nothing. It has no limit by default."
+     ],
+     "metrics": {
+      "open_first_ms": 316.4,
+      "open_ms": 25.5,
+      "search_ms": 139.2,
+      "idle_mib": 10.293,
+      "used_mib": 46.18,
+      "download_bytes": 14783812,
+      "installed_bytes": 27650751
+     },
+     "trials": {
+      "floor_ms": [
+       35.3,
+       42.0,
+       36.3,
+       40.3,
+       42.0,
+       33.8,
+       47.8,
+       46.8,
+       37.3,
+       36.0,
+       45.8,
+       47.9,
+       35.1,
+       38.3,
+       33.9,
+       34.5,
+       33.8,
+       32.5,
+       46.2,
+       34.1,
+       34.0
+      ],
+      "open_ms": [
+       316.4,
+       24.0,
+       26.0,
+       22.0,
+       29.8,
+       27.0,
+       31.4,
+       24.2,
+       21.4,
+       21.2,
+       24.5,
+       26.1,
+       31.9,
+       27.7,
+       20.2,
+       25.0,
+       18.5,
+       30.8,
+       20.2,
+       27.7,
+       26.6
+      ],
+      "search_ms": [
+       130.0,
+       144.7,
+       136.6,
+       144.2,
+       146.4,
+       139.2,
+       164.8,
+       132.9,
+       148.1,
+       138.1,
+       126.9
+      ],
+      "idle_mib": [
+       10.668,
+       10.574,
+       10.367,
+       10.289,
+       10.242,
+       10.211,
+       10.16,
+       10.348,
+       10.344,
+       10.297,
+       10.273,
+       10.254
+      ],
+      "used_mib": [
+       46.203,
+       46.191,
+       46.18,
+       46.18,
+       46.18,
+       46.086
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-x86_64-pc-windows-msvc.zip",
+      "bytes": 8775491,
+      "sha256": "e12b41dc2492266997248d8243fb92743545fed9051f6fb4892ecdcc498a5e6a"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 63.2,
+      "open_ms": 15.899999999999999,
+      "search_ms": 30.0,
+      "idle_mib": 1.859,
+      "used_mib": 11.6325,
+      "download_bytes": 8775491,
+      "installed_bytes": 20285191
+     },
+     "trials": {
+      "floor_ms": [
+       30.6,
+       34.2,
+       41.1,
+       38.3,
+       47.9,
+       40.1,
+       34.3,
+       36.2,
+       36.6,
+       33.8,
+       43.6,
+       39.8,
+       42.2,
+       40.0,
+       41.6,
+       27.0,
+       34.2,
+       43.5,
+       33.5,
+       32.5,
+       34.3
+      ],
+      "open_ms": [
+       63.2,
+       25.1,
+       23.6,
+       16.4,
+       4.1,
+       27.4,
+       27.4,
+       24.2,
+       12.4,
+       5.0,
+       8.9,
+       17.9,
+       30.1,
+       10.1,
+       4.9,
+       10.6,
+       9.0,
+       21.8,
+       6.2,
+       15.4,
+       17.7
+      ],
+      "search_ms": [
+       36.5,
+       24.4,
+       30.5,
+       27.9,
+       36.4,
+       21.7,
+       21.6,
+       30.0,
+       42.1,
+       24.3,
+       36.4
+      ],
+      "idle_mib": [
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859,
+       1.859
+      ],
+      "used_mib": [
+       12.18,
+       12.152,
+       11.785,
+       11.48,
+       11.289,
+       9.465
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "windows-x64-9000",
+   "platform": "windows-x64",
+   "clips": 9000,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52370594623",
+   "machine": {
+    "system": "Windows Server 2025 Datacenter 10.0.26100",
+    "processor": "AMD EPYC 9V45 96-Core Processor",
+    "logical_processors": 4,
+    "memory_gib": 16,
+    "graphics": [
+     "Microsoft Basic Render Driver"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "b62cbcd118b175eaf46010a10f89905595c5b4534d3fb77f3c489be1a8f5f724"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 53.2,
+     "best_rival": 69.8,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "open_ms",
+     "clept": 20.15,
+     "best_rival": 17.75,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "search_ms",
+     "clept": 20.4,
+     "best_rival": 38.2,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 1.383,
+     "best_rival": 1.801,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 1.355,
+     "best_rival": 5.188,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 5733406,
+     "best_rival": 5773896,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 15744860,
+     "best_rival": 17147548,
+     "rival": "Ditto",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "Setup.exe",
+      "bytes": 5733406,
+      "sha256": "90948e6c6f2784397d1dd5dd18c777e50579b9aec02da947136c042d811ab8e8"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 53.2,
+      "open_ms": 20.15,
+      "search_ms": 20.4,
+      "idle_mib": 1.383,
+      "used_mib": 1.355,
+      "download_bytes": 5733406,
+      "installed_bytes": 15744860
+     },
+     "trials": {
+      "floor_ms": [
+       36.5,
+       44.1,
+       36.2,
+       46.9,
+       35.5,
+       42.5,
+       31.3,
+       33.4,
+       42.1,
+       46.8,
+       44.5,
+       34.6,
+       48.8,
+       34.1,
+       34.9,
+       41.4,
+       40.9,
+       43.5,
+       37.7,
+       39.1,
+       27.8
+      ],
+      "open_ms": [
+       53.2,
+       18.5,
+       18.8,
+       29.9,
+       20.7,
+       20.9,
+       18.3,
+       19.3,
+       18.4,
+       24.8,
+       22.4,
+       31.9,
+       16.6,
+       28.7,
+       18.5,
+       31.7,
+       22.4,
+       19.6,
+       18.0,
+       18.8,
+       33.6
+      ],
+      "search_ms": [
+       19.6,
+       22.8,
+       20.4,
+       20.6,
+       19.4,
+       20.1,
+       19.7,
+       27.8,
+       20.3,
+       27.6,
+       23.5
+      ],
+      "idle_mib": [
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383,
+       1.383
+      ],
+      "used_mib": [
+       1.355,
+       1.355,
+       1.355,
+       1.355,
+       1.355,
+       1.355
+      ]
+     }
+    },
+    {
+     "tool": "ClipboardX",
+     "version": "0.8.24",
+     "package": {
+      "file": "clipboardx-windows-x86_64-setup.exe",
+      "bytes": 11224926,
+      "sha256": "040d613f0f433d3aacff12147b52863bd216625ec063775e0bbd340060a15fee"
+     },
+     "changed_settings": [
+      "No update by itself.",
+      "It starts with --silent, its own option for a start without a window."
+     ],
+     "metrics": {
+      "open_first_ms": 228.2,
+      "open_ms": 188.9,
+      "search_ms": 91.6,
+      "idle_mib": 2.699,
+      "used_mib": 17.785,
+      "download_bytes": 11224926,
+      "installed_bytes": 44671187
+     },
+     "trials": {
+      "floor_ms": [
+       39.6,
+       44.3,
+       34.8,
+       44.8,
+       36.0,
+       51.1,
+       38.1,
+       47.6,
+       38.9,
+       47.9,
+       37.0,
+       33.1,
+       34.7,
+       42.6,
+       33.8,
+       36.3,
+       45.3,
+       48.1,
+       56.3,
+       35.6,
+       48.4
+      ],
+      "open_ms": [
+       228.2,
+       188.7,
+       177.9,
+       200.8,
+       209.6,
+       184.3,
+       195.1,
+       187.3,
+       189.2,
+       204.2,
+       189.8,
+       174.8,
+       216.3,
+       170.7,
+       196.9,
+       182.7,
+       184.2,
+       201.6,
+       189.0,
+       188.8,
+       168.0
+      ],
+      "search_ms": [
+       99.1,
+       77.8,
+       81.3,
+       92.9,
+       81.7,
+       94.9,
+       78.4,
+       100.2,
+       77.5,
+       91.6,
+       104.3
+      ],
+      "idle_mib": [
+       2.699,
+       2.699,
+       2.699,
+       2.699,
+       2.699,
+       2.699,
+       2.699,
+       2.699,
+       2.703,
+       2.703,
+       2.703,
+       2.703
+      ],
+      "used_mib": [
+       17.914,
+       17.863,
+       17.816,
+       17.754,
+       17.73,
+       17.695
+      ]
+     }
+    },
+    {
+     "tool": "CopyQ",
+     "version": "17.0.0",
+     "package": {
+      "file": "copyq-17.0.0-setup.exe",
+      "bytes": 19207133,
+      "sha256": "33585174067273b391df13c0332adb60a3797ec47bfff9c26ff7c26e7dcd85d8"
+     },
+     "changed_settings": [
+      "CopyQ has no shortcut until its user picks one. Ctrl+Shift+F10 is given to its own command \"Show/hide main window\".",
+      "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+      "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended."
+     ],
+     "metrics": {
+      "open_first_ms": 200.4,
+      "open_ms": 71.80000000000001,
+      "search_ms": 241.0,
+      "idle_mib": 5.5075,
+      "used_mib": 25.8205,
+      "download_bytes": 19207133,
+      "installed_bytes": 71698406
+     },
+     "trials": {
+      "floor_ms": [
+       56.7,
+       40.6,
+       40.8,
+       33.7,
+       46.5,
+       47.2,
+       19.8,
+       49.5,
+       35.9,
+       35.2,
+       34.3,
+       59.3,
+       35.3,
+       48.4,
+       40.6,
+       47.2,
+       18.3,
+       40.2,
+       47.2,
+       35.1,
+       36.3
+      ],
+      "open_ms": [
+       200.4,
+       74.2,
+       58.4,
+       69.7,
+       74.2,
+       73.9,
+       163.0,
+       102.8,
+       83.6,
+       64.4,
+       84.8,
+       180.2,
+       81.4,
+       61.0,
+       60.5,
+       68.5,
+       61.2,
+       67.9,
+       174.8,
+       62.3,
+       60.7
+      ],
+      "search_ms": [
+       264.7,
+       246.7,
+       253.1,
+       233.3,
+       239.4,
+       236.8,
+       238.5,
+       239.8,
+       262.8,
+       241.0,
+       251.4
+      ],
+      "idle_mib": [
+       5.684,
+       5.676,
+       5.676,
+       5.66,
+       5.656,
+       5.527,
+       5.488,
+       5.406,
+       5.285,
+       5.191,
+       5.109,
+       5.023
+      ],
+      "used_mib": [
+       26.043,
+       25.973,
+       25.883,
+       25.758,
+       25.672,
+       25.621
+      ]
+     }
+    },
+    {
+     "tool": "Ditto",
+     "version": "3.25.113.0",
+     "package": {
+      "file": "DittoSetup_3_25_113_0.exe",
+      "bytes": 5773896,
+      "sha256": "fc354f1e9b9d2984099d4da93b4c569866dfe9bf1f590c1313e85e07f41224d3"
+     },
+     "changed_settings": [
+      "SaveClipDelay is 0 instead of 500. With 500 it ignores a copy that comes within half a second of the last one, and the clips are copied 300 ms apart.",
+      "No update check and no message at the start."
+     ],
+     "metrics": {
+      "open_first_ms": 496.5,
+      "open_ms": 39.9,
+      "search_ms": 277.3,
+      "idle_mib": 1.801,
+      "used_mib": 5.188,
+      "download_bytes": 5773896,
+      "installed_bytes": 17147548
+     },
+     "trials": {
+      "floor_ms": [
+       39.9,
+       48.4,
+       41.1,
+       18.2,
+       40.6,
+       38.3,
+       18.8,
+       34.7,
+       40.7,
+       34.8,
+       53.7,
+       34.3,
+       35.6,
+       39.8,
+       47.5,
+       32.5,
+       59.2,
+       44.8,
+       47.7,
+       33.6,
+       35.3
+      ],
+      "open_ms": [
+       496.5,
+       30.7,
+       45.1,
+       33.6,
+       43.9,
+       34.4,
+       40.5,
+       42.6,
+       34.4,
+       47.4,
+       43.5,
+       54.5,
+       20.7,
+       34.6,
+       39.3,
+       44.4,
+       35.5,
+       56.7,
+       34.1,
+       46.1,
+       38.1
+      ],
+      "search_ms": [
+       280.2,
+       268.9,
+       294.9,
+       269.5,
+       277.3,
+       273.3,
+       278.6,
+       285.4,
+       265.5,
+       266.3,
+       299.3
+      ],
+      "idle_mib": [
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801,
+       1.801
+      ],
+      "used_mib": [
+       5.199,
+       5.188,
+       5.188,
+       5.188,
+       5.18,
+       5.105
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-windows-x64-setup.exe",
+      "bytes": 14783812,
+      "sha256": "f452d08f3801f36539ea52fc69ec1a7cf82a88002fc566a4c5c7256b3c420ce9"
+     },
+     "changed_settings": [
+      "Nothing. It has no limit by default."
+     ],
+     "metrics": {
+      "open_first_ms": 228.8,
+      "open_ms": 23.45,
+      "search_ms": 139.0,
+      "idle_mib": 10.3125,
+      "used_mib": 48.75,
+      "download_bytes": 14783812,
+      "installed_bytes": 27650751
+     },
+     "trials": {
+      "floor_ms": [
+       39.5,
+       61.1,
+       34.9,
+       35.0,
+       52.6,
+       33.8,
+       34.6,
+       44.4,
+       47.9,
+       34.0,
+       46.6,
+       34.2,
+       34.3,
+       33.3,
+       34.8,
+       63.2,
+       17.8,
+       45.2,
+       35.8,
+       35.3,
+       46.7
+      ],
+      "open_ms": [
+       228.8,
+       20.0,
+       20.0,
+       20.7,
+       22.4,
+       29.6,
+       32.2,
+       30.9,
+       31.5,
+       20.2,
+       32.4,
+       30.0,
+       23.4,
+       19.8,
+       24.7,
+       18.6,
+       31.8,
+       18.7,
+       19.9,
+       23.5,
+       26.7
+      ],
+      "search_ms": [
+       126.4,
+       126.4,
+       138.7,
+       139.0,
+       151.5,
+       143.4,
+       138.5,
+       135.7,
+       140.5,
+       150.2,
+       155.3
+      ],
+      "idle_mib": [
+       10.746,
+       10.707,
+       10.582,
+       10.391,
+       10.316,
+       10.293,
+       10.246,
+       10.402,
+       10.309,
+       10.262,
+       10.203,
+       10.203
+      ],
+      "used_mib": [
+       48.793,
+       48.762,
+       48.75,
+       48.75,
+       48.75,
+       48.664
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-x86_64-pc-windows-msvc.zip",
+      "bytes": 8775491,
+      "sha256": "e12b41dc2492266997248d8243fb92743545fed9051f6fb4892ecdcc498a5e6a"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 69.8,
+      "open_ms": 17.75,
+      "search_ms": 38.2,
+      "idle_mib": 1.902,
+      "used_mib": 13.137,
+      "download_bytes": 8775491,
+      "installed_bytes": 20285191
+     },
+     "trials": {
+      "floor_ms": [
+       58.7,
+       36.0,
+       39.4,
+       35.3,
+       34.6,
+       43.3,
+       38.9,
+       46.5,
+       33.1,
+       32.9,
+       41.9,
+       34.8,
+       38.0,
+       33.3,
+       63.0,
+       52.4,
+       35.5,
+       44.3,
+       43.0,
+       62.4,
+       36.4
+      ],
+      "open_ms": [
+       69.8,
+       26.9,
+       30.6,
+       20.3,
+       12.5,
+       12.8,
+       15.7,
+       17.9,
+       15.7,
+       22.4,
+       41.1,
+       29.0,
+       5.1,
+       12.8,
+       21.2,
+       15.3,
+       31.3,
+       9.0,
+       29.4,
+       17.6,
+       11.9
+      ],
+      "search_ms": [
+       51.6,
+       51.4,
+       30.7,
+       31.6,
+       42.0,
+       38.2,
+       20.6,
+       20.1,
+       19.5,
+       47.6,
+       41.9
+      ],
+      "idle_mib": [
+       1.902,
+       1.902,
+       1.902,
+       1.902,
+       1.902,
+       1.902,
+       1.902,
+       1.914,
+       1.914,
+       1.914,
+       1.914,
+       1.914
+      ],
+      "used_mib": [
+       13.945,
+       13.93,
+       13.395,
+       12.879,
+       12.629,
+       11.699
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "macos-arm64-500",
+   "platform": "macos-arm64",
+   "clips": 500,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52376159855",
+   "machine": {
+    "system": "macOS 15.8.3",
+    "processor": "Apple M1 (Virtual)",
+    "logical_processors": 3,
+    "memory_gib": 7,
+    "graphics": [],
+    "display": {
+     "width": 1024,
+     "height": 768
+    },
+    "timer_sources_sha256": "0d0160d2cca2b02d8cdc2d3b0f8d3045883503ef710500d133084e1b31c53d1d"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 436.54,
+     "best_rival": 206.22,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "open_ms",
+     "clept": 51.35,
+     "best_rival": 38.97,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "search_ms",
+     "clept": 24.58,
+     "best_rival": 47.07,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 8.236083984375,
+     "best_rival": 9.189453125,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 8.954833984375,
+     "best_rival": 9.783203125,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 5953694,
+     "best_rival": 6083072,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 12102270,
+     "best_rival": 18050513,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-macos-arm64.dmg",
+      "bytes": 5953694,
+      "sha256": "2ef1525624cbdb054066cccf71c39b8de2fe1ce1e97ea07ecf9678641b650575"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 436.54,
+      "open_ms": 51.35,
+      "search_ms": 24.58,
+      "idle_mib": 8.236083984375,
+      "used_mib": 8.954833984375,
+      "download_bytes": 5953694,
+      "installed_bytes": 12102270
+     },
+     "trials": {
+      "floor_ms": [
+       28.45,
+       32.65,
+       30.62,
+       44.71,
+       35.89,
+       63.19,
+       27.12,
+       52.16,
+       26.97,
+       32.98,
+       30.46,
+       35.89,
+       51.24,
+       40.26,
+       35.73,
+       32.55,
+       40.52,
+       43.51,
+       31.01,
+       35.81,
+       37.95
+      ],
+      "open_ms": [
+       436.54,
+       39.77,
+       49.31,
+       36.62,
+       55.01,
+       52.75,
+       52.97,
+       40.22,
+       37.1,
+       51.85,
+       53.28,
+       50.85,
+       53.67,
+       49.8,
+       56.74,
+       52.02,
+       56.53,
+       44.43,
+       46.55,
+       63.61,
+       45.98
+      ],
+      "search_ms": [
+       20.26,
+       30.42,
+       23.57,
+       30.8,
+       24.44,
+       24.58,
+       26.03,
+       26.75,
+       23.41,
+       30.09,
+       17.4
+      ],
+      "idle_mib": [
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375,
+       8.236083984375
+      ],
+      "used_mib": [
+       8.954833984375,
+       8.954833984375,
+       8.954833984375,
+       8.954833984375,
+       8.954833984375,
+       8.954833984375
+      ]
+     }
+    },
+    {
+     "tool": "ClipboardX",
+     "version": "0.8.24",
+     "package": {
+      "file": "clipboardx-macos-aarch64.dmg",
+      "bytes": 22718011,
+      "sha256": "e77c157d2d64fc51f4c98d296c200c9531e1719db435328ef0ff3f50a2c0839a"
+     },
+     "changed_settings": [
+      "No update by itself.",
+      "It starts with --silent, its own option for a start without a window."
+     ],
+     "metrics": {
+      "open_first_ms": 684.26,
+      "open_ms": 270.87,
+      "search_ms": 116.02,
+      "idle_mib": 9.189453125,
+      "used_mib": 9.783203125,
+      "download_bytes": 22718011,
+      "installed_bytes": 49098421
+     },
+     "trials": {
+      "floor_ms": [
+       43.33,
+       42.36,
+       50.03,
+       45.26,
+       22.18,
+       48.25,
+       24.09,
+       49.78,
+       21.8,
+       33.92,
+       26.75,
+       42.67,
+       24.45,
+       43.37,
+       26.47,
+       39.72,
+       45.72,
+       51.45,
+       16.55,
+       37.38,
+       53.38
+      ],
+      "open_ms": [
+       684.26,
+       236.83,
+       287.46,
+       291.14,
+       198.0,
+       304.51,
+       246.53,
+       241.63,
+       193.94,
+       298.26,
+       277.47,
+       280.77,
+       237.36,
+       227.87,
+       296.83,
+       267.74,
+       288.63,
+       274.0,
+       277.47,
+       230.63,
+       204.98
+      ],
+      "search_ms": [
+       90.45,
+       119.13,
+       107.88,
+       120.75,
+       121.02,
+       116.02,
+       115.53,
+       118.68,
+       109.88,
+       131.28,
+       112.78
+      ],
+      "idle_mib": [
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125,
+       9.189453125
+      ],
+      "used_mib": [
+       29.691650390625,
+       9.783203125,
+       9.783203125,
+       9.783203125,
+       9.783203125,
+       9.783203125
+      ]
+     }
+    },
+    {
+     "tool": "CopyQ",
+     "version": "17.0.0",
+     "package": {
+      "file": "CopyQ-17.0.0-macos-13-m1.dmg",
+      "bytes": 36751161,
+      "sha256": "d14ceb215821be1d127a4153f27b914b41d542749d92beb21e9446896db89346"
+     },
+     "changed_settings": [
+      "Show/hide main window uses Cmd+Shift+E.",
+      "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+      "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended.",
+      "Poll the pasteboard every 100 ms with zero tolerance to keep up with 300 ms copies."
+     ],
+     "metrics": {
+      "open_first_ms": 484.99,
+      "open_ms": 370.565,
+      "search_ms": 231.96,
+      "idle_mib": 27.78582763671875,
+      "used_mib": 47.56744384765625,
+      "download_bytes": 36751161,
+      "installed_bytes": 96458454
+     },
+     "trials": {
+      "floor_ms": [
+       55.08,
+       45.83,
+       42.73,
+       45.27,
+       41.74,
+       41.17,
+       44.12,
+       39.82,
+       33.4,
+       23.26,
+       19.65,
+       47.77,
+       50.86,
+       52.86,
+       17.33,
+       44.2,
+       18.84,
+       39.89,
+       25.69,
+       39.72,
+       23.59
+      ],
+      "open_ms": [
+       484.99,
+       354.32,
+       370.75,
+       352.79,
+       370.38,
+       363.3,
+       382.93,
+       377.74,
+       377.07,
+       372.68,
+       368.92,
+       365.53,
+       361.85,
+       370.96,
+       371.76,
+       356.55,
+       367.49,
+       382.59,
+       376.27,
+       374.54,
+       357.7
+      ],
+      "search_ms": [
+       228.1,
+       231.96,
+       238.14,
+       210.47,
+       227.57,
+       238.78,
+       241.76,
+       247.25,
+       229.14,
+       210.32,
+       242.53
+      ],
+      "idle_mib": [
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875,
+       27.78582763671875
+      ],
+      "used_mib": [
+       47.66119384765625,
+       47.66119384765625,
+       47.56744384765625,
+       47.56744384765625,
+       47.56744384765625,
+       46.62994384765625
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-macos-arm64.dmg",
+      "bytes": 6083072,
+      "sha256": "47b590e1dc818a8b59ff81d0c2ec7b3fbce5c124b9090b2669402495f9a480f0"
+     },
+     "changed_settings": [
+      "Ctrl+Shift+C copies the selected item while Cmd+C belongs to the search field."
+     ],
+     "metrics": {
+      "open_first_ms": 357.59,
+      "open_ms": 93.745,
+      "search_ms": 160.32,
+      "idle_mib": 25.17449951171875,
+      "used_mib": 33.90911865234375,
+      "download_bytes": 6083072,
+      "installed_bytes": 20301409
+     },
+     "trials": {
+      "floor_ms": [
+       39.94,
+       35.65,
+       17.7,
+       73.82,
+       38.53,
+       47.11,
+       24.68,
+       43.66,
+       23.55,
+       43.26,
+       21.43,
+       45.65,
+       23.65,
+       54.07,
+       25.93,
+       46.53,
+       24.53,
+       47.73,
+       34.68,
+       51.22,
+       21.89
+      ],
+      "open_ms": [
+       357.59,
+       82.23,
+       115.83,
+       131.97,
+       93.79,
+       105.69,
+       93.7,
+       79.47,
+       97.38,
+       119.89,
+       77.52,
+       75.1,
+       67.26,
+       94.43,
+       92.25,
+       99.93,
+       121.38,
+       80.76,
+       89.63,
+       84.1,
+       94.48
+      ],
+      "search_ms": [
+       155.77,
+       171.56,
+       161.87,
+       160.06,
+       150.9,
+       165.02,
+       155.42,
+       171.26,
+       168.82,
+       152.07,
+       160.32
+      ],
+      "idle_mib": [
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875,
+       25.17449951171875
+      ],
+      "used_mib": [
+       33.90911865234375,
+       33.90911865234375,
+       33.90911865234375,
+       33.90911865234375,
+       33.90911865234375,
+       33.90911865234375
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-aarch64-apple-darwin.dmg",
+      "bytes": 9896489,
+      "sha256": "1387631462ac81ea41c483778e52956d08798f05ae144b752632c400ba21afd8"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 206.22,
+      "open_ms": 38.97,
+      "search_ms": 47.07,
+      "idle_mib": 19.9705810546875,
+      "used_mib": 38.20513916015625,
+      "download_bytes": 9896489,
+      "installed_bytes": 18050513
+     },
+     "trials": {
+      "floor_ms": [
+       51.52,
+       70.54,
+       25.01,
+       41.13,
+       15.58,
+       40.87,
+       20.71,
+       47.9,
+       48.6,
+       51.11,
+       36.16,
+       50.05,
+       46.9,
+       34.45,
+       56.3,
+       47.96,
+       39.0,
+       33.58,
+       31.99,
+       44.15,
+       46.17
+      ],
+      "open_ms": [
+       206.22,
+       47.84,
+       37.38,
+       31.13,
+       27.99,
+       30.0,
+       46.74,
+       68.46,
+       38.44,
+       40.49,
+       35.6,
+       45.73,
+       63.38,
+       39.5,
+       32.66,
+       37.03,
+       37.32,
+       41.75,
+       34.48,
+       43.24,
+       45.89
+      ],
+      "search_ms": [
+       43.28,
+       59.26,
+       62.4,
+       46.8,
+       47.07,
+       50.23,
+       62.87,
+       44.51,
+       44.02,
+       50.27,
+       45.19
+      ],
+      "idle_mib": [
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9705810546875,
+       19.9862060546875
+      ],
+      "used_mib": [
+       38.28326416015625,
+       38.20513916015625,
+       38.22076416015625,
+       38.20513916015625,
+       38.20513916015625,
+       38.20513916015625
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "macos-arm64-9000",
+   "platform": "macos-arm64",
+   "clips": 9000,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52376159855",
+   "machine": {
+    "system": "macOS 15.8.3",
+    "processor": "Apple M1 (Virtual)",
+    "logical_processors": 3,
+    "memory_gib": 7,
+    "graphics": [],
+    "display": {
+     "width": 1024,
+     "height": 768
+    },
+    "timer_sources_sha256": "0d0160d2cca2b02d8cdc2d3b0f8d3045883503ef710500d133084e1b31c53d1d"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 395.69,
+     "best_rival": 178.08,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "open_ms",
+     "clept": 41.035,
+     "best_rival": 39.22,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "search_ms",
+     "clept": 16.52,
+     "best_rival": 50.17,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 8.204833984375,
+     "best_rival": 9.22039794921875,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 8.595458984375,
+     "best_rival": 9.47039794921875,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 5953694,
+     "best_rival": 6083072,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 12102270,
+     "best_rival": 18050513,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-macos-arm64.dmg",
+      "bytes": 5953694,
+      "sha256": "2ef1525624cbdb054066cccf71c39b8de2fe1ce1e97ea07ecf9678641b650575"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 395.69,
+      "open_ms": 41.035,
+      "search_ms": 16.52,
+      "idle_mib": 8.204833984375,
+      "used_mib": 8.595458984375,
+      "download_bytes": 5953694,
+      "installed_bytes": 12102270
+     },
+     "trials": {
+      "floor_ms": [
+       48.2,
+       33.31,
+       33.02,
+       33.55,
+       50.26,
+       35.44,
+       40.23,
+       77.79,
+       46.41,
+       36.38,
+       48.56,
+       48.08,
+       37.83,
+       33.81,
+       32.88,
+       35.48,
+       38.32,
+       16.28,
+       32.37,
+       47.88,
+       45.08
+      ],
+      "open_ms": [
+       395.69,
+       38.95,
+       42.65,
+       45.57,
+       39.64,
+       44.1,
+       43.03,
+       45.89,
+       38.17,
+       33.0,
+       33.02,
+       36.25,
+       31.89,
+       33.95,
+       42.43,
+       48.42,
+       47.51,
+       47.28,
+       46.69,
+       38.11,
+       36.39
+      ],
+      "search_ms": [
+       13.48,
+       15.16,
+       14.68,
+       20.06,
+       18.15,
+       16.52,
+       17.62,
+       12.71,
+       15.59,
+       25.23,
+       25.34
+      ],
+      "idle_mib": [
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375,
+       8.204833984375
+      ],
+      "used_mib": [
+       8.595458984375,
+       8.595458984375,
+       8.595458984375,
+       8.595458984375,
+       8.595458984375,
+       8.595458984375
+      ]
+     }
+    },
+    {
+     "tool": "ClipboardX",
+     "version": "0.8.24",
+     "package": {
+      "file": "clipboardx-macos-aarch64.dmg",
+      "bytes": 22718011,
+      "sha256": "e77c157d2d64fc51f4c98d296c200c9531e1719db435328ef0ff3f50a2c0839a"
+     },
+     "changed_settings": [
+      "No update by itself.",
+      "It starts with --silent, its own option for a start without a window."
+     ],
+     "metrics": {
+      "open_first_ms": 826.25,
+      "open_ms": 275.84,
+      "search_ms": 109.76,
+      "idle_mib": 9.22039794921875,
+      "used_mib": 9.47039794921875,
+      "download_bytes": 22718011,
+      "installed_bytes": 49098421
+     },
+     "trials": {
+      "floor_ms": [
+       45.64,
+       42.0,
+       33.66,
+       36.1,
+       48.55,
+       47.81,
+       36.69,
+       41.93,
+       40.77,
+       56.29,
+       41.23,
+       46.22,
+       38.39,
+       38.39,
+       48.3,
+       31.93,
+       48.2,
+       57.03,
+       46.49,
+       22.04,
+       54.37
+      ],
+      "open_ms": [
+       826.25,
+       288.59,
+       292.29,
+       241.12,
+       306.56,
+       276.84,
+       235.05,
+       259.64,
+       279.33,
+       297.06,
+       287.91,
+       252.37,
+       283.28,
+       299.02,
+       274.84,
+       223.06,
+       279.96,
+       267.06,
+       258.3,
+       210.05,
+       258.38
+      ],
+      "search_ms": [
+       120.78,
+       109.76,
+       105.25,
+       130.12,
+       127.0,
+       105.51,
+       100.72,
+       116.42,
+       103.26,
+       109.31,
+       112.92
+      ],
+      "idle_mib": [
+       9.22039794921875,
+       9.22039794921875,
+       9.22039794921875,
+       9.22039794921875,
+       9.22039794921875,
+       9.22039794921875,
+       9.22039794921875,
+       9.22039794921875,
+       9.31414794921875,
+       9.31414794921875,
+       9.31414794921875,
+       9.31414794921875
+      ],
+      "used_mib": [
+       32.8475341796875,
+       9.47039794921875,
+       9.47039794921875,
+       9.47039794921875,
+       9.47039794921875,
+       9.47039794921875
+      ]
+     }
+    },
+    {
+     "tool": "CopyQ",
+     "version": "17.0.0",
+     "package": {
+      "file": "CopyQ-17.0.0-macos-13-m1.dmg",
+      "bytes": 36751161,
+      "sha256": "d14ceb215821be1d127a4153f27b914b41d542749d92beb21e9446896db89346"
+     },
+     "changed_settings": [
+      "Show/hide main window uses Cmd+Shift+E.",
+      "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+      "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended.",
+      "Poll the pasteboard every 100 ms with zero tolerance to keep up with 300 ms copies."
+     ],
+     "metrics": {
+      "open_first_ms": 602.22,
+      "open_ms": 485.025,
+      "search_ms": 303.88,
+      "idle_mib": 32.06707763671875,
+      "used_mib": 47.715576171875,
+      "download_bytes": 36751161,
+      "installed_bytes": 96458454
+     },
+     "trials": {
+      "floor_ms": [
+       67.38,
+       42.15,
+       34.25,
+       57.48,
+       41.76,
+       55.68,
+       28.67,
+       72.66,
+       25.33,
+       49.18,
+       19.62,
+       41.93,
+       47.41,
+       44.68,
+       54.6,
+       63.2,
+       22.43,
+       108.63,
+       82.82,
+       49.58,
+       20.54
+      ],
+      "open_ms": [
+       602.22,
+       517.41,
+       488.56,
+       448.74,
+       451.54,
+       505.2,
+       533.77,
+       509.45,
+       506.97,
+       467.52,
+       408.91,
+       565.54,
+       410.85,
+       505.77,
+       544.23,
+       462.26,
+       486.84,
+       439.13,
+       445.99,
+       483.21,
+       438.11
+      ],
+      "search_ms": [
+       329.23,
+       287.65,
+       331.32,
+       355.82,
+       267.35,
+       294.09,
+       312.35,
+       314.9,
+       298.79,
+       303.88,
+       283.13
+      ],
+      "idle_mib": [
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875,
+       32.06707763671875
+      ],
+      "used_mib": [
+       48.473388671875,
+       48.473388671875,
+       48.379638671875,
+       47.051513671875,
+       47.051513671875,
+       47.051513671875
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-macos-arm64.dmg",
+      "bytes": 6083072,
+      "sha256": "47b590e1dc818a8b59ff81d0c2ec7b3fbce5c124b9090b2669402495f9a480f0"
+     },
+     "changed_settings": [
+      "Ctrl+Shift+C copies the selected item while Cmd+C belongs to the search field."
+     ],
+     "metrics": {
+      "open_first_ms": 239.72,
+      "open_ms": 53.11,
+      "search_ms": 147.41,
+      "idle_mib": 26.987060546875,
+      "used_mib": 36.8310546875,
+      "download_bytes": 6083072,
+      "installed_bytes": 20301409
+     },
+     "trials": {
+      "floor_ms": [
+       43.97,
+       47.19,
+       18.31,
+       41.53,
+       37.11,
+       40.16,
+       22.4,
+       42.58,
+       48.47,
+       42.14,
+       44.0,
+       44.57,
+       42.81,
+       49.37,
+       42.87,
+       47.77,
+       43.02,
+       40.75,
+       47.61,
+       51.01,
+       43.68
+      ],
+      "open_ms": [
+       239.72,
+       104.12,
+       56.31,
+       54.65,
+       81.94,
+       51.57,
+       48.92,
+       47.73,
+       50.32,
+       58.34,
+       59.66,
+       56.79,
+       59.79,
+       55.59,
+       64.61,
+       47.95,
+       49.63,
+       45.2,
+       43.01,
+       50.58,
+       46.53
+      ],
+      "search_ms": [
+       141.78,
+       145.24,
+       158.05,
+       144.38,
+       148.06,
+       140.32,
+       161.48,
+       151.97,
+       141.88,
+       157.92,
+       147.41
+      ],
+      "idle_mib": [
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875,
+       26.987060546875
+      ],
+      "used_mib": [
+       36.8310546875,
+       36.8310546875,
+       36.8310546875,
+       36.8310546875,
+       36.8310546875,
+       36.8310546875
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-aarch64-apple-darwin.dmg",
+      "bytes": 9896489,
+      "sha256": "1387631462ac81ea41c483778e52956d08798f05ae144b752632c400ba21afd8"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 178.08,
+      "open_ms": 39.22,
+      "search_ms": 50.17,
+      "idle_mib": 24.72064208984375,
+      "used_mib": 41.923828125,
+      "download_bytes": 9896489,
+      "installed_bytes": 18050513
+     },
+     "trials": {
+      "floor_ms": [
+       33.25,
+       33.55,
+       34.62,
+       28.75,
+       38.11,
+       36.53,
+       45.47,
+       48.55,
+       43.29,
+       47.03,
+       31.65,
+       35.23,
+       36.61,
+       23.82,
+       41.37,
+       53.72,
+       32.9,
+       39.95,
+       35.08,
+       54.27,
+       45.41
+      ],
+      "open_ms": [
+       178.08,
+       40.77,
+       39.63,
+       39.62,
+       44.41,
+       61.0,
+       43.25,
+       50.19,
+       35.15,
+       64.53,
+       33.11,
+       60.25,
+       34.76,
+       34.44,
+       50.12,
+       37.87,
+       34.96,
+       38.82,
+       36.16,
+       34.49,
+       33.95
+      ],
+      "search_ms": [
+       73.21,
+       56.94,
+       47.05,
+       47.36,
+       50.36,
+       41.42,
+       49.48,
+       51.56,
+       48.36,
+       50.17,
+       74.34
+      ],
+      "idle_mib": [
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.72064208984375,
+       24.73626708984375
+      ],
+      "used_mib": [
+       41.955078125,
+       41.923828125,
+       41.939453125,
+       41.923828125,
+       41.923828125,
+       41.923828125
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "linux-x64-500",
+   "platform": "linux-x64",
+   "clips": 500,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52375521849",
+   "machine": {
+    "system": "Ubuntu 26.04.1 LTS",
+    "processor": "AMD EPYC 9V74 80-Core Processor",
+    "logical_processors": 4,
+    "memory_gib": 16,
+    "graphics": [
+     "llvmpipe (LLVM 22.1.2, 256 bits)"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "3ae5c832c0d23e90ab3cbf7863a1b1a0b452e0032688ff6efd037a61348a2a03"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 43.15,
+     "best_rival": 60.35,
+     "rival": "CopyQ",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "open_ms",
+     "clept": 23.62,
+     "best_rival": 110.58000000000001,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "search_ms",
+     "clept": 21.23,
+     "best_rival": 29.78,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 1.8359375,
+     "best_rival": 8.72265625,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 2.2265625,
+     "best_rival": 8.734375,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 7762140,
+     "best_rival": 9790088,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 21200652,
+     "best_rival": 24788378,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-linux-x86_64.tar.xz",
+      "bytes": 7762140,
+      "sha256": "7e8242ff6280e638290b71847ab0a8206b348615ca61e4d1dcc18c13fc824107"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 43.15,
+      "open_ms": 23.62,
+      "search_ms": 21.23,
+      "idle_mib": 1.8359375,
+      "used_mib": 2.2265625,
+      "download_bytes": 7762140,
+      "installed_bytes": 21200652
+     },
+     "trials": {
+      "floor_ms": [
+       19.38,
+       18.24,
+       22.04,
+       18.28,
+       19.11,
+       21.81,
+       18.27,
+       18.1,
+       19.42,
+       22.63,
+       18.38,
+       21.32,
+       18.67,
+       18.99,
+       21.85,
+       18.44,
+       18.82,
+       18.8,
+       19.12,
+       19.59,
+       19.66
+      ],
+      "open_ms": [
+       43.15,
+       25.43,
+       21.51,
+       20.99,
+       25.28,
+       23.46,
+       25.47,
+       23.03,
+       24.48,
+       22.04,
+       23.81,
+       22.45,
+       25.51,
+       25.04,
+       24.13,
+       24.54,
+       22.72,
+       22.44,
+       22.59,
+       20.31,
+       23.78
+      ],
+      "search_ms": [
+       21.23,
+       22.05,
+       21.36,
+       19.91,
+       19.53,
+       22.07,
+       21.55,
+       22.3,
+       20.56,
+       19.2,
+       18.59
+      ],
+      "idle_mib": [
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375,
+       1.8359375
+      ],
+      "used_mib": [
+       2.2265625,
+       2.2265625,
+       2.2265625,
+       2.2265625,
+       2.2265625,
+       2.2265625
+      ]
+     }
+    },
+    {
+     "tool": "ClipboardX",
+     "version": "0.8.24",
+     "package": {
+      "file": "clipboardx-linux-x86_64.tar.gz",
+      "bytes": 29336082,
+      "sha256": "5db1f451ef34cb1136012655b35dbb55f1a68ea55317c4e84a6508f3fc8dddbc"
+     },
+     "changed_settings": [
+      "No update by itself.",
+      "It starts with --silent, its own option for a start without a window.",
+      "Open in the centre and hide on blur instead of docking a strip on the right."
+     ],
+     "metrics": {
+      "open_first_ms": 145.19,
+      "open_ms": 135.74,
+      "search_ms": 99.0,
+      "idle_mib": 8.72265625,
+      "used_mib": 8.734375,
+      "download_bytes": 29336082,
+      "installed_bytes": 77711864
+     },
+     "trials": {
+      "floor_ms": [
+       20.32,
+       19.06,
+       19.43,
+       19.31,
+       23.7,
+       19.42,
+       20.98,
+       20.77,
+       20.89,
+       18.35,
+       19.16,
+       19.44,
+       19.76,
+       20.44,
+       21.6,
+       19.93,
+       20.48,
+       20.48,
+       20.68,
+       21.11,
+       21.55
+      ],
+      "open_ms": [
+       145.19,
+       145.44,
+       94.61,
+       141.5,
+       130.2,
+       123.61,
+       132.13,
+       158.53,
+       144.38,
+       126.35,
+       136.31,
+       151.36,
+       120.65,
+       134.33,
+       135.17,
+       147.25,
+       117.25,
+       137.54,
+       169.9,
+       121.86,
+       169.98
+      ],
+      "search_ms": [
+       111.21,
+       105.69,
+       102.45,
+       93.27,
+       99.0,
+       102.23,
+       89.43,
+       94.59,
+       104.14,
+       94.28,
+       98.38
+      ],
+      "idle_mib": [
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625,
+       8.72265625
+      ],
+      "used_mib": [
+       8.734375,
+       8.734375,
+       8.734375,
+       8.734375,
+       8.734375,
+       8.734375
+      ]
+     }
+    },
+    {
+     "tool": "CopyQ",
+     "version": "17.0.0",
+     "package": {
+      "file": "CopyQ-17.0.0-x86_64.AppImage",
+      "bytes": 46053880,
+      "sha256": "b63fb78eed3300af61ce2db7bf537bf12160ef86c7122147fc1c3cceb826c0d1"
+     },
+     "changed_settings": [
+      "CopyQ has no shortcut until its user picks one. Ctrl+Shift+F10 is given to its own command \"Show/hide main window\".",
+      "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+      "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended."
+     ],
+     "metrics": {
+      "open_first_ms": 60.35,
+      "open_ms": 203.60500000000002,
+      "search_ms": 207.38,
+      "idle_mib": 28.15234375,
+      "used_mib": 32.640625,
+      "download_bytes": 46053880,
+      "installed_bytes": 132526492
+     },
+     "trials": {
+      "floor_ms": [
+       22.33,
+       18.35,
+       18.29,
+       21.04,
+       18.14,
+       17.7,
+       21.0,
+       22.59,
+       18.24,
+       17.93,
+       18.14,
+       20.93,
+       18.32,
+       18.56,
+       18.3,
+       18.79,
+       19.12,
+       18.54,
+       18.77,
+       18.36,
+       18.87
+      ],
+      "open_ms": [
+       60.35,
+       209.91,
+       203.46,
+       200.45,
+       207.92,
+       206.25,
+       205.93,
+       203.72,
+       204.47,
+       206.21,
+       201.76,
+       201.04,
+       202.57,
+       202.47,
+       206.28,
+       203.49,
+       202.67,
+       196.35,
+       208.28,
+       207.71,
+       200.03
+      ],
+      "search_ms": [
+       224.4,
+       203.28,
+       222.25,
+       226.57,
+       204.44,
+       206.69,
+       223.04,
+       207.38,
+       205.54,
+       222.87,
+       206.78
+      ],
+      "idle_mib": [
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375,
+       28.15234375
+      ],
+      "used_mib": [
+       32.640625,
+       32.640625,
+       32.640625,
+       32.640625,
+       32.640625,
+       32.640625
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-linux-x64.deb",
+      "bytes": 9790088,
+      "sha256": "fb2cd3ca73350ded4e1fccf47e71c8c45af81abd3e60ce085600c2169ac76eb1"
+     },
+     "changed_settings": [
+      "Nothing. It has no limit by default."
+     ],
+     "metrics": {
+      "open_first_ms": 860.44,
+      "open_ms": 166.995,
+      "search_ms": 162.9,
+      "idle_mib": 103.90625,
+      "used_mib": 198.07421875,
+      "download_bytes": 9790088,
+      "installed_bytes": 24788378
+     },
+     "trials": {
+      "floor_ms": [
+       22.25,
+       19.42,
+       18.28,
+       20.33,
+       19.03,
+       19.29,
+       19.73,
+       20.22,
+       21.06,
+       20.65,
+       19.53,
+       19.55,
+       20.62,
+       20.6,
+       19.51,
+       18.95,
+       23.5,
+       20.9,
+       19.12,
+       19.67,
+       19.16
+      ],
+      "open_ms": [
+       860.44,
+       153.09,
+       171.95,
+       172.85,
+       154.25,
+       154.79,
+       177.19,
+       160.71,
+       167.77,
+       155.98,
+       166.22,
+       170.49,
+       168.68,
+       170.25,
+       176.03,
+       163.7,
+       172.12,
+       173.59,
+       163.32,
+       161.24,
+       158.99
+      ],
+      "search_ms": [
+       166.46,
+       171.65,
+       150.18,
+       162.9,
+       153.43,
+       169.1,
+       151.8,
+       153.74,
+       148.04,
+       171.45,
+       166.87
+      ],
+      "idle_mib": [
+       103.8984375,
+       103.8984375,
+       103.90234375,
+       103.91015625,
+       103.9140625,
+       103.93359375,
+       103.93359375,
+       103.9375,
+       103.9375,
+       102.8828125,
+       102.8828125,
+       102.88671875
+      ],
+      "used_mib": [
+       198.09765625,
+       198.07421875,
+       198.07421875,
+       198.07421875,
+       198.07421875,
+       198.07421875
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-x86_64-unknown-linux-gnu.tar.xz",
+      "bytes": 10196100,
+      "sha256": "e57b1fb4fb78aaf9abe692fff73dea15aa797ff1e3acb440a6369cd9fd291302"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 222.42,
+      "open_ms": 110.58000000000001,
+      "search_ms": 29.78,
+      "idle_mib": 110.9140625,
+      "used_mib": 142.05078125,
+      "download_bytes": 10196100,
+      "installed_bytes": 37212623
+     },
+     "trials": {
+      "floor_ms": [
+       19.52,
+       22.24,
+       19.07,
+       19.5,
+       19.47,
+       18.99,
+       21.9,
+       19.11,
+       18.92,
+       18.54,
+       22.15,
+       19.06,
+       19.59,
+       19.62,
+       19.76,
+       19.74,
+       19.4,
+       20.37,
+       19.26,
+       19.14,
+       19.17
+      ],
+      "open_ms": [
+       222.42,
+       86.72,
+       93.48,
+       118.62,
+       110.48,
+       111.75,
+       116.14,
+       111.21,
+       113.73,
+       122.01,
+       96.59,
+       115.93,
+       111.18,
+       94.02,
+       110.68,
+       107.09,
+       117.13,
+       95.17,
+       103.72,
+       106.56,
+       84.4
+      ],
+      "search_ms": [
+       31.25,
+       18.19,
+       33.39,
+       18.47,
+       18.88,
+       28.64,
+       30.09,
+       34.67,
+       31.41,
+       29.78,
+       19.48
+      ],
+      "idle_mib": [
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625,
+       110.9140625
+      ],
+      "used_mib": [
+       142.05078125,
+       142.05078125,
+       142.05078125,
+       142.05078125,
+       142.05078125,
+       142.05078125
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "linux-x64-9000",
+   "platform": "linux-x64",
+   "clips": 9000,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52372100396",
+   "machine": {
+    "system": "Ubuntu 26.04.1 LTS",
+    "processor": "Intel(R) Xeon(R) 6975P-C",
+    "logical_processors": 4,
+    "memory_gib": 15,
+    "graphics": [
+     "llvmpipe (LLVM 22.1.2, 256 bits)"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "3ae5c832c0d23e90ab3cbf7863a1b1a0b452e0032688ff6efd037a61348a2a03"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 39.19,
+     "best_rival": 51.05,
+     "rival": "CopyQ",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "open_ms",
+     "clept": 19.805,
+     "best_rival": 105.955,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "search_ms",
+     "clept": 15.78,
+     "best_rival": 26.19,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 2.6171875,
+     "best_rival": 8.8984375,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 3.84765625,
+     "best_rival": 8.6015625,
+     "rival": "ClipboardX",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 7762140,
+     "best_rival": 9790088,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 21200652,
+     "best_rival": 24788378,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-linux-x86_64.tar.xz",
+      "bytes": 7762140,
+      "sha256": "7e8242ff6280e638290b71847ab0a8206b348615ca61e4d1dcc18c13fc824107"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 39.19,
+      "open_ms": 19.805,
+      "search_ms": 15.78,
+      "idle_mib": 2.6171875,
+      "used_mib": 3.84765625,
+      "download_bytes": 7762140,
+      "installed_bytes": 21200652
+     },
+     "trials": {
+      "floor_ms": [
+       18.01,
+       15.27,
+       16.4,
+       16.71,
+       17.19,
+       15.37,
+       17.44,
+       17.36,
+       17.67,
+       17.78,
+       16.64,
+       18.64,
+       16.64,
+       15.97,
+       17.69,
+       16.58,
+       19.08,
+       17.55,
+       19.25,
+       16.82,
+       15.65
+      ],
+      "open_ms": [
+       39.19,
+       20.44,
+       20.58,
+       17.93,
+       20.68,
+       17.04,
+       20.65,
+       19.81,
+       18.0,
+       18.82,
+       20.25,
+       17.46,
+       19.8,
+       19.19,
+       22.71,
+       16.57,
+       22.69,
+       21.9,
+       16.48,
+       20.26,
+       18.81
+      ],
+      "search_ms": [
+       15.87,
+       18.02,
+       15.78,
+       15.56,
+       15.75,
+       19.47,
+       17.54,
+       15.35,
+       18.33,
+       15.18,
+       15.34
+      ],
+      "idle_mib": [
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875,
+       2.6171875
+      ],
+      "used_mib": [
+       3.84765625,
+       3.84765625,
+       3.84765625,
+       3.84765625,
+       3.84765625,
+       3.84765625
+      ]
+     }
+    },
+    {
+     "tool": "ClipboardX",
+     "version": "0.8.24",
+     "package": {
+      "file": "clipboardx-linux-x86_64.tar.gz",
+      "bytes": 29336082,
+      "sha256": "5db1f451ef34cb1136012655b35dbb55f1a68ea55317c4e84a6508f3fc8dddbc"
+     },
+     "changed_settings": [
+      "No update by itself.",
+      "It starts with --silent, its own option for a start without a window.",
+      "Open in the centre and hide on blur instead of docking a strip on the right."
+     ],
+     "metrics": {
+      "open_first_ms": 137.62,
+      "open_ms": 125.0,
+      "search_ms": 93.67,
+      "idle_mib": 8.8984375,
+      "used_mib": 8.6015625,
+      "download_bytes": 29336082,
+      "installed_bytes": 77711864
+     },
+     "trials": {
+      "floor_ms": [
+       17.91,
+       15.58,
+       15.31,
+       15.16,
+       15.27,
+       17.1,
+       14.79,
+       15.74,
+       15.61,
+       14.81,
+       15.39,
+       16.0,
+       15.64,
+       15.07,
+       16.04,
+       18.21,
+       16.09,
+       16.06,
+       15.62,
+       15.94,
+       15.52
+      ],
+      "open_ms": [
+       137.62,
+       131.72,
+       104.63,
+       126.02,
+       124.24,
+       134.65,
+       114.83,
+       144.43,
+       125.62,
+       128.72,
+       132.9,
+       111.48,
+       152.09,
+       110.16,
+       151.68,
+       119.96,
+       124.34,
+       109.16,
+       124.38,
+       119.67,
+       144.08
+      ],
+      "search_ms": [
+       96.54,
+       90.81,
+       110.46,
+       101.3,
+       105.25,
+       88.02,
+       91.09,
+       92.46,
+       93.28,
+       97.16,
+       93.67
+      ],
+      "idle_mib": [
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.8984375,
+       8.90625,
+       8.90625,
+       8.90625
+      ],
+      "used_mib": [
+       8.6015625,
+       8.6015625,
+       8.6015625,
+       8.6015625,
+       8.6015625,
+       8.6015625
+      ]
+     }
+    },
+    {
+     "tool": "CopyQ",
+     "version": "17.0.0",
+     "package": {
+      "file": "CopyQ-17.0.0-x86_64.AppImage",
+      "bytes": 46053880,
+      "sha256": "b63fb78eed3300af61ce2db7bf537bf12160ef86c7122147fc1c3cceb826c0d1"
+     },
+     "changed_settings": [
+      "CopyQ has no shortcut until its user picks one. Ctrl+Shift+F10 is given to its own command \"Show/hide main window\".",
+      "prevent_screen_capture is off. It hides the window from every screen recorder, also from the timer.",
+      "It is asked to exit between the filling and the measuring, as it saves new clips only every five minutes. The others are ended."
+     ],
+     "metrics": {
+      "open_first_ms": 51.05,
+      "open_ms": 199.865,
+      "search_ms": 220.13,
+      "idle_mib": 36.12109375,
+      "used_mib": 38.31640625,
+      "download_bytes": 46053880,
+      "installed_bytes": 132526492
+     },
+     "trials": {
+      "floor_ms": [
+       20.6,
+       16.98,
+       14.93,
+       16.6,
+       16.45,
+       15.92,
+       15.06,
+       15.37,
+       15.61,
+       14.92,
+       15.85,
+       15.76,
+       15.4,
+       16.13,
+       16.47,
+       15.0,
+       15.51,
+       16.25,
+       15.45,
+       15.79,
+       15.78
+      ],
+      "open_ms": [
+       51.05,
+       199.12,
+       193.55,
+       202.68,
+       199.36,
+       204.96,
+       207.22,
+       201.69,
+       198.93,
+       189.43,
+       207.03,
+       200.37,
+       202.35,
+       194.42,
+       198.58,
+       198.24,
+       194.6,
+       200.97,
+       204.26,
+       205.35,
+       192.44
+      ],
+      "search_ms": [
+       239.24,
+       220.13,
+       216.05,
+       221.44,
+       237.48,
+       216.22,
+       215.9,
+       241.65,
+       215.64,
+       223.74,
+       217.64
+      ],
+      "idle_mib": [
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375,
+       36.12109375
+      ],
+      "used_mib": [
+       38.31640625,
+       38.31640625,
+       38.31640625,
+       38.31640625,
+       38.31640625,
+       38.31640625
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-linux-x64.deb",
+      "bytes": 9790088,
+      "sha256": "fb2cd3ca73350ded4e1fccf47e71c8c45af81abd3e60ce085600c2169ac76eb1"
+     },
+     "changed_settings": [
+      "Nothing. It has no limit by default."
+     ],
+     "metrics": {
+      "open_first_ms": 704.12,
+      "open_ms": 153.485,
+      "search_ms": 160.27,
+      "idle_mib": 106.921875,
+      "used_mib": 207.94921875,
+      "download_bytes": 9790088,
+      "installed_bytes": 24788378
+     },
+     "trials": {
+      "floor_ms": [
+       20.05,
+       17.94,
+       18.79,
+       18.99,
+       18.18,
+       17.01,
+       17.83,
+       17.12,
+       17.26,
+       16.22,
+       19.39,
+       17.94,
+       18.06,
+       18.6,
+       18.97,
+       16.83,
+       18.07,
+       16.41,
+       16.58,
+       17.4,
+       16.99
+      ],
+      "open_ms": [
+       704.12,
+       155.32,
+       151.28,
+       151.43,
+       148.49,
+       139.62,
+       152.33,
+       160.47,
+       142.54,
+       162.85,
+       136.73,
+       161.16,
+       145.22,
+       155.12,
+       162.31,
+       147.15,
+       156.84,
+       150.33,
+       154.64,
+       158.88,
+       156.66
+      ],
+      "search_ms": [
+       160.99,
+       162.69,
+       150.2,
+       160.27,
+       149.52,
+       150.02,
+       155.07,
+       148.3,
+       164.48,
+       164.16,
+       168.61
+      ],
+      "idle_mib": [
+       106.91796875,
+       106.921875,
+       106.921875,
+       106.921875,
+       106.921875,
+       106.92578125,
+       106.92578125,
+       106.92578125,
+       106.9296875,
+       106.4140625,
+       106.41796875,
+       106.41796875
+      ],
+      "used_mib": [
+       207.953125,
+       207.94921875,
+       207.94921875,
+       207.94921875,
+       207.94921875,
+       207.94921875
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-x86_64-unknown-linux-gnu.tar.xz",
+      "bytes": 10196100,
+      "sha256": "e57b1fb4fb78aaf9abe692fff73dea15aa797ff1e3acb440a6369cd9fd291302"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 197.05,
+      "open_ms": 105.955,
+      "search_ms": 26.19,
+      "idle_mib": 113.71484375,
+      "used_mib": 145.765625,
+      "download_bytes": 10196100,
+      "installed_bytes": 37212623
+     },
+     "trials": {
+      "floor_ms": [
+       18.28,
+       17.58,
+       17.75,
+       16.64,
+       14.96,
+       16.27,
+       17.19,
+       16.66,
+       17.21,
+       19.06,
+       17.13,
+       17.78,
+       16.16,
+       17.58,
+       16.87,
+       16.62,
+       17.0,
+       16.86,
+       15.77,
+       16.67,
+       17.22
+      ],
+      "open_ms": [
+       197.05,
+       93.25,
+       110.3,
+       103.79,
+       104.46,
+       101.13,
+       119.83,
+       91.34,
+       117.2,
+       114.44,
+       130.04,
+       116.34,
+       122.1,
+       91.03,
+       116.72,
+       119.85,
+       104.29,
+       82.45,
+       107.45,
+       96.13,
+       91.93
+      ],
+      "search_ms": [
+       27.18,
+       35.6,
+       18.06,
+       29.8,
+       26.6,
+       17.12,
+       18.9,
+       18.82,
+       26.25,
+       18.06,
+       26.19
+      ],
+      "idle_mib": [
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375,
+       113.71484375
+      ],
+      "used_mib": [
+       145.765625,
+       145.765625,
+       145.765625,
+       145.765625,
+       145.765625,
+       145.765625
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "linux-arm64-500",
+   "platform": "linux-arm64",
+   "clips": 500,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52372144947",
+   "machine": {
+    "system": "Ubuntu 24.04.5 LTS",
+    "processor": "Neoverse-N2",
+    "logical_processors": 4,
+    "memory_gib": 16,
+    "graphics": [
+     "llvmpipe (LLVM 20.1.2, 128 bits)"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "3ae5c832c0d23e90ab3cbf7863a1b1a0b452e0032688ff6efd037a61348a2a03"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 43.63,
+     "best_rival": 436.99,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "open_ms",
+     "clept": 21.905,
+     "best_rival": 105.38,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "search_ms",
+     "clept": 16.33,
+     "best_rival": 16.04,
+     "rival": "Ropy",
+     "clept_is_lower": false
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 1.69921875,
+     "best_rival": 122.10546875,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 2.13671875,
+     "best_rival": 156.20703125,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 7067348,
+     "best_rival": 8943646,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 17441396,
+     "best_rival": 23141786,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-linux-aarch64.tar.xz",
+      "bytes": 7067348,
+      "sha256": "ffcbffe37751f3dbbf58920e2076f23ee3087e302f59cd8802da9b9a09dcf80e"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 43.63,
+      "open_ms": 21.905,
+      "search_ms": 16.33,
+      "idle_mib": 1.69921875,
+      "used_mib": 2.13671875,
+      "download_bytes": 7067348,
+      "installed_bytes": 17441396
+     },
+     "trials": {
+      "floor_ms": [
+       22.94,
+       18.7,
+       17.74,
+       18.18,
+       17.81,
+       17.73,
+       18.21,
+       18.38,
+       17.9,
+       17.99,
+       17.29,
+       17.37,
+       17.81,
+       18.17,
+       17.74,
+       17.23,
+       17.58,
+       17.62,
+       17.05,
+       17.2,
+       16.61
+      ],
+      "open_ms": [
+       43.63,
+       17.99,
+       22.31,
+       20.86,
+       20.8,
+       17.64,
+       18.24,
+       20.23,
+       22.11,
+       22.53,
+       23.4,
+       23.3,
+       22.51,
+       18.03,
+       22.31,
+       22.82,
+       17.42,
+       22.13,
+       21.7,
+       18.2,
+       22.61
+      ],
+      "search_ms": [
+       16.15,
+       16.33,
+       15.73,
+       16.83,
+       15.98,
+       16.59,
+       15.93,
+       16.61,
+       16.76,
+       17.24,
+       16.18
+      ],
+      "idle_mib": [
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875,
+       1.69921875
+      ],
+      "used_mib": [
+       2.13671875,
+       2.13671875,
+       2.13671875,
+       2.13671875,
+       2.13671875,
+       2.13671875
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-linux-arm64.deb",
+      "bytes": 8943646,
+      "sha256": "f776486a87237c71edb2b15fd543fae5c6232cbfdca3cfef296a173afdcd8228"
+     },
+     "changed_settings": [
+      "Nothing. It has no limit by default."
+     ],
+     "metrics": {
+      "open_first_ms": 680.98,
+      "open_ms": 149.89499999999998,
+      "search_ms": 160.64,
+      "idle_mib": 141.55078125,
+      "used_mib": 202.1484375,
+      "download_bytes": 8943646,
+      "installed_bytes": 23141786
+     },
+     "trials": {
+      "floor_ms": [
+       25.3,
+       8.47,
+       15.74,
+       16.89,
+       16.96,
+       16.18,
+       17.87,
+       17.42,
+       17.49,
+       18.17,
+       17.17,
+       18.19,
+       8.74,
+       17.71,
+       17.57,
+       15.72,
+       17.61,
+       16.59,
+       17.35,
+       17.87,
+       17.43
+      ],
+      "open_ms": [
+       680.98,
+       341.54,
+       162.46,
+       149.14,
+       155.26,
+       157.05,
+       149.72,
+       133.19,
+       151.13,
+       149.51,
+       170.43,
+       149.17,
+       162.81,
+       137.78,
+       149.88,
+       143.59,
+       164.19,
+       149.91,
+       152.65,
+       132.27,
+       132.66
+      ],
+      "search_ms": [
+       160.64,
+       164.74,
+       166.97,
+       162.94,
+       147.02,
+       154.06,
+       146.39,
+       163.78,
+       153.42,
+       164.03,
+       159.48
+      ],
+      "idle_mib": [
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125,
+       141.55078125
+      ],
+      "used_mib": [
+       202.1484375,
+       202.1484375,
+       202.1484375,
+       202.1484375,
+       202.1484375,
+       202.1484375
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-aarch64-unknown-linux-gnu.tar.xz",
+      "bytes": 9035288,
+      "sha256": "20ccce7abfc5942ceeaa46da8a0b236314bc1e2720d03625f02156ac43cce1f0"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 436.99,
+      "open_ms": 105.38,
+      "search_ms": 16.04,
+      "idle_mib": 122.10546875,
+      "used_mib": 156.20703125,
+      "download_bytes": 9035288,
+      "installed_bytes": 32084759
+     },
+     "trials": {
+      "floor_ms": [
+       18.83,
+       8.94,
+       18.05,
+       17.96,
+       17.43,
+       18.25,
+       18.29,
+       18.34,
+       19.01,
+       18.45,
+       17.55,
+       18.22,
+       22.14,
+       17.98,
+       18.1,
+       18.22,
+       17.05,
+       18.82,
+       18.17,
+       17.4,
+       18.79
+      ],
+      "open_ms": [
+       436.99,
+       89.57,
+       95.77,
+       98.39,
+       91.63,
+       101.68,
+       109.28,
+       108.44,
+       125.7,
+       94.0,
+       105.42,
+       105.34,
+       102.56,
+       89.44,
+       94.54,
+       108.83,
+       108.91,
+       116.42,
+       110.21,
+       109.98,
+       109.25
+      ],
+      "search_ms": [
+       16.39,
+       15.27,
+       25.72,
+       25.69,
+       15.64,
+       15.77,
+       15.3,
+       33.95,
+       16.04,
+       15.18,
+       25.26
+      ],
+      "idle_mib": [
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875,
+       122.10546875
+      ],
+      "used_mib": [
+       156.20703125,
+       156.20703125,
+       156.20703125,
+       156.20703125,
+       156.20703125,
+       156.20703125
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "linux-arm64-9000",
+   "platform": "linux-arm64",
+   "clips": 9000,
+   "compared": true,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52372100396",
+   "machine": {
+    "system": "Ubuntu 24.04.5 LTS",
+    "processor": "Neoverse-N2",
+    "logical_processors": 4,
+    "memory_gib": 16,
+    "graphics": [
+     "llvmpipe (LLVM 20.1.2, 128 bits)"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "3ae5c832c0d23e90ab3cbf7863a1b1a0b452e0032688ff6efd037a61348a2a03"
+   },
+   "comparison": [
+    {
+     "metric": "open_first_ms",
+     "clept": 44.47,
+     "best_rival": 412.24,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "open_ms",
+     "clept": 18.854999999999997,
+     "best_rival": 105.715,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "search_ms",
+     "clept": 15.58,
+     "best_rival": 24.64,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "idle_mib",
+     "clept": 2.48046875,
+     "best_rival": 124.23828125,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "used_mib",
+     "clept": 3.71875,
+     "best_rival": 156.69921875,
+     "rival": "Ropy",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "download_bytes",
+     "clept": 7067348,
+     "best_rival": 8943646,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    },
+    {
+     "metric": "installed_bytes",
+     "clept": 17441396,
+     "best_rival": 23141786,
+     "rival": "EcoPaste",
+     "clept_is_lower": true
+    }
+   ],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-linux-aarch64.tar.xz",
+      "bytes": 7067348,
+      "sha256": "ffcbffe37751f3dbbf58920e2076f23ee3087e302f59cd8802da9b9a09dcf80e"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 44.47,
+      "open_ms": 18.854999999999997,
+      "search_ms": 15.58,
+      "idle_mib": 2.48046875,
+      "used_mib": 3.71875,
+      "download_bytes": 7067348,
+      "installed_bytes": 17441396
+     },
+     "trials": {
+      "floor_ms": [
+       26.66,
+       17.2,
+       17.29,
+       15.94,
+       16.23,
+       15.95,
+       16.12,
+       17.15,
+       16.86,
+       8.96,
+       17.26,
+       16.05,
+       16.41,
+       15.88,
+       15.89,
+       17.73,
+       18.01,
+       16.45,
+       17.32,
+       17.46,
+       17.36
+      ],
+      "open_ms": [
+       44.47,
+       18.65,
+       22.88,
+       24.27,
+       22.67,
+       17.73,
+       26.66,
+       17.95,
+       19.16,
+       26.54,
+       19.06,
+       18.5,
+       17.77,
+       19.19,
+       19.39,
+       18.33,
+       17.44,
+       16.38,
+       17.87,
+       17.2,
+       30.59
+      ],
+      "search_ms": [
+       15.27,
+       15.21,
+       16.19,
+       15.58,
+       17.14,
+       14.83,
+       16.43,
+       15.52,
+       16.0,
+       15.31,
+       15.88
+      ],
+      "idle_mib": [
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875,
+       2.48046875
+      ],
+      "used_mib": [
+       3.71875,
+       3.71875,
+       3.71875,
+       3.71875,
+       3.71875,
+       3.71875
+      ]
+     }
+    },
+    {
+     "tool": "EcoPaste",
+     "version": "2.3.0",
+     "package": {
+      "file": "ecopaste-2.3.0-linux-arm64.deb",
+      "bytes": 8943646,
+      "sha256": "f776486a87237c71edb2b15fd543fae5c6232cbfdca3cfef296a173afdcd8228"
+     },
+     "changed_settings": [
+      "Nothing. It has no limit by default."
+     ],
+     "metrics": {
+      "open_first_ms": 954.96,
+      "open_ms": 144.79500000000002,
+      "search_ms": 160.51,
+      "idle_mib": 143.94921875,
+      "used_mib": 205.10546875,
+      "download_bytes": 8943646,
+      "installed_bytes": 23141786
+     },
+     "trials": {
+      "floor_ms": [
+       22.76,
+       16.17,
+       16.39,
+       16.59,
+       15.74,
+       16.26,
+       16.44,
+       16.24,
+       16.47,
+       16.64,
+       7.85,
+       16.15,
+       16.56,
+       16.26,
+       16.09,
+       16.18,
+       18.33,
+       17.16,
+       16.13,
+       16.03,
+       16.77
+      ],
+      "open_ms": [
+       954.96,
+       158.08,
+       147.56,
+       138.57,
+       149.45,
+       138.66,
+       149.59,
+       161.99,
+       131.99,
+       136.89,
+       140.58,
+       134.07,
+       153.91,
+       176.18,
+       144.55,
+       143.59,
+       145.04,
+       141.33,
+       136.12,
+       168.75,
+       161.35
+      ],
+      "search_ms": [
+       161.31,
+       153.9,
+       162.22,
+       161.94,
+       159.83,
+       165.56,
+       154.54,
+       166.17,
+       160.49,
+       155.69,
+       160.51
+      ],
+      "idle_mib": [
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.94921875,
+       143.28515625,
+       143.28515625,
+       143.28515625
+      ],
+      "used_mib": [
+       205.10546875,
+       205.10546875,
+       205.10546875,
+       205.10546875,
+       205.10546875,
+       205.10546875
+      ]
+     }
+    },
+    {
+     "tool": "Ropy",
+     "version": "0.8.1",
+     "package": {
+      "file": "ropy-aarch64-unknown-linux-gnu.tar.xz",
+      "bytes": 9035288,
+      "sha256": "20ccce7abfc5942ceeaa46da8a0b236314bc1e2720d03625f02156ac43cce1f0"
+     },
+     "changed_settings": [
+      "No update check."
+     ],
+     "metrics": {
+      "open_first_ms": 412.24,
+      "open_ms": 105.715,
+      "search_ms": 24.64,
+      "idle_mib": 124.23828125,
+      "used_mib": 156.69921875,
+      "download_bytes": 9035288,
+      "installed_bytes": 32084759
+     },
+     "trials": {
+      "floor_ms": [
+       18.36,
+       16.69,
+       17.95,
+       17.65,
+       18.21,
+       17.62,
+       8.95,
+       16.57,
+       17.05,
+       18.01,
+       17.97,
+       17.06,
+       17.02,
+       16.74,
+       18.29,
+       18.16,
+       18.31,
+       18.05,
+       18.03,
+       18.08,
+       17.91
+      ],
+      "open_ms": [
+       412.24,
+       93.17,
+       90.91,
+       107.65,
+       96.9,
+       89.42,
+       90.85,
+       103.78,
+       119.78,
+       120.67,
+       90.4,
+       100.11,
+       115.43,
+       109.47,
+       108.43,
+       89.65,
+       123.87,
+       111.17,
+       125.59,
+       108.86,
+       94.84
+      ],
+      "search_ms": [
+       35.46,
+       24.9,
+       24.46,
+       25.44,
+       24.17,
+       24.19,
+       34.89,
+       24.92,
+       24.58,
+       16.42,
+       24.64
+      ],
+      "idle_mib": [
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125,
+       124.23828125
+      ],
+      "used_mib": [
+       156.69921875,
+       156.69921875,
+       156.69921875,
+       156.69921875,
+       156.69921875,
+       156.69921875
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "linux-x64-500-not-compared",
+   "platform": "linux-x64",
+   "clips": 500,
+   "compared": false,
+   "clept_run": "https://github.com/Microck/clept/actions/runs/52372144947",
+   "machine": {
+    "system": "Ubuntu 26.04.1 LTS",
+    "processor": "Intel(R) Xeon(R) 6975P-C",
+    "logical_processors": 4,
+    "memory_gib": 15,
+    "graphics": [
+     "llvmpipe (LLVM 22.1.2, 256 bits)"
+    ],
+    "display": {
+     "width": 1920,
+     "height": 1080
+    },
+    "timer_sources_sha256": "3ae5c832c0d23e90ab3cbf7863a1b1a0b452e0032688ff6efd037a61348a2a03"
+   },
+   "comparison": [],
+   "results": [
+    {
+     "tool": "Clept",
+     "version": null,
+     "package": {
+      "file": "clept-0.1.1-linux-x86_64.tar.xz",
+      "bytes": 7762140,
+      "sha256": "7e8242ff6280e638290b71847ab0a8206b348615ca61e4d1dcc18c13fc824107"
+     },
+     "changed_settings": [
+      "The size limit is 2,000 MB instead of 200, so that the pictures of the long history fit.",
+      "The settings file exists before the first start, so the window of the first start does not open."
+     ],
+     "metrics": {
+      "open_first_ms": 55.04,
+      "open_ms": 18.325,
+      "search_ms": 15.28,
+      "idle_mib": 1.828125,
+      "used_mib": 2.22265625,
+      "download_bytes": 7762140,
+      "installed_bytes": 21200652
+     },
+     "trials": {
+      "floor_ms": [
+       21.52,
+       16.83,
+       16.24,
+       17.42,
+       15.25,
+       15.46,
+       17.4,
+       15.55,
+       15.12,
+       15.91,
+       15.22,
+       15.76,
+       15.57,
+       15.6,
+       17.52,
+       15.47,
+       14.85,
+       15.22,
+       15.77,
+       15.0,
+       15.2
+      ],
+      "open_ms": [
+       55.04,
+       23.15,
+       16.16,
+       20.41,
+       19.0,
+       20.63,
+       17.65,
+       17.2,
+       19.0,
+       16.9,
+       19.5,
+       17.41,
+       20.91,
+       16.31,
+       16.69,
+       20.86,
+       19.43,
+       16.53,
+       15.72,
+       16.06,
+       20.39
+      ],
+      "search_ms": [
+       14.93,
+       15.19,
+       14.83,
+       14.64,
+       15.27,
+       15.31,
+       16.38,
+       19.86,
+       17.08,
+       18.22,
+       15.28
+      ],
+      "idle_mib": [
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125,
+       1.828125
+      ],
+      "used_mib": [
+       2.22265625,
+       2.22265625,
+       2.22265625,
+       2.22265625,
+       2.22265625,
+       2.22265625
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

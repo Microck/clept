@@ -797,6 +797,238 @@ button:disabled {
   color: var(--docs-muted);
 }
 
+/* ---------------- Benchmarks, components/site/benchmark-*.tsx ---------------- */
+
+.docs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.docs-tabs button {
+  min-height: 1.75rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--docs-line);
+  border-radius: 1rem;
+  background: var(--surface-bg);
+  color: var(--docs-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.docs-tabs button:hover {
+  background: var(--surface-raised);
+  color: var(--heading-color);
+}
+
+.docs-tabs button[aria-pressed="true"] {
+  background: var(--surface-elevated);
+  border-color: var(--accent-border);
+  color: var(--heading-color);
+}
+
+.race-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+}
+
+.race-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.race-speed-group {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--docs-border);
+  border-radius: 0.375rem;
+  background: var(--surface-bg);
+}
+
+.race-speed-btn {
+  min-height: 1.5rem;
+  padding: 0 0.5rem;
+  border-radius: 0.25rem;
+  font-family: var(--docs-mono);
+  font-size: 0.6875rem;
+  color: var(--docs-muted);
+}
+
+.race-speed-btn[aria-pressed="true"] {
+  background: var(--surface-elevated);
+  color: var(--heading-color);
+}
+
+.race-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  /* Wide enough for both labels, so the row stays still. */
+  min-width: 6.5rem;
+  min-height: 1.75rem;
+  border-radius: 0.4375rem;
+  background: var(--primary-top);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.article ul.race-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: var(--docs-space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.article .race-list .race-row {
+  display: grid;
+  grid-template-columns: 7rem 1fr 4.75rem 6.5rem;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: var(--docs-caption-size);
+  line-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.race-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+
+.race-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #6a6a76;
+  transform-origin: left center;
+}
+
+.race-ms,
+.race-idle {
+  font-family: var(--docs-mono);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.race-idle {
+  color: var(--docs-subtle);
+}
+
+.race-row.is-clept .race-fill {
+  background: var(--hyperlink-color);
+}
+
+.race-row.is-clept .race-ms {
+  color: var(--hyperlink-color);
+}
+
+@media (max-width: 540px) {
+  .article .race-list .race-row {
+    grid-template-columns: 6.5rem 1fr 4.75rem;
+  }
+
+  .race-idle {
+    display: none;
+  }
+
+  .race-actions {
+    margin-left: 0;
+  }
+}
+
+/* The race is only motion. The bars and the numbers stay. */
+@media (prefers-reduced-motion: reduce) {
+  .race-actions {
+    display: none;
+  }
+}
+
+.tool-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
+.tool-cell img {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.tool-version {
+  font-size: 0.6875rem;
+  color: var(--docs-muted);
+}
+
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  min-height: 1.5rem;
+  font-size: inherit;
+  font-weight: 500;
+  color: var(--docs-muted);
+}
+
+.sort-btn:hover,
+[aria-sort] .sort-btn {
+  color: var(--heading-color);
+}
+
+.docs-reference-table .row-clept td {
+  background: var(--accent-soft);
+  color: var(--heading-color);
+}
+
+.docs-reference-table .cell-best,
+.docs-reference-table .row-clept .cell-best {
+  color: var(--hyperlink-color);
+  font-weight: 600;
+}
+
+.docs-reference-table .nowrap {
+  white-space: nowrap;
+}
+
+.outcome-table th {
+  white-space: normal;
+}
+
+/* Colour alone does not tell a link from the text around it. */
+.article-benchmarks p a,
+.article-benchmarks td a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.metric-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  gap: var(--docs-space-3) var(--docs-space-4);
+  margin-top: var(--docs-space-3);
+  font-size: var(--docs-small-size);
+  line-height: var(--docs-small-leading);
+}
+
+.metric-list dt {
+  color: var(--docs-muted);
+}
+
+.metric-list dd {
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------------- The list to try, components/site/list-demo.tsx ---------------- */
 
 /* The list hangs under the text cursor of the note, as it does in Windows. The height is fixed, so
