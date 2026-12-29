@@ -68,6 +68,191 @@ defaults:
     shell: pwsh
 
 jobs:
+  mac-park:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - name: Apply diagnostics on this disposable machine only
+        run: git apply .github/mac-park.patch
+      - run: scripts/build-core.sh
+      - name: Build the ad-hoc diagnostic application
+        run: |
+          set -euo pipefail
+          scripts/bundle-macos.sh
+          mkdir package
+          cp target/clept-*-macos-arm64.dmg package/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-park-app
+          path: package
+          if-no-files-found: error
+          retention-days: 1
+
+  mac-park-tests:
+    needs: mac-park
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
+          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
+          mkdir -p blood
+          tar xzf blood.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+      - run: pipx install dmgbuild==1.6.7
+      - name: Apply diagnostics on this disposable machine only
+        run: git apply .github/mac-park.patch
+      - run: scripts/build-core.sh
+      - name: Build the ad-hoc diagnostic application
+        run: |
+          set -euo pipefail
+          scripts/bundle-macos.sh
+          mkdir package
+          cp target/clept-*-macos-arm64.dmg package/
+      - name: Use the parked panel in the real desktop tests
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          chain="$RUNNER_TEMP/clept-tests.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$chain"
+          trap 'security delete-keychain "$chain"' EXIT
+          security unlock-keychain -p "$password" "$chain"
+          security list-keychains -d user -s "$chain"
+          security default-keychain -d user -s "$chain"
+          for park in 0 1 2; do
+            CLEPT_PARK=$park cargo test --release --locked --test macos -- --ignored --test-threads=1 2>&1 | tee "tests-$park.log" || true
+          done
+          cp tests-*.log package/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mac-park-tests
+          path: package
+          if-no-files-found: error
+          retention-days: 1
+
+  parked-mac:
+    needs: mac-park
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { vm: 0, order: '[2, 0, 1]' }
+          - { vm: 1, order: '[0, 1, 2]' }
+          - { vm: 2, order: '[1, 0, 2]' }
+          - { vm: 3, order: '[0, 1, 2]' }
+          - { vm: 4, order: '[0, 2, 1]' }
+          - { vm: 5, order: '[0, 2, 1]' }
+          - { vm: 6, order: '[2, 1, 0]' }
+          - { vm: 7, order: '[2, 0, 1]' }
+          - { vm: 8, order: '[1, 0, 2]' }
+          - { vm: 9, order: '[1, 2, 0]' }
+          - { vm: 10, order: '[1, 2, 0]' }
+          - { vm: 11, order: '[2, 1, 0]' }
+    env:
+      ORDER: ${{ matrix.order }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mac-park-app
+          path: package
+      - run: rustup toolchain install
+      - name: Build the unchanged timer
+        run: |
+          set -euo pipefail
+          cd bench/desktop
+          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
+          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
+          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
+          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
+      - name: Compare a parked panel with one ordered out, unranked
+        run: |
+          set -euo pipefail
+          PYTHONPATH=bench/desktop:bench caffeinate -di python3 -u - <<'PY'
+          """Unranked. One new machine runs the unchanged driver's whole cycle once for each way to close the panel."""
+          import json, os
+          from pathlib import Path
+          import measure, packages
+
+          target = "macos-arm64"
+          order = json.loads(os.environ["ORDER"])
+          apps = packages.runner(target)
+          assert all(packages.permissions().values())
+          apps.mkdir()
+          pkg = packages.install("clept", {"commit": os.environ["GITHUB_SHA"]}, apps)
+          machine = measure.machine(target)
+          settings = measure.settings
+
+
+          def switched(*args):
+              tool, items, steps, env = settings(*args)
+              env["CLEPT_PARK"] = str(arm)
+              return tool, items, steps, env
+
+
+          measure.settings = switched
+          root = Path("evidence")
+          root.mkdir()
+          (root / "plan.json").write_text(json.dumps({"order": order, "machine": machine}))
+          for arm in order:
+              print("Unranked arm", arm, flush=True)
+              measure.EVIDENCE = root / str(arm)
+              measure.EVIDENCE.mkdir()
+              (measure.EVIDENCE / "clept.json").write_text(json.dumps(pkg))
+              measure.exercise(apps, "clept", 500, machine, False)
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: mac-park-${{ matrix.vm }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +297,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
