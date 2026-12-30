@@ -74,6 +74,34 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+      # Temporary: the script of fba321b38f83 packs the binaries of this build again, as the control.
+      - name: Pack the same binaries with the former setting
+        if: ${{ inputs.package_only }}
+        shell: pwsh
+        run: |
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;C:\Program Files\7-Zip"
+          $binaries = 'clept.exe', 'clept-window.exe' | ForEach-Object { "target/x86_64-pc-windows-msvc/release/$_" }
+          $before = (Get-FileHash $binaries).Hash
+          New-Item -ItemType Directory study | Out-Null
+          Move-Item dist study/new
+          $script = (Get-Content -Raw scripts/package-windows.ps1).Replace(
+            '-m1=LZMA:d=64m:fb=273:lc=8', '-m1=LZMA2:d=64m:fb=273:lc=4')
+          Set-Content control.ps1 $script -NoNewline
+          if ((Get-FileHash control.ps1).Hash -ne '36853d480ac58d048961c143e6a93387003717a0ea2bbe4de861e3d626fa6112') {
+            throw 'The control is not the script of fba321b38f83'
+          }
+          ./control.ps1
+          Move-Item dist study/old
+          if (Compare-Object $before (Get-FileHash $binaries).Hash -SyncWindow 0) { throw 'The binaries changed' }
+          $before
+          Get-ChildItem study -Recurse -File | Select-Object FullName, Length
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ inputs.package_only }}
+        with:
+          name: setup-study
+          path: study
+          if-no-files-found: error
+          retention-days: 30
       - if: ${{ !inputs.package_only }}
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - if: ${{ !inputs.package_only }}
