@@ -1,244 +1,61 @@
-# Measures Clept against the stored rivals, on GitHub's own Windows machines. bench/README.md says how
-# and why.
-#
-# Every push and pull request measures Clept. By hand and with `rivals`, it measures the rivals instead,
-# for a new baseline. GitHub does not say which processor a machine will have, so that takes several.
+# Only for the branch perf/desktop, and only for one run: does held-keys Ctrl+V reach another program on X11?
+# .github/held-keys/contract.md says what counts. It takes the place of the workflow there and is taken out again.
 name: bench
 
+# By hand only. No push and no pull request starts it.
 on:
   workflow_dispatch:
-    inputs:
-      rivals:
-        description: Measure the rivals for a new baseline, instead of Clept
-        type: boolean
-        default: false
-      machines:
-        description: With rivals, one machine for each number of this list. Each measures all rivals
-        default: '[1, 2, 3, 4]'
-      counts:
-        description: Lengths of history. 9,000 clips take about an hour for each tool
-        default: '[500]'
-      verify:
-        description: Build and test the same commit on all supported platforms
-        type: boolean
-        default: false
-      desktop_build:
-        description: Use the native artifacts of this build run ID
-        type: string
-      desktop_targets:
-        description: Native Linux and macOS packages to run
-        type: string
-        default: '["linux-x86_64","linux-aarch64","macos-arm64"]'
-      desktop_mode:
-        description: With desktop_build, inspect, check or measure Linux and macOS, or profile Windows memory
-        type: choice
-        options: [packages, check, measure, profile]
-        default: packages
-  push:
-    branches: [main]
-    paths: &paths
-      - 'src/**'
-      - 'window/**'
-      - 'core/**'
-      - 'assets/**'
-      - 'assets.rc'
-      - 'build.rs'
-      - '.cargo/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'scripts/build-core.sh'
-      - 'bench/**'
-      - '!bench/**.md'
-      - '.github/workflows/bench.yml'
-      - '.github/workflows/build.yml'
-  pull_request:
-    paths: *paths
 
 permissions:
   contents: read
 
-# Keep explicitly requested measurements, including a before-and-after pair on one branch.
-concurrency:
-  group: bench-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: pwsh
-
 jobs:
-  profile:
-    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
+  held-keys:
+    if: ${{ github.ref == 'refs/heads/perf/desktop' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
-    runs-on: windows-2025
-    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
     steps:
+      # A failure and not a skip, as a second attempt that skips all would turn a red run green.
+      - name: Only the first attempt
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Check the package source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ inputs.desktop_build }}
-        run: |
-          if ($env:BUILD -notmatch '^[0-9]+$') { throw 'Expected a run ID' }
-          $build = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD" | ConvertFrom-Json
-          if ($build.head_repository.full_name -ne $env:GITHUB_REPOSITORY -or
-              $build.head_branch -ne $env:GITHUB_REF_NAME -or $build.path -ne '.github/workflows/bench.yml' -or
-              $build.event -ne 'workflow_dispatch') { throw 'Expected a manual bench run on this branch' }
-          Write-Host "Profiling $($build.head_sha)"
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - run: cd .github/held-keys && sha256sum -c SHA256SUMS
+      - name: The shipped package, from its own run. Nothing is built here
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.desktop_build }}
-          name: bench-package
-          path: bench-package
-      - run: bench/windows/profile.ps1
-
-  desktop:
-    if: ${{ inputs.desktop_build != '' && inputs.desktop_mode != 'profile' }}
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/desktop-bench.yml
-    with:
-      build_id: ${{ inputs.desktop_build }}
-      targets: ${{ inputs.desktop_targets }}
-      mode: ${{ inputs.desktop_mode }}
-      counts: ${{ inputs.counts }}
-      rivals: ${{ inputs.rivals }}
-
-  build:
-    if: ${{ !inputs.desktop_build }}
-    uses: ./.github/workflows/build.yml
-    with:
-      package_only: ${{ !inputs.verify }}
-
-  # Everything that a measuring machine needs, the laptop of bench/windows/laptop.md too.
-  package:
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: release-windows-x64
-          path: bench-package
-      - run: rustup toolchain install
-      - run: cargo build --release --locked --manifest-path bench/timer/Cargo.toml
-      - name: Pack
+          run-id: 52823438976
+          name: origin-x11
+          path: ${{ runner.temp }}/control
+      - name: Desktop tools
         run: |
-          Copy-Item bench/timer/target/release/clept-bench.exe, bench/windows/*.ps1, bench/windows/tools.json, bench/windows/laptop.md bench-package
-          Move-Item bench-package/clept-*-windows-x64*.zip bench-package/clept.zip
-          Move-Item bench-package/clept-*-windows-x64-Setup.exe bench-package/Setup.exe
-          Get-Item bench-package/Setup.exe, bench-package/clept.zip | Format-Table Name, Length
-          [ordered]@{
-            sources_sha256 = python bench/gate.py timer bench/timer
-            rustc = rustc --version
-            exe_sha256 = (Get-FileHash bench-package/clept-bench.exe).Hash.ToLower()
-          } | ConvertTo-Json | Set-Content bench-package/timer.json
-          $env:GITHUB_SHA | Set-Content bench-package/commit.txt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xz-utils xvfb openbox dbus-x11 gnome-keyring \
+            libglib2.0-bin libxkbcommon0 libxkbcommon-x11-0 python3-xlib
+          mkdir evidence
+          dpkg-query -W xvfb openbox python3-xlib > evidence/versions.txt
+          cat evidence/versions.txt
+      - name: The 11 rounds, once
+        id: rounds
+        timeout-minutes: 8
+        run: bash .github/held-keys/run.sh "$RUNNER_TEMP/control/target/clept-0.1.1-linux-x86_64.tar.xz" evidence
+      - name: What they show
+        if: ${{ !cancelled() && steps.rounds.outcome != 'skipped' }}
+        run: |
+          tail -n 30 evidence/check.txt evidence/observer.txt || true
+          /usr/bin/python3 -I .github/held-keys/judge.py --control evidence/held.log | tee evidence/verdict.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
         with:
-          name: bench-package
-          path: bench-package
+          name: held-keys
+          path: evidence
           if-no-files-found: error
           retention-days: 7
-
-  clept:
-    if: ${{ !inputs.rivals }}
-    needs: package
-    runs-on: windows-2025
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        count: ${{ fromJSON(inputs.counts || '[500]') }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: bench-package
-          path: bench-package
-      - name: Measure Clept
-        run: |
-          bench-package/measure.ps1 -Tool clept -Count ${{ matrix.count }} -Timer bench-package -Output run `
-            -Package bench-package/Setup.exe -Commit $env:GITHUB_SHA
-      - name: Compare with the rivals
-        run: python bench/gate.py check run --commit $env:GITHUB_SHA --report run/gate-report.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        with:
-          name: clept-${{ matrix.count }}
-          path: run
-          if-no-files-found: ignore
-          overwrite: true
-          retention-days: 30
-
-  # All rivals on one machine, one after another. So a set always comes from one processor.
-  rivals:
-    if: ${{ inputs.rivals }}
-    needs: package
-    runs-on: windows-2025
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        machine: ${{ fromJSON(inputs.machines || '[1]') }}
-        count: ${{ fromJSON(inputs.counts || '[500]') }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: bench-package
-          path: bench-package
-      - name: Measure the rivals
-        env:
-          COUNT: ${{ matrix.count }}
-        run: |
-          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-          $os = Get-CimInstance Win32_OperatingSystem
-          $worker = @{
-            processor = "$($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) logical"
-            windows = "$($os.Caption) $($os.Version)"
-            count = [int]$env:COUNT
-            timer = (Get-Content bench-package/timer.json -Raw | ConvertFrom-Json).sources_sha256
-          }
-          $worker | ConvertTo-Json | Tee-Object -FilePath machine.json
-          $covered = python bench/gate.py covered machine.json
-          if ($LASTEXITCODE) { throw 'Could not check the baseline' }
-          if ($covered -eq 'true') {
-            Write-Host "Already measured all rivals on $($worker.processor) with $env:COUNT clips"
-            return
-          }
-          $roster = Get-Content bench-package/tools.json -Raw | ConvertFrom-Json
-          $failed = foreach ($tool in $roster.tools.PSObject.Properties.Name | Where-Object { $_ -ne $roster.own }) {
-            # One that fails must not cost the numbers of the others.
-            try {
-              bench-package/measure.ps1 -Tool $tool -Count $env:COUNT -Timer bench-package -Output "runs/$tool" | Out-Host
-            } catch {
-              Write-Host "::error title=$tool::$_"
-              $tool
-            }
-          }
-          $done = @(Get-ChildItem runs/*/run.json | ForEach-Object { $_.Directory.FullName })
-          if ($done) { python bench/gate.py show @done }
-          if ($failed -or $LASTEXITCODE) { throw "Not every rival was measured: $failed" }
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        with:
-          name: rivals-${{ matrix.count }}-${{ matrix.machine }}
-          path: runs
-          if-no-files-found: ignore
-          overwrite: true
-          retention-days: 30
