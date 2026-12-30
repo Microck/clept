@@ -1,0 +1,683 @@
+--- a/tests/windows.rs
++++ b/tests/windows.rs
+@@ -769,3 +769,300 @@
+     chord(&[b'V' as u16]);
+     field.expect("v");
+ }
++
++// ---- where the second of two items goes ----------------------------------------------
++//
++// Clept waits half a second between two items. The user can open the list again meanwhile, in another
++// window. Each round prints what happened, so a round that came too late does not count as a good one.
++
++/// A picture two pixels wide: red, then blue.
++fn picture() -> Vec<u8> {
++    let head = BITMAPINFOHEADER {
++        biSize: size_of::<BITMAPINFOHEADER>() as u32,
++        biWidth: 2,
++        biHeight: 1,
++        biPlanes: 1,
++        biBitCount: 32,
++        ..Default::default()
++    };
++    let mut picture = unsafe { std::slice::from_raw_parts((&raw const head).cast::<u8>(), size_of::<BITMAPINFOHEADER>()) }.to_vec();
++    picture.extend([0, 0, 255, 0, 255, 0, 0, 0]);
++    picture
++}
++
++const SECOND: &str = "the second item";
++
++/// Ctrl+V that came to a field, and what the field found on the clipboard at that moment.
++struct Paste {
++    field: isize,
++    at: Instant,
++    what: String,
++}
++
++thread_local! {
++    static PASTES: std::cell::RefCell<Vec<Paste>> = const { std::cell::RefCell::new(Vec::new()) };
++}
++
++/// What Windows does with the messages of a plain field.
++static PLAIN_FIELD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
++
++/// A plain field takes only text. With this it takes a picture too, and says when each came.
++fn takes_pictures(field: &Field) {
++    let before = unsafe { SetWindowLongPtrW(field.0, GWLP_WNDPROC, watched as *const () as isize) };
++    PLAIN_FIELD.store(before, std::sync::atomic::Ordering::Relaxed);
++}
++
++unsafe extern "system" fn watched(hwnd: HWND, message: u32, wide: WPARAM, long: LPARAM) -> LRESULT {
++    // Ctrl+V as a character. The field then asks for the text itself.
++    if message == WM_CHAR && wide == 0x16 {
++        let paste = Paste { field: hwnd as isize, at: Instant::now(), what: on_clipboard(hwnd) };
++        PASTES.with_borrow_mut(|pastes| pastes.push(paste));
++    }
++    let plain = PLAIN_FIELD.load(std::sync::atomic::Ordering::Relaxed);
++    unsafe { CallWindowProcW(std::mem::transmute::<isize, WNDPROC>(plain), hwnd, message, wide, long) }
++}
++
++/// Not with read(), which would handle other messages in the middle of this one.
++fn on_clipboard(owner: HWND) -> String {
++    let open = (0..100).any(|_| {
++        let open = unsafe { OpenClipboard(owner) } != 0;
++        if !open {
++            std::thread::sleep(Duration::from_millis(2));
++        }
++        open
++    });
++    if !open {
++        return "a clipboard that stayed busy".into();
++    }
++    let bytes = |format| unsafe {
++        let memory = GetClipboardData(format);
++        if memory.is_null() {
++            return None;
++        }
++        let start = GlobalLock(memory) as *const u8;
++        if start.is_null() {
++            return None;
++        }
++        let bytes = std::slice::from_raw_parts(start, GlobalSize(memory)).to_vec();
++        GlobalUnlock(memory);
++        Some(bytes)
++    };
++    let what = match (bytes(CF_DIB), bytes(CF_TEXT16)) {
++        (Some(dib), None) if dib.get(size_of::<BITMAPINFOHEADER>()..).is_some_and(|dots| dots.starts_with(&[0, 0, 255, 255, 255, 0, 0, 255])) => {
++            "picture".into()
++        }
++        (None, Some(text)) => {
++            let letters: Vec<u16> = text.as_chunks::<2>().0.iter().map(|&letter| u16::from_le_bytes(letter)).take_while(|&letter| letter != 0).collect();
++            String::from_utf16_lossy(&letters)
++        }
++        _ => "something else".into(),
++    };
++    unsafe { CloseClipboard() };
++    what
++}
++
++/// From `at` on this was in front, and the second item was on the clipboard or not. It changed after
++/// `after`. In milliseconds since the round began.
++struct Seen {
++    after: u128,
++    at: u128,
++    front: &'static str,
++    second: bool,
++}
++
++/// Which of the two fields is in front, or the list.
++fn in_front(a: isize, b: isize) -> &'static str {
++    let front = unsafe { GetForegroundWindow() };
++    let mut title = [0u16; 8];
++    unsafe { InternalGetWindowText(front, title.as_mut_ptr(), title.len() as i32) };
++    match front as isize {
++        front if front == a => "A",
++        front if front == b => "B",
++        _ if title.starts_with(&utf16("Clept")) => "list",
++        _ => "other",
++    }
++}
++
++/// The clock before and after what `see` does, rounded away from it.
++fn timed<T>(start: Instant, see: impl FnOnce() -> T) -> (u128, u128, T) {
++    let after = start.elapsed().as_millis();
++    let seen = see();
++    (after, start.elapsed().as_millis() + 1, seen)
++}
++
++/// Looks every millisecond until `round` is gone, also when the test stops with an error. Something that
++/// was in front for less than that goes unseen.
++fn watch(a: &Field, b: &Field, start: Instant, round: std::sync::Weak<()>) -> std::thread::JoinHandle<Vec<Seen>> {
++    let (a, b) = (a.0 as isize, b.0 as isize);
++    std::thread::spawn(move || {
++        let (mut trail, mut last): (Vec<Seen>, _) = (Vec::new(), 0);
++        while round.strong_count() > 0 {
++            // In this order: the list in front and no text yet means that the list was there first.
++            let (after, at, (front, second)) = timed(start, || (in_front(a, b), unsafe { IsClipboardFormatAvailable(CF_TEXT16) } != 0));
++            if at - last > UNSEEN || trail.last().is_none_or(|before| (before.front, before.second) != (front, second)) {
++                trail.push(Seen { after: last, at, front, second });
++            }
++            last = after;
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        trail
++    })
++}
++
++/// A moment when the test itself asked who was in front, between `after` and `at`.
++struct Look {
++    what: &'static str,
++    after: u128,
++    at: u128,
++    front: &'static str,
++}
++
++/// How long nobody may have looked. After more than that something else can have been in front meanwhile.
++const UNSEEN: u128 = 50;
++
++/// How long the list stays in milliseconds, so that both the test and the trail see it.
++const SHOWN: u64 = 20;
++
++/// Whether the second item could go to the wrong window. `field` had the keyboard at the shortcut. The trail
++/// saw the list after that and before the second item was on the clipboard. `field` was in front again
++/// before Clept stops waiting for it, and stayed. A look that took too long says nothing, and a row that
++/// repeats the one before it means that nobody knows about the time in between. judge.py works out the same
++/// again, so change both.
++fn in_time(trail: &[Seen], looks: &[Look], picture: u128, field: &str) -> bool {
++    let [shortcut, list, back, end] = looks else { return false };
++    if [shortcut.front, list.front, back.front, end.front] != [field, "list", field, field] {
++        return false;
++    }
++    if looks.iter().any(|look| look.at - look.after > UNSEEN) {
++        return false;
++    }
++    let Some(second) = trail.iter().find(|seen| seen.second && seen.at > picture) else { return false };
++    let limit = second.after + 500;
++    let opened = trail.iter().any(|seen| seen.front == "list" && !seen.second && seen.at >= shortcut.at && seen.at <= second.after);
++    let Some(list) = trail.iter().rposition(|seen| seen.front == "list") else { return false };
++    // The last time that something else was in front, or may have been.
++    let since = (list + 1..trail.len()).rev().map(|at| (&trail[at - 1], &trail[at])).find(|(before, seen)| {
++        let unseen = seen.second == before.second || seen.at - seen.after > UNSEEN;
++        seen.front != before.front || (unseen && seen.after <= limit)
++    });
++    let stayed = since.is_some_and(|(_, seen)| seen.front == field && seen.at <= limit)
++        && trail.iter().all(|seen| seen.at <= back.at || seen.front == field);
++    shortcut.after >= picture && opened && stayed && back.at <= limit && end.after >= second.at
++}
++
++/// Whether everything went where it should. An item in B is wrong in every round, and so are a second copy
++/// and other contents. Only when a round was late may the first window lack the second item, or have it
++/// although the list then opened over the other.
++fn right(reopened: &str, in_time: bool, to_a: &[&str], to_b: &[&str], clipboard: &str) -> bool {
++    let (both, first) = (to_a == ["picture", SECOND], to_a == ["picture"]);
++    let a = match reopened {
++        "none" => both,
++        _ if !in_time => both || first,
++        "A" => both,
++        _ => first,
++    };
++    a && to_b.is_empty() && clipboard == SECOND
++}
++
++#[test]
++#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
++fn a_second_opening_does_not_move_a_paste() {
++    let step = |step: &str| println!("\n{{\"proof\":\"paste-origin\",\"step\":\"{step}\",\"os\":\"windows\"}}");
++    step("begin");
++    let input = unsafe { OpenInputDesktop(0, 0, DESKTOP_READOBJECTS) };
++    assert!(!input.is_null(), "no desktop that takes keys");
++    unsafe { CloseDesktop(input) };
++    step("desktop");
++    let run = Running::start(Some(Settings::default()));
++    run.copy(&[(CF_DIB, picture())]);
++    assert_eq!(run.newest(1).kind, Kind::Image);
++    run.copy(&[(CF_TEXT16, bytes16(SECOND))]);
++    run.newest(2);
++    let (a, b) = (Field::new(50), Field::new(500));
++    takes_pictures(&a);
++    takes_pictures(&b);
++    step("clept");
++    for field in [&a, &b] {
++        field.to_front();
++        chord(&[b'X' as u16]);
++        field.expect("x");
++    }
++    step("keys");
++
++    let times = || {
++        let index = run.history().1;
++        index.search("").into_iter().map(|at| index.row(at).time).collect::<Vec<_>>()
++    };
++    let (mut number, mut faults) = (0, Vec::new());
++    // Without a second opening, to see that both items arrive at all. Then in the same window, and in another.
++    for (reopened, wanted) in [("none", 2), ("A", 5), ("B", 5)] {
++        let mut good = 0;
++        for _ in 0..2 * wanted {
++            if good == wanted {
++                break;
++            }
++            number += 1;
++            PASTES.take();
++            let before = times().into_iter().max().unwrap();
++            a.to_front();
++            let (start, round) = (Instant::now(), std::sync::Arc::new(()));
++            let watching = watch(&a, &b, start, std::sync::Arc::downgrade(&round));
++            hotkey();
++            // The text is on top and the picture below it. The picture is marked first.
++            [VK_DOWN, VK_TAB, VK_UP, VK_UP, VK_TAB, VK_RETURN].iter().for_each(|&key| chord(&[key]));
++            until("the first item", || PASTES.with_borrow(|pastes| !pastes.is_empty()).then_some(()));
++            let mut looks = Vec::new();
++            let mut look = |what| {
++                let (after, at, front) = timed(start, || in_front(a.0 as isize, b.0 as isize));
++                looks.push(Look { what, after, at, front });
++            };
++            if reopened != "none" {
++                let field = if reopened == "B" { &b } else { &a };
++                field.to_front();
++                look("shortcut");
++                focus_list(&[VK_LWIN, b'V' as u16]);
++                look("list");
++                wait(SHOWN);
++                close_list();
++                until("the window below the list", || (unsafe { GetForegroundWindow() } == field.0).then_some(()));
++                look("back");
++            }
++            // Clept moves both items up when it is done with them, pasted or not.
++            until("the end of the paste", || times().into_iter().all(|time| time > before).then_some(()));
++            wait(300);
++            look("end");
++            drop(round);
++            let trail = watching.join().unwrap();
++
++            let pastes: Vec<_> = PASTES.take().into_iter()
++                .map(|paste| (paste.at.duration_since(start).as_millis(), if paste.field == a.0 as isize { "A" } else { "B" }, paste.what))
++                .collect();
++            let clipboard = on_clipboard(run.owner);
++            let in_time = reopened == "none" || in_time(&trail, &looks, pastes[0].0, reopened);
++            let shown = trail.iter().map(|seen| format!("[{},{},{:?},{}]", seen.after, seen.at, seen.front, seen.second)).collect::<Vec<_>>().join(",");
++            let looked = looks.iter().map(|look| format!("[{:?},{},{},{:?}]", look.what, look.after, look.at, look.front)).collect::<Vec<_>>().join(",");
++            let came = pastes.iter().map(|(at, field, what)| format!("[{at},{field:?},{what:?}]")).collect::<Vec<_>>().join(",");
++            println!(
++                "\n{{\"proof\":\"paste-origin\",\"step\":\"round\",\"os\":\"windows\",\"number\":{number},\"reopened\":\"{reopened}\",\
++                 \"in_time\":{in_time},\"looks\":[{looked}],\"trail\":[{shown}],\"pastes\":[{came}],\"a_text\":{:?},\"b_text\":{:?},\"clipboard\":{clipboard:?}}}",
++                a.text(), b.text(),
++            );
++            let of = |field| pastes.iter().filter(|paste| paste.1 == field).map(|paste| paste.2.as_str()).collect::<Vec<_>>();
++            // Each field shows the texts that came to it, and nothing else.
++            let shows = |field| of(field).into_iter().filter(|&what| what != "picture").collect::<String>();
++            let shown_right = a.text() == shows("A") && b.text() == shows("B");
++            if !shown_right || !right(reopened, in_time, &of("A"), &of("B"), &clipboard) {
++                faults.push(format!("round {number}, opened again in {reopened}: {pastes:?}, {clipboard:?} on the clipboard"));
++            }
++            good += usize::from(in_time);
++            for field in [&a, &b] {
++                unsafe { SetWindowTextW(field.0, w!("")) };
++            }
++        }
++        if good < wanted {
++            faults.push(format!("opened again in {reopened}: only {good} of {wanted} rounds were in time"));
++        }
++    }
++    println!("\n{{\"proof\":\"paste-origin\",\"step\":\"end\",\"os\":\"windows\",\"rounds\":{number},\"faults\":{}}}", faults.len());
++    assert!(faults.is_empty(), "{faults:#?}");
++}
+--- a/tests/linux.rs
++++ b/tests/linux.rs
+@@ -752,3 +752,377 @@
+     wait(500);
+     assert!(desktop.list().is_none());
+ }
++
++// ---- where the second of two items goes ----------------------------------------------
++//
++// Clept waits half a second between two items. The user can open the list again meanwhile, in another
++// program. Each round prints what happened, so a round that came too late does not count as a good one.
++
++const SECOND: &str = "the second item";
++
++/// The second part of WM_CLASS of the program below. Clept knows programs by that.
++const TAKER: &str = "PasteTaker";
++
++/// What the X server said, with the server's own time. It happened after `after`, and was so at `at`.
++struct Told {
++    after: u32,
++    at: u32,
++    what: What,
++}
++
++enum What {
++    /// A key other than Ctrl+V came to the window.
++    Key,
++    /// This has the keyboard now.
++    Front(&'static str),
++    /// A program put something on the clipboard.
++    Copy,
++    /// Ctrl+V came at that time, and this was on the clipboard.
++    Paste(String),
++}
++
++/// A program that takes pictures too, which Mousepad does not. On its own connection it hears its keys, the
++/// clipboard's owners and the windows in front, all in the order in which the server saw them.
++struct Taker<'a> {
++    desktop: &'a Desktop,
++    window: Window,
++    told: Receiver<Told>,
++}
++
++impl Taker<'_> {
++    fn new(desktop: &Desktop) -> Taker<'_> {
++        let ((tell, told), (ready, has_it)) = (channel(), channel());
++        std::thread::spawn(move || take_pastes(&Desktop::new(), &ready, &tell));
++        Taker { desktop, window: has_it.recv().unwrap(), told }
++    }
++}
++
++impl Drop for Taker<'_> {
++    fn drop(&mut self) {
++        // Its thread ends when it hears that.
++        self.desktop.x.destroy_window(self.window).unwrap().check().ok();
++    }
++}
++
++fn take_pastes(desktop: &Desktop, ready: &std::sync::mpsc::Sender<Window>, tell: &std::sync::mpsc::Sender<Told>) {
++    use x11rb::protocol::xfixes::{ConnectionExt as _, SelectionEventMask};
++
++    let (x, atoms) = (&desktop.x, &desktop.atoms);
++    let atom = |name: &str| x.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom;
++    let (picture, text) = (atom(PNG), atom(TEXT));
++    let window = x.generate_id().unwrap();
++    let events = CreateWindowAux::new().event_mask(EventMask::KEY_PRESS | EventMask::STRUCTURE_NOTIFY);
++    x.create_window(0, window, desktop.root, 50, 50, 300, 200, 0, WindowClass::INPUT_OUTPUT, 0, &events).unwrap().check().unwrap();
++    let class = format!("paste-taker\0{TAKER}\0");
++    x.change_property8(PropMode::REPLACE, window, AtomEnum::WM_CLASS, AtomEnum::STRING, class.as_bytes()).unwrap().check().unwrap();
++    // The window manager may give the keyboard only to a window that asks for it.
++    let mut hints = x11rb::properties::WmHints::new();
++    hints.input = Some(true);
++    hints.set(x, window).unwrap().check().unwrap();
++    x.xfixes_query_version(5, 0).unwrap().reply().unwrap();
++    x.xfixes_select_selection_input(window, atoms.CLIPBOARD, SelectionEventMask::SET_SELECTION_OWNER).unwrap().check().unwrap();
++    x.change_window_attributes(desktop.root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE)).unwrap().check().unwrap();
++    x.map_window(window).unwrap().check().unwrap();
++    ready.send(window).unwrap();
++
++    // The news that another window is in front does not say which. By the time of the question it can be the
++    // next one already, so the answer comes with a time of its own.
++    let eyes = Desktop::new();
++    // check() also sends it. Without that it stays in a buffer, and wait_for_event() waits for ever.
++    let ask = |kind| x.convert_selection(window, atoms.CLIPBOARD, kind, atoms.HERE, CURRENT_TIME).unwrap().check().unwrap();
++    let mut key_at = 0;
++    loop {
++        let (after, at, what) = match x.wait_for_event().unwrap() {
++            Event::KeyPress(key) if key.detail == V && key.state.contains(KeyButMask::CONTROL) => {
++                key_at = key.time;
++                ask(atoms.TARGETS);
++                continue;
++            }
++            Event::KeyPress(key) => (key.time, key.time, What::Key),
++            Event::PropertyNotify(changed) if changed.atom == atoms._NET_ACTIVE_WINDOW => {
++                let (at, side) = eyes.look();
++                (changed.time, at, What::Front(side))
++            }
++            Event::XfixesSelectionNotify(copied) => (copied.timestamp, copied.timestamp, What::Copy),
++            Event::SelectionNotify(answer) if answer.property == NONE => (key_at, key_at, What::Paste("nothing".into())),
++            Event::SelectionNotify(answer) => {
++                let found = x.get_property(true, window, atoms.HERE, AtomEnum::ANY, 0, u32::MAX / 4).unwrap().reply().unwrap();
++                if answer.target == atoms.TARGETS {
++                    let has_picture = found.value32().is_some_and(|mut kinds| kinds.any(|kind| kind == picture));
++                    ask(if has_picture { picture } else { text });
++                    continue;
++                }
++                let what = match answer.target == picture {
++                    true if found.value == png() => "picture".into(),
++                    true => "another picture".into(),
++                    false => String::from_utf8_lossy(&found.value).into_owned(),
++                };
++                (key_at, key_at, What::Paste(what))
++            }
++            Event::DestroyNotify(gone) if gone.window == window => return,
++            _ => continue,
++        };
++        // The test may have ended with an error. The window is gone then too.
++        tell.send(Told { after, at, what }).ok();
++    }
++}
++
++impl Desktop {
++    /// Who has the keyboard: the program that takes pictures, Mousepad, or the list.
++    fn side(&self) -> &'static str {
++        match self.front() {
++            Some(front) if front == TAKER => "A",
++            Some(front) if EDITOR.iter().any(|name| front.eq_ignore_ascii_case(name)) => "B",
++            Some(front) if front.eq_ignore_ascii_case(&format!("{ID}.list")) => "list",
++            _ => "other",
++        }
++    }
++
++    /// Who has the keyboard, and the server's time at that moment. Nobody else can change it in between,
++    /// as the server hears only this program then.
++    fn look(&self) -> (u32, &'static str) {
++        let events = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
++        self.x.change_window_attributes(self.window, &events).unwrap().check().unwrap();
++        self.x.grab_server().unwrap().check().unwrap();
++        let side = self.side();
++        // A change to nothing gives the time.
++        self.x.change_property8(PropMode::APPEND, self.window, AtomEnum::WM_NAME, AtomEnum::STRING, &[]).unwrap();
++        self.x.ungrab_server().unwrap().check().unwrap();
++        loop {
++            match self.x.wait_for_event().unwrap() {
++                Event::PropertyNotify(changed) if changed.atom == u32::from(AtomEnum::WM_NAME) => return (changed.time, side),
++                _ => {}
++            }
++        }
++    }
++
++    /// Brings a window to the front as a taskbar does.
++    fn switch_to(&self, window: Window, side: &str) {
++        // The 2 says that the user wants it. A window manager may refuse a program that asks for itself.
++        let wish = ClientMessageEvent::new(32, window, self.atoms._NET_ACTIVE_WINDOW, [2, CURRENT_TIME, 0, 0, 0]);
++        let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
++        self.x.send_event(false, self.root, to, wish).unwrap().check().unwrap();
++        until(&format!("{side} in front"), || (self.side() == side).then_some(()));
++    }
++}
++
++/// From `at` on this was in front, and the second item was on the clipboard or not. It changed after
++/// `after`. In milliseconds since the round began.
++struct Seen {
++    after: u128,
++    at: u128,
++    front: &'static str,
++    second: bool,
++}
++
++/// What was in front and on the clipboard since `start`, and what was pasted into the first program.
++fn trail(told: Vec<Told>, (start, front): (u32, &'static str)) -> (Vec<Seen>, Vec<(u128, String)>) {
++    let (mut trail, mut pastes) = (vec![Seen { after: 0, at: 0, front, second: false }], Vec::new());
++    for Told { after, at, what } in told {
++        // The server's clock starts again at 0 after 49 days.
++        let since = |time: u32| u128::from(time.wrapping_sub(start));
++        if at.wrapping_sub(start) > u32::MAX / 2 || after.wrapping_sub(start) > u32::MAX / 2 {
++            // From before the round. The first row has what came of it.
++            continue;
++        }
++        let last = &trail[trail.len() - 1];
++        let (front, second) = match what {
++            What::Key => continue,
++            What::Paste(what) => {
++                pastes.push((since(at), what));
++                continue;
++            }
++            // Also when it is the same as before: then something else may have been there for a moment.
++            What::Front(front) => (front, last.second),
++            // Clept puts the second item there after the first was pasted.
++            What::Copy => (last.front, !pastes.is_empty()),
++        };
++        // The answer to the last question can be younger than this news.
++        let at = since(at).max(last.at);
++        trail.push(Seen { after: since(after), at, front, second });
++    }
++    (trail, pastes)
++}
++
++/// A moment when the test itself asked who was in front, between `after` and `at`.
++struct Look {
++    what: &'static str,
++    after: u128,
++    at: u128,
++    front: &'static str,
++}
++
++/// How long nobody may have looked. After more than that something else can have been in front meanwhile.
++const UNSEEN: u128 = 50;
++
++/// How long the list stays in milliseconds, so that both the test and the trail see it.
++const SHOWN: u64 = 20;
++
++/// Whether the second item could go to the wrong window. `field` had the keyboard at the shortcut. The trail
++/// saw the list after that and before the second item was on the clipboard. `field` was in front again
++/// before Clept stops waiting for it, and stayed. A look that took too long says nothing, and a row that
++/// repeats the one before it means that nobody knows about the time in between. judge.py works out the same
++/// again, so change both.
++fn in_time(trail: &[Seen], looks: &[Look], picture: u128, field: &str) -> bool {
++    let [shortcut, list, back, end] = looks else { return false };
++    if [shortcut.front, list.front, back.front, end.front] != [field, "list", field, field] {
++        return false;
++    }
++    if looks.iter().any(|look| look.at - look.after > UNSEEN) {
++        return false;
++    }
++    let Some(second) = trail.iter().find(|seen| seen.second && seen.at > picture) else { return false };
++    let limit = second.after + 500;
++    let opened = trail.iter().any(|seen| seen.front == "list" && !seen.second && seen.at >= shortcut.at && seen.at <= second.after);
++    let Some(list) = trail.iter().rposition(|seen| seen.front == "list") else { return false };
++    // The last time that something else was in front, or may have been.
++    let since = (list + 1..trail.len()).rev().map(|at| (&trail[at - 1], &trail[at])).find(|(before, seen)| {
++        let unseen = seen.second == before.second || seen.at - seen.after > UNSEEN;
++        seen.front != before.front || (unseen && seen.after <= limit)
++    });
++    let stayed = since.is_some_and(|(_, seen)| seen.front == field && seen.at <= limit)
++        && trail.iter().all(|seen| seen.at <= back.at || seen.front == field);
++    shortcut.after >= picture && opened && stayed && back.at <= limit && end.after >= second.at
++}
++
++/// Whether everything went where it should. An item in B is wrong in every round, and so are a second copy
++/// and other contents. Only when a round was late may the first window lack the second item, or have it
++/// although the list then opened over the other.
++fn right(reopened: &str, in_time: bool, to_a: &[&str], to_b: &[&str], clipboard: &str) -> bool {
++    let (both, first) = (to_a == ["picture", SECOND], to_a == ["picture"]);
++    let a = match reopened {
++        "none" => both,
++        _ if !in_time => both || first,
++        "A" => both,
++        _ => first,
++    };
++    a && to_b.is_empty() && clipboard == SECOND
++}
++
++#[test]
++#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
++fn a_second_opening_does_not_move_a_paste() {
++    let step = |step: &str| println!("\n{{\"proof\":\"paste-origin\",\"step\":\"{step}\",\"os\":\"x11\"}}");
++    step("begin");
++    x11rb::connect(None).unwrap().0.xtest_get_version(2, 2).unwrap().reply().unwrap();
++    step("desktop");
++    let run = Running::start(Some(Settings::default()));
++    let desktop = &run.desktop;
++    copy(&[(PNG, &png())]);
++    assert_eq!(run.newest(1).kind, Kind::Image);
++    run.copy_text(SECOND);
++    run.newest(2);
++    let b = Field::new(&run);
++    let mousepad = desktop.windows(desktop.atoms._NET_ACTIVE_WINDOW)[0];
++    let a = Taker::new(desktop);
++    until("the first program's window", || desktop.windows(desktop.atoms._NET_CLIENT_LIST).contains(&a.window).then_some(()));
++    step("clept");
++    desktop.switch_to(a.window, "A");
++    desktop.press(&[A]);
++    until("a key in the first program", || a.told.try_iter().any(|told| matches!(told.what, What::Key)).then_some(()));
++    desktop.switch_to(mousepad, "B");
++    desktop.press(&[A]);
++    b.expect("a");
++    step("keys");
++
++    let times = || {
++        let index = run.history().1;
++        index.search("").into_iter().map(|at| index.row(at).time).collect::<Vec<_>>()
++    };
++    let (mut number, mut faults) = (0, Vec::new());
++    // Without a second opening, to see that both items arrive at all. Then in the same program, and in another.
++    for (reopened, wanted) in [("none", 2), ("A", 5), ("B", 5)] {
++        let mut good = 0;
++        for _ in 0..2 * wanted {
++            if good == wanted {
++                break;
++            }
++            number += 1;
++            let before = times().into_iter().max().unwrap();
++            a.told.try_iter().for_each(drop);
++            let start = desktop.look();
++            desktop.switch_to(a.window, "A");
++            // The text is on top and the picture below it. The picture is marked first.
++            run.pick(&[DOWN, TAB, UP, UP, TAB, ENTER]);
++            let mut told = Vec::new();
++            until("the first item", || {
++                told.extend(a.told.try_iter());
++                told.iter().any(|told: &Told| matches!(told.what, What::Paste(_))).then_some(())
++            });
++            let mut looks = Vec::new();
++            let mut look = |what| {
++                let (at, front) = desktop.look();
++                let at = u128::from(at.wrapping_sub(start.0));
++                looks.push(Look { what, after: at, at, front });
++            };
++            if reopened != "none" {
++                if reopened == "B" {
++                    desktop.switch_to(mousepad, "B");
++                }
++                look("shortcut");
++                desktop.press_with(&[SUPER], V);
++                until("the list in front", || (desktop.side() == "list").then_some(()));
++                look("list");
++                wait(SHOWN);
++                desktop.press(&[ESCAPE]);
++                desktop.until_closed();
++                until("the program below the list", || (desktop.side() == reopened).then_some(()));
++                look("back");
++            }
++            // Clept moves both items up when it is done with them, pasted or not.
++            until("the end of the paste", || times().into_iter().all(|time| time > before).then_some(()));
++            wait(500);
++            look("end");
++            told.extend(a.told.try_iter());
++            let clipboard = desktop.read(TEXT).map_or("nothing".into(), |text| String::from_utf8_lossy(&text).into_owned());
++            desktop.switch_to(mousepad, "B");
++            let b_text = b.text();
++
++            let (trail, pastes) = trail(told, start);
++            let in_time = reopened == "none" || in_time(&trail, &looks, pastes[0].0, reopened);
++            let shown = trail.iter().map(|seen| format!("[{},{},{:?},{}]", seen.after, seen.at, seen.front, seen.second)).collect::<Vec<_>>().join(",");
++            let looked = looks.iter().map(|look| format!("[{:?},{},{},{:?}]", look.what, look.after, look.at, look.front)).collect::<Vec<_>>().join(",");
++            let came = pastes.iter().map(|(at, what)| format!("[{at},\"A\",{what:?}]")).collect::<Vec<_>>().join(",");
++            println!(
++                "\n{{\"proof\":\"paste-origin\",\"step\":\"round\",\"os\":\"x11\",\"number\":{number},\"reopened\":\"{reopened}\",\
++                 \"in_time\":{in_time},\"looks\":[{looked}],\"trail\":[{shown}],\"pastes\":[{came}],\"b_text\":{b_text:?},\"clipboard\":{clipboard:?}}}"
++            );
++            let to_a: Vec<_> = pastes.iter().map(|paste| paste.1.as_str()).collect();
++            // Mousepad shows only that something came, so what it has counts as one paste.
++            let to_b: Vec<_> = Some(b_text.as_str()).filter(|text| !text.is_empty()).into_iter().collect();
++            if !right(reopened, in_time, &to_a, &to_b, &clipboard) {
++                faults.push(format!(
++                    "round {number}, opened again in {reopened}: {to_a:?} in the first program, {b_text:?} in Mousepad, {clipboard:?} on the clipboard"
++                ));
++            }
++            good += usize::from(in_time);
++            b.expect(&b_text);
++        }
++        if good < wanted {
++            faults.push(format!("opened again in {reopened}: only {good} of {wanted} rounds were in time"));
++        }
++    }
++    println!("\n{{\"proof\":\"paste-origin\",\"step\":\"end\",\"os\":\"x11\",\"rounds\":{number},\"faults\":{}}}", faults.len());
++    assert!(faults.is_empty(), "{faults:#?}");
++}
++
++/// The second shortcut comes while the list is open. It is still the list of the program below it.
++#[test]
++#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
++fn the_shortcut_twice_pastes_into_the_same_program() {
++    let run = Running::start(Some(Settings::default()));
++    for (count, text) in ["two", "one"].into_iter().enumerate() {
++        run.copy_text(text);
++        run.newest(count + 1);
++    }
++    let field = Field::new(&run);
++    for _ in 0..8 {
++        run.desktop.hotkey();
++        run.desktop.press(&[DOWN]);
++        // It puts the highlight back on the first row.
++        run.desktop.hotkey();
++        run.desktop.press(&[ENTER]);
++        run.desktop.until_closed();
++        field.expect("one");
++    }
++}
