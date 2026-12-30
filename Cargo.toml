@@ -54,7 +54,7 @@ objc2-service-management = { version = "0.3", default-features = false, features
 # keys that paste, on Wayland and on X11.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "36b98c2d02" }
+rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "b82a53b080" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

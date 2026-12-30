@@ -29,7 +29,7 @@ The decisions behind Clept, what was measured, and what is left. How to build it
 | Part | Windows | macOS | Linux |
 |---|---|---|---|
 | Blood core | Works | Works | Works |
-| Window | Works | Works (uses `Hiragino Sans GB` fallback for `Hani` until Rune mmaps `FontServices.framework`) | Works (Rune window on X11/GNOME; hosted input-method popup or layer-shell surface on Wayland) |
+| Window | Works | Works (uses `Hiragino Sans GB` for `Hani`, which is lighter than PingFang) | Works (Rune window on X11/GNOME; hosted input-method popup or layer-shell surface on Wayland) |
 | Tray, hotkey, clipboard | Works | Works | Works |
 
 Download-size improvements applied on 2026-12-25 (keeping `opt-level = "s"` because `opt-level = "z"` nearly doubled CPU time on Linux): custom subsetted Inter fonts (`assets/fonts/make-fonts.py`), Rune `png` and `x11` features scoped to platforms that need them, and dynamic `ucrt.lib` with static `libvcruntime`/`libcmt` on Windows.
