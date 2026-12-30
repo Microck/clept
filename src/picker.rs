@@ -26,8 +26,13 @@ pub enum ToWindow {
 /// One of the two windows of its process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// Where the user types, or else the mouse pointer. None when nobody knows.
-    List(Option<Spot>),
+    List {
+        /// Where the user types, or else the mouse pointer. None when nobody knows.
+        spot: Option<Spot>,
+        /// Where to paste, in the words of show_list() in tray.rs. The window returns it with a pick, as the
+        /// tray may have opened the list over another program by then.
+        into: i32,
+    },
     Settings,
 }
 
@@ -75,8 +80,9 @@ impl std::fmt::Display for PreviewRequest {
 pub enum ToTray {
     /// Both windows have been closed since this many Show messages.
     Idle(u64),
-    /// The clips the user picked, in order. `plain` leaves out their HTML and RTF.
-    Pick { hashes: Vec<u64>, plain: bool },
+    /// The clips the user picked, in order. `plain` leaves out their HTML and RTF. `into` came with the
+    /// list they were picked from.
+    Pick { hashes: Vec<u64>, plain: bool, into: i32 },
     Change { hashes: Vec<u64>, change: Change },
     Preview(PreviewRequest),
     /// The window no longer has these rows in its preview cache.
@@ -179,8 +185,10 @@ impl ToWindow {
                 send(out, line, (settings + &programs).as_bytes())
             }
             ToWindow::WinV => send(out, "win-v".into(), &[]),
-            ToWindow::Show(Page::List(None)) => send(out, "show-list".into(), &[]),
-            ToWindow::Show(Page::List(Some(Spot { x, top, bottom }))) => send(out, format!("show-list-at {x} {top} {bottom}"), &[]),
+            ToWindow::Show(Page::List { spot: None, into }) => send(out, format!("show-list {into}"), &[]),
+            ToWindow::Show(Page::List { spot: Some(Spot { x, top, bottom }), into }) => {
+                send(out, format!("show-list-at {x} {top} {bottom} {into}"), &[])
+            }
             ToWindow::Show(Page::Settings) => send(out, "show-settings".into(), &[]),
         }
     }
@@ -214,10 +222,10 @@ impl ToWindow {
                 })
             }
             Some("win-v") => ToWindow::WinV,
-            Some("show-list") => ToWindow::Show(Page::List(None)),
+            Some("show-list") => ToWindow::Show(Page::List { spot: None, into: words.number()? }),
             Some("show-list-at") => {
                 let spot = Spot { x: words.number()?, top: words.number()?, bottom: words.number()? };
-                ToWindow::Show(Page::List(Some(spot)))
+                ToWindow::Show(Page::List { spot: Some(spot), into: words.number()? })
             }
             Some("show-settings") => ToWindow::Show(Page::Settings),
             _ => return Err(ErrorKind::InvalidData.into()),
@@ -232,8 +240,8 @@ impl ToTray {
         };
         match self {
             ToTray::Idle(shows) => send(out, format!("idle {shows}"), &[]),
-            ToTray::Pick { hashes, plain } => {
-                send(out, about(if *plain { "pick-plain" } else { "pick" }, hashes), &[])
+            ToTray::Pick { hashes, plain, into } => {
+                send(out, about(&format!("{} {into}", if *plain { "pick-plain" } else { "pick" }), hashes), &[])
             }
             ToTray::Change { hashes, change } => {
                 let change = match change {
@@ -262,8 +270,8 @@ impl ToTray {
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
             Some("idle") => ToTray::Idle(words.number()?),
-            Some("pick") => ToTray::Pick { hashes: words.hashes()?, plain: false },
-            Some("pick-plain") => ToTray::Pick { hashes: words.hashes()?, plain: true },
+            Some("pick") => ToTray::Pick { into: words.number()?, hashes: words.hashes()?, plain: false },
+            Some("pick-plain") => ToTray::Pick { into: words.number()?, hashes: words.hashes()?, plain: true },
             Some("remove") => ToTray::Change { hashes: words.hashes()?, change: Change::Remove },
             Some("pin") => ToTray::Change { hashes: words.hashes()?, change: Change::Pin },
             Some("unpin") => ToTray::Change { hashes: words.hashes()?, change: Change::Unpin },
@@ -417,7 +425,7 @@ mod tests {
             picker.child = Some(Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
             picker
         };
-        let show = ToWindow::Show(Page::List(None));
+        let show = ToWindow::Show(Page::List { spot: None, into: 0 });
         let mut picker = launch();
         let first = picker.load().unwrap().0;
         picker.send(show.clone()).unwrap();
@@ -461,8 +469,8 @@ mod tests {
             ToWindow::Settings(panel),
             ToWindow::Settings(Panel { hotkey_by_desktop: true, ..Panel::default() }),
             ToWindow::WinV,
-            ToWindow::Show(Page::List(None)),
-            ToWindow::Show(Page::List(Some(Spot { x: -1080, top: 24, bottom: 44 }))),
+            ToWindow::Show(Page::List { spot: None, into: 0 }),
+            ToWindow::Show(Page::List { spot: Some(Spot { x: -1080, top: 24, bottom: 44 }), into: i32::MIN }),
             ToWindow::Show(Page::Settings),
         ];
         let mut pipe = Vec::new();
@@ -473,8 +481,8 @@ mod tests {
 
         let to_tray = [
             ToTray::Idle(4),
-            ToTray::Pick { hashes: vec![0xab, u64::MAX], plain: false },
-            ToTray::Pick { hashes: vec![1], plain: true },
+            ToTray::Pick { hashes: vec![0xab, u64::MAX], plain: false, into: i32::MIN },
+            ToTray::Pick { hashes: vec![1], plain: true, into: 0 },
             ToTray::Change { hashes: vec![1, 5], change: Change::Remove },
             ToTray::Change { hashes: vec![2], change: Change::Pin },
             ToTray::Change { hashes: vec![3], change: Change::Unpin },
@@ -495,7 +503,7 @@ mod tests {
 
     #[test]
     fn nonsense_is_an_error() {
-        for line in ["", "\n", "pick xyz\n", "remove xyz\n", "settings 3\nabc", "settings 99\nabc", "preview 1 2\n"] {
+        for line in ["", "\n", "pick 0 xyz\n", "pick xyz\n", "remove xyz\n", "settings 3\nabc", "settings 99\nabc", "preview 1 2\n"] {
             assert!(ToTray::receive(&mut line.as_bytes()).is_err(), "{line}");
         }
         for line in [

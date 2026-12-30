@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::w;
 
 use super::formats::{Clipboard, Copied, for_windows, is_private, read};
-use super::{CAME_FROM, messages, program_of, send_keys, window};
+use super::{messages, program_of, send_keys, window};
 use crate::tray::{PAUSED, Picked, SKIP_NEXT, restore, save, settings, wants_from, within};
 
 /// Clips were picked: a boxed Picked.
@@ -73,7 +73,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wide: WPARAM, long
         WM_TIMER if wide == LOOK => capture(hwnd),
         PUT_BACK => {
             let picked = *unsafe { Box::from_raw(long as *mut Picked) };
-            restore(picked, |clip, plain| put(hwnd, clip, plain), |_| paste());
+            restore(picked, |clip, plain| put(hwnd, clip, plain), |_, into| paste(into));
         }
         _ => return unsafe { DefWindowProcW(hwnd, message, wide, long) },
     }
@@ -125,10 +125,11 @@ fn put(hwnd: HWND, clip: &Clip, plain: bool) -> Result<(), &'static str> {
     if clipboard.replace(&formats) { Ok(()) } else { Err("Clept could not put this item on the clipboard.") }
 }
 
-/// Presses Ctrl+V in the window the user came from. Not when another window is in front, which would
+/// Presses Ctrl+V in the window that the list opened over. Not when another window is in front, which would
 /// get the item instead, and not while a key is held that would make it another key press.
-fn paste() -> bool {
-    let came_from = CAME_FROM.load(Relaxed) as HWND;
+fn paste(into: i32) -> bool {
+    // With its sign, as Windows itself makes 64 bits of a handle that has 32.
+    let came_from = into as isize as HWND;
     let in_front = || !came_from.is_null() && unsafe { GetForegroundWindow() } == came_from;
     let held = |key: &u16| unsafe { GetAsyncKeyState(*key as i32) } < 0;
     let released = || ![VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN].iter().any(held);

@@ -225,7 +225,7 @@ fn from_window(process: u32, message: ToTray) {
                 system::release_picker_memory();
             }
         }
-        ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
+        ToTray::Pick { hashes, plain, into } => clipboard::put_back(Picked { hashes, plain, into }),
         ToTray::Change { hashes, change } => {
             // A clip that is already gone is what a delete wanted, and the list shows the truth next.
             let _ = store().change(&hashes, change);
@@ -325,9 +325,10 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
 }
 
 /// Asks for the `spot` while the list is on its way to the window. None when nobody can say where the
-/// user is.
-pub fn show_list(spot: impl FnOnce(u32) -> Option<Spot>) {
-    show(|process| Page::List(spot(process)));
+/// user is. A pick from this list comes back with `into`: the window to paste into on Windows, or 0, and on
+/// Linux the number of the program, see came_from() there. macOS does not use it yet.
+pub fn show_list(into: i32, spot: impl FnOnce(u32) -> Option<Spot>) {
+    show(|process| Page::List { spot: spot(process), into });
 }
 
 pub fn show_settings() {
@@ -464,6 +465,8 @@ pub struct Picked {
     hashes: Vec<u64>,
     /// Without HTML and RTF.
     plain: bool,
+    /// What show_list() got for the list they were picked from.
+    pub into: i32,
 }
 
 /// Whether the user wants to keep what these programs copied. More than one when it is not sure which of
@@ -535,7 +538,8 @@ fn report_write(result: Result<(), Error>) {
 /// Puts clips on the clipboard, pastes them, and moves them to the top of the history. When it cannot
 /// paste, the first stays on the clipboard for the user to paste.
 pub fn restore(
-    Picked { hashes, plain }: Picked, put: impl Fn(&Clip, bool) -> Result<(), &'static str>, paste: impl Fn(&Clip) -> bool,
+    Picked { hashes, plain, into }: Picked, put: impl Fn(&Clip, bool) -> Result<(), &'static str>,
+    paste: impl Fn(&Clip, i32) -> bool,
 ) {
     let clips = match hashes.iter().map(|&hash| store().read(hash)).collect() {
         Ok(clips) => Clip::joined(clips),
@@ -548,7 +552,7 @@ pub fn restore(
         if let Err(why) = put(clip, plain) {
             return alert(why);
         }
-        if !settings().paste || !paste(clip) {
+        if !settings().paste || !paste(clip, into) {
             break;
         }
     }
