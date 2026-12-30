@@ -26,7 +26,7 @@ try {
     $files = Get-Item "target/$target/release/clept.exe", "target/$target/release/clept-window.exe", LICENSE, THIRD-PARTY-NOTICES.md
     7z a -tzip -mx=9 -mfb=258 -mpass=15 "$work\$prefix-portable.zip" $files.FullName
     # BCJ2 separates call and jump targets. Model each byte of these four-byte addresses by its position.
-    7z a -t7z -mx=9 -m0=BCJ2 -m1=LZMA:d=64m:fb=273:lc=8 `
+    7z a -t7z -mx=9 -m0=BCJ2 -m1=LZMA2:d=64m:fb=273:lc=4 `
         -m2=LZMA2:d=16m:lc=1:lp=2:fb=273 -m3=LZMA2:d=16m:lc=1:lp=2:fb=273 `
         -mb0:1 -mb0s1:2 -mb0s2:3 "$work\app.7z" $files.FullName
     $size = [Math]::Ceiling(($files | Measure-Object Length -Sum).Sum / 1KB)
