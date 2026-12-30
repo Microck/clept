@@ -8,7 +8,7 @@ use crate::files::{Files, Revision, Secret};
 
 unsafe extern "C" {
     // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
-    fn clept_open(files: u64, index: *const u8, len: usize) -> i64;
+    fn clept_open(files: u64) -> i64;
     fn clept_save(files: u64, clip: *mut u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
     fn clept_repair(files: u64, index: *const u8, len: usize, out: u64) -> i64;
@@ -395,10 +395,7 @@ impl Store {
 
     fn with(files: Files) -> Result<Store, Error> {
         let mut store = Store { files: Mutex::new(files), opened_with_clips: false };
-        store.opened_with_clips = store.locked(|files| {
-            let index = files.load("index").unwrap_or_default();
-            check(unsafe { clept_open(&raw mut *files as u64, index.as_ptr(), index.len()) })
-        })? != 0;
+        store.opened_with_clips = store.call(|files| check(unsafe { clept_open(files) }))? != 0;
         Ok(store)
     }
 

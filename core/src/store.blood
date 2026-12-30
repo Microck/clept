@@ -234,7 +234,8 @@ fn load() -> std.bytes.Bytes needs { Files } fails { Failed } {
 }
 
 /// Repair the index after a crash and return the number of usable clips.
-pub fn open(index: [u8]) -> u64 needs { Files } fails { Failed } {
+pub fn open() -> u64 needs { Files } fails { Failed } {
+    let index = Files.read("index") ?? std.bytes.Bytes.new()
     let valid = is_whole(index)
     let count = if valid { std.bytes.load_u32_le(index, 4).to_u64() } else { 0 }
     let files = clip_files(count)?

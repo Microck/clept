@@ -81,17 +81,11 @@ priv fn copy_text(text: str, time: u64, limits: Limits) needs { Files } fails { 
     save(mut clip, time, limits)?
 }
 
-/// As Rust does it.
-priv fn start() -> u64 needs { Files } fails { Failed } {
-    let index = Files.read("index") ?? std.bytes.Bytes.new()
-    open(index)?
-}
-
 priv fn hash_of(text: str) -> u64 { std.hash.xxh64(text, 1) }
 
 test "newest first, and the same text only once" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("one", 1000, ROOMY)?
         copy_text("two", 2000, ROOMY)?
         assert shown(list()?) == "two|one"
@@ -105,7 +99,7 @@ test "newest first, and the same text only once" {
 
 test "limits remove the oldest clips and their files" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         let three = Limits { items: 3, ..ROOMY }
         for i in 1..=5 { copy_text("clip $i", i * 1000, three)? }
         assert shown(list()?) == "clip 5|clip 4|clip 3"
@@ -122,7 +116,7 @@ test "limits remove the oldest clips and their files" {
 
 test "pins survive limits, clearing and being copied again" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("keep", 1000, ROOMY)?
         change([hash_of("keep")], .Pin)?
         let one = Limits { items: 1, ..ROOMY }
@@ -141,7 +135,7 @@ test "pins survive limits, clearing and being copied again" {
 
 test "removing and evicting rows preserves both sides of each gap" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         for i in 1..=7 { copy_text("row $i", i * 1000, ROOMY)? }
         change([hash_of("row 1"), hash_of("row 3"), hash_of("row 6")], .Pin)?
         change([hash_of("row 5")], .Remove)?
@@ -157,7 +151,7 @@ test "removing and evicting rows preserves both sides of each gap" {
 
 test "a damaged or missing index comes back from the files, pins and all" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("one", 1000, ROOMY)?
         copy_text("two", 2000, ROOMY)?
         change([hash_of("one")], .Pin)?
@@ -173,25 +167,25 @@ test "a damaged or missing index comes back from the files, pins and all" {
 
 test "opening notices files the index does not know, and rows without files" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        assert start()? == 0
+        assert open()? == 0
         copy_text("one", 1000, ROOMY)?
-        assert start()? == 1
+        assert open()? == 1
         let before = Files.read("index")?
         copy_text("two", 2000, ROOMY)?
         // As if a crash came between writing the clip and writing the index.
         let to_write = std.bytes.Bytes.into_vec(move before)
         Files.write("index", mut to_write)?
-        assert start()? == 2
+        assert open()? == 2
         assert shown(list()?) == "two|one"
         for name in names("clips") { Files.remove("clips/$name")? }
-        assert start()? == 0
+        assert open()? == 0
         assert shown(list()?) == ""
     }
 }
 
 test "a clock that goes back does not bury the new clip" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("old", 9000, ROOMY)?
         copy_text("new", 5000, ROOMY)?
         assert shown(list()?) == "new|old"
@@ -200,7 +194,7 @@ test "a clock that goes back does not bury the new clip" {
 
 test "search wants every word, in any case and order" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("Reunión en CÁDIZ mañana", 1000, ROOMY)?
         copy_text("git push origin main", 2000, ROOMY)?
         let index = list()?
@@ -246,7 +240,7 @@ test "the preview is one line without control characters" {
 
 test "byte limit evicts oldest clips strictly without keeping older small ones" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         let small = text_clip("old small", "")
         let big_text = "newer large 0123456789abcdef0123456789abcdef0123456789abcdef"
         let big = text_clip(big_text, "")
@@ -263,14 +257,14 @@ test "byte limit evicts oldest clips strictly without keeping older small ones" 
 
 test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("dup", 1000, ROOMY)?
         change([hash_of("dup")], .Pin)?
         // A newer unpinned duplicate left by a crash must not drop the pin.
         let duplicate = text_clip("dup", "")
         Files.write("clips/0000000007d0.clip", mut duplicate)?
         Files.remove("index")?
-        start()?
+        open()?
         assert shown(list()?) == "*dup"
         assert names("pins").len() == 1
         assert names("clips").len() == 0
@@ -279,7 +273,7 @@ test "rebuild deduplicates duplicate clip files left by a crash and keeps pins" 
 
 test "a second spelling of a timestamp cannot make repair delete the clip" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         copy_text("one", 10, ROOMY)?
         copy_text("two", 11, ROOMY)?
         change([hash_of("two")], .Pin)?
@@ -288,7 +282,7 @@ test "a second spelling of a timestamp cannot make repair delete the clip" {
         Files.write("clips/000000000000000a.clip", mut ordinary)?
         Files.write("pins/00000000000B.clip", mut pinned)?
         Files.remove("index")?
-        start()?
+        open()?
         assert shown(list()?) == "*two|one"
         assert Files.read(find_clip(hash_of("one"))?)? == text_clip("one", "")
         assert Files.read(find_clip(hash_of("two"))?)? == text_clip("two", "")
@@ -297,11 +291,11 @@ test "a second spelling of a timestamp cannot make repair delete the clip" {
 
 test "high timestamps round trip and u64 max does not trap" {
     provide { std.sys.MemFs, Files.InMemFs } {
-        start()?
+        open()?
         let high: u64 = 0x0001_0000_0000_002a
         copy_text("future", high, ROOMY)?
         Files.remove("index")?
-        start()?
+        open()?
         let index = list()?
         let rows = search(index, "")
         assert rows.len() == 1
