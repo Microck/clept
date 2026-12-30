@@ -68,134 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  mac-pair:
-    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' }}
-    permissions:
-      actions: read
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        vm: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    defaults:
-      run:
-        shell: bash
-    runs-on: macos-15
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52604144455
-          name: release-macos-arm64
-          path: packages/old
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52670592512
-          name: release-macos-arm64
-          path: packages/new
-      - name: Build the unchanged timer
-        run: |
-          set -euo pipefail
-          rustup toolchain install
-          cd bench/desktop
-          clang -O3 -fobjc-arc -c macos.m -o "$RUNNER_TEMP/native.o"
-          libs=(-l framework=Cocoa -l framework=Carbon -l framework=ScreenCaptureKit -l framework=CoreMedia -l framework=CoreVideo)
-          ar rcs "$RUNNER_TEMP/libnative.a" "$RUNNER_TEMP/native.o"
-          rustc --edition 2024 -O timer.rs -L "native=$RUNNER_TEMP" -l static=native "${libs[@]}" -o "$RUNNER_TEMP/clept-bench"
-      - name: Start each package in turn, unranked
-        env:
-          VM: ${{ matrix.vm }}
-        run: |
-          set -euo pipefail
-          caffeinate -di env PYTHONPATH=bench/desktop:bench python3 -u - <<'PY'
-          """Unranked. The shipped packages before and after the Rune update, in turn on one Mac."""
-          import json, os, subprocess, tempfile, time
-          from pathlib import Path
-          import measure, packages
-
-          vm = int(os.environ["VM"])
-          count = (500, 9000)[vm % 2]
-          apps = packages.runner("macos-arm64")
-          assert all(packages.permissions().values())
-          apps.mkdir()
-          out = Path("evidence").resolve()
-          out.mkdir()
-
-
-          class Clept:
-              def __init__(self, name):
-                  self.name = name
-                  package, = Path("packages", name).glob("clept-*")
-                  self.folder = (apps / name).resolve()
-                  packages.extract(package, self.folder)
-                  self.home = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))
-                  _, _, self.steps, self.env = measure.settings("clept", self.home, count)
-                  measure.keychain(self.home, self.env)
-                  exe, = self.folder.glob("*.app/Contents/MacOS/clept")
-                  self.command = ["/usr/bin/open", "-n", "-W"]
-                  for key, value in self.env.items():
-                      self.command += ["--env", f"{key}={value}"]
-                  self.command.append(exe.parents[2])
-
-              def start(self):
-                  self.child = subprocess.Popen(self.command, env=self.env, start_new_session=True)
-                  time.sleep(20)
-
-              def stop(self):
-                  for pid in measure.processes(self.folder):
-                      try:
-                          os.kill(pid, 9)
-                      except ProcessLookupError:
-                          pass
-                  self.child.wait(timeout=10)
-                  time.sleep(1)
-
-              def mib(self):
-                  live = measure.processes(self.folder)
-                  return len(live), sum(measure.memory(pid) for pid in live) / 2**20
-
-
-          both = [Clept("old"), Clept("new")]
-          for app in both if vm % 4 < 2 else reversed(both):
-              app.start()
-              try:
-                  # Only the store has to be long here, so it fills faster than in the official run.
-                  measure.timer(app.folder, out, set(), "fill", count, 300 if count == 500 else 100)
-                  time.sleep(10)
-              finally:
-                  app.stop()
-              print(app.name, "saved", sum(1 for _ in Path(app.env["CLEPT_DIR"], "history").glob("*/*.clip")), flush=True)
-          with (out / "pairs.jsonl").open("w") as results:
-              for number in range(10):
-                  app = both[(number + number // 2 + vm // 2) % 2]
-                  app.start()
-                  try:
-                      time.sleep(70)
-                      idle = app.mib()
-                      where = out / str(number)
-                      where.mkdir()
-                      rows = measure.timer(app.folder, where, set(), "open", *app.steps, 7)
-                      time.sleep(22)
-                      used = app.mib()
-                  finally:
-                      app.stop()
-                  saved = sum(1 for _ in Path(app.env["CLEPT_DIR"], "history").glob("*/*.clip"))
-                  print(json.dumps({"number": number, "app": app.name, "count": count, "saved": saved, "idle": idle, "used": used,
-                                    "opens": [row["drawn_ms"] for row in rows if "drawn_ms" in row]}), file=results, flush=True)
-          PY
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        if: always()
-        with:
-          name: mac-pair-${{ matrix.vm }}
-          path: evidence
-          if-no-files-found: error
-          retention-days: 7
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -240,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
