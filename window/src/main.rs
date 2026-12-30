@@ -241,8 +241,6 @@ struct History {
     /// The user has to press once more to delete what is on disk.
     confirming: bool,
     open: bool,
-    /// Came with the list, and goes back with a pick.
-    into: i32,
     #[cfg(target_os = "macos")]
     interaction: Option<clept::mac::Interaction>,
     #[cfg(windows)]
@@ -277,7 +275,6 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
-            into: 0,
             #[cfg(target_os = "macos")]
             interaction: None,
             #[cfg(windows)]
@@ -330,8 +327,7 @@ impl History {
             }
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
-            ToWindow::Show(Page::List { into, .. }) => {
-                self.into = into;
+            ToWindow::Show(Page::List(_)) => {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
                 self.open = true;
@@ -445,7 +441,7 @@ impl History {
     fn pick(&mut self, hashes: Vec<u64>, plain: bool) {
         // First, so that the window the user came from is in front again when the tray pastes.
         self.hide();
-        tell(ToTray::Pick { hashes, plain, into: self.into });
+        tell(ToTray::Pick { hashes, plain });
     }
 
     /// The marked clips, or the highlighted one when none is marked.
@@ -1206,7 +1202,7 @@ fn listen(window: AppHandle<History>) {
 }
 
 fn deliver(window: &AppHandle<History>, message: ToWindow) {
-    let shows = if let ToWindow::Show(Page::List { spot, .. }) = message { Some(spot) } else { None };
+    let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
     let list = window.clone();
     window.update_if(move |s, tx| {
         let changed = s.receive(message, tx);
@@ -1447,7 +1443,7 @@ mod tests {
         };
         save("apple");
         save("pear");
-        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx);
+        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         let version = list.state.found_version;
         list.update_if(show);
@@ -1486,7 +1482,7 @@ mod tests {
         let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (560.0, 240.0), Env::new(false, 1.75), text);
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         let open = |list: &mut Runtime<History>| {
-            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
             list.frame(0.0);
             let core = list.core();
             let (w, h) = (980, 420);
@@ -1519,7 +1515,7 @@ mod tests {
         assert!(first == open(&mut list));
 
         list.state.hide();
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
         let clip = Clip { kind: Kind::Text, size: (0, 0), formats: vec![("text".into(), b"new".to_vec())], text: "new".into() };
         store.save(clip, 2, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
@@ -1539,7 +1535,7 @@ mod tests {
         for delete in [true, false] {
             let mut list = list((560.0, 420.0));
             list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
-            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
             list.frame(0.0);
             list.paste("pear");
             list.frame(0.016);
@@ -1628,7 +1624,7 @@ mod tests {
             store.save(clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
         }
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
         list.frame(0.0);
         let version = list.state.found_version;
         list.paste("a");
@@ -1830,7 +1826,7 @@ mod tests {
         panel.settings.size = (1120, 240);
         list.update_if(|s, tx| s.receive(ToWindow::Settings(panel), tx));
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
-        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx);
+        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
         list.update_if(show);
         let pending = list.state.previews.get_mut();
         assert_eq!(pending.len(), 3);

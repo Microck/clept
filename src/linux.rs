@@ -200,14 +200,14 @@ fn obey(wish: Wish) {
 /// `came_from` is the program the user types in, as far as the desktop says so. None when they came
 /// another way: then nobody can say where they were, so a picked item is only put on the clipboard.
 fn open_list(came_from: Option<Option<String>>) {
-    let into = clipboard::came_from(came_from);
+    clipboard::came_from(came_from);
     let desktop = desktop();
     let at_cursor = tray::at_cursor();
     if let Some(gnome) = &desktop.gnome {
         gnome.place(at_cursor);
     }
     // On Wayland the window or GNOME's extension finds the place.
-    tray::show_list(into, |_| desktop.caret.as_ref()?.spot(at_cursor));
+    tray::show_list(|_| desktop.caret.as_ref()?.spot(at_cursor));
 }
 
 // ---- for tray.rs -----------------------------------------------------------------

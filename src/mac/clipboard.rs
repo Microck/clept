@@ -120,7 +120,7 @@ pub fn run() {
                 burst = None;
             }
             match wish {
-                Some(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), |clip, _| paste(clip)),
+                Some(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
                 // The hotkey can arrive while a previous look is saving. Check what the
                 // picker actually received, even when this look found nothing new.
                 Some(Wish::Look) => update_list(),

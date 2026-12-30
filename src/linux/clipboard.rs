@@ -126,19 +126,13 @@ pub fn copied(offer: &mut Offer, from: Option<String>) {
 
 /// Puts clips on the clipboard, one after the other, and pastes them.
 pub fn put_back(picked: Picked) {
-    static PICKS: OnceLock<Sender<(Picked, Target)>> = OnceLock::new();
+    static PICKS: OnceLock<Sender<Picked>> = OnceLock::new();
     let picks = PICKS.get_or_init(|| {
-        let (pick, picks) = channel::<(Picked, Target)>();
-        std::thread::spawn(move || {
-            for (picked, target) in picks {
-                restore(picked, put, |_, _| paste(&target));
-            }
-        });
+        let (pick, picks) = channel();
+        std::thread::spawn(move || picks.into_iter().for_each(|picked| restore(picked, put, |_| paste())));
         pick
     });
-    // Now, as the user can open the list over another program while this one waits.
-    let target = lock(&CAME_FROM).of(picked.into);
-    picks.send((picked, target)).ok();
+    picks.send(picked).ok();
 }
 
 fn put(clip: &Clip, plain: bool) -> Result<(), &'static str> {
@@ -147,46 +141,21 @@ fn put(clip: &Clip, plain: bool) -> Result<(), &'static str> {
 }
 
 /// See open_list().
-pub type Target = Option<Option<String>>;
+static CAME_FROM: Mutex<Option<Option<String>>> = Mutex::new(None);
 
-/// The program that the list last opened over. Its number goes to the window and comes back with a pick. It
-/// changes with the program only, so a second hotkey in the same one changes nothing for a pick.
-struct CameFrom {
-    number: i32,
-    target: Target,
+pub fn came_from(program: Option<Option<String>>) {
+    *lock(&CAME_FROM) = program;
 }
 
-static CAME_FROM: Mutex<CameFrom> = Mutex::new(CameFrom { number: 0, target: None });
-
-impl CameFrom {
-    fn set(&mut self, target: Target) -> i32 {
-        if self.target != target {
-            self.number = self.number.wrapping_add(1);
-            self.target = target;
-        }
-        self.number
-    }
-
-    /// None when the list has opened over another program since. Then nothing is pasted.
-    fn of(&self, number: i32) -> Target {
-        if self.number == number { self.target.clone() } else { None }
-    }
-}
-
-/// Gives the number that a pick from this list has.
-pub fn came_from(target: Target) -> i32 {
-    lock(&CAME_FROM).set(target)
-}
-
-/// Pastes into the program that the list opened over. Not when another one is in front, which would get the
-/// item instead. Where the desktop does not say which one is in front, both are None.
-fn paste(target: &Target) -> bool {
-    let Some(came_from) = target else { return false };
+/// Pastes into the program the user came from. Not when another one is in front, which would get the item
+/// instead. Where the desktop does not say which one is in front, both are None.
+fn paste() -> bool {
+    let Some(came_from) = lock(&CAME_FROM).clone() else { return false };
     let desktop = desktop();
-    if !within(FRONT, || desktop.clipboard.programs().active == *came_from) {
+    if !within(FRONT, || desktop.clipboard.programs().active == came_from) {
         return false;
     }
-    let terminal = came_from.as_deref().is_some_and(programs::is_terminal);
+    let terminal = came_from.is_some_and(|program| programs::is_terminal(&program));
     desktop.gnome.as_ref().map_or_else(|| desktop.clipboard.paste(terminal), |gnome| gnome.paste(terminal))
 }
 
@@ -216,31 +185,4 @@ pub fn read_all(pipe: OwnedFd) -> Option<Vec<u8>> {
             return None;
         }
     }
-}
-
-#[test]
-fn a_pick_knows_only_the_program_of_its_own_list() {
-    let program = |name: &str| Some(Some(name.to_owned()));
-    let mut came_from = CameFrom { number: 0, target: None };
-    assert_eq!(came_from.of(0), None);
-    let editor = came_from.set(program("editor"));
-    // The hotkey again, over the same program or over the list itself.
-    assert_eq!(came_from.set(program("editor")), editor);
-    assert_eq!(came_from.of(editor), program("editor"));
-
-    let browser = came_from.set(program("browser"));
-    assert_eq!((came_from.of(editor), came_from.of(browser)), (None, program("browser")));
-    // Back in the first program, but from another list.
-    let again = came_from.set(program("editor"));
-    assert_eq!((came_from.of(editor), came_from.of(again)), (None, program("editor")));
-
-    // A desktop that does not say which program is in front is not the same as a list opened from the menu.
-    let unknown = came_from.set(Some(None));
-    assert_eq!(came_from.of(unknown), Some(None));
-    let menu = came_from.set(None);
-    assert_eq!((came_from.of(unknown), came_from.of(menu)), (None, None));
-
-    let mut last = CameFrom { number: i32::MAX, target: None };
-    assert_eq!(last.set(program("editor")), i32::MIN);
-    assert_eq!(last.of(i32::MIN), program("editor"));
 }

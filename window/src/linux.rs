@@ -156,7 +156,7 @@ impl List {
     pub fn take(&self, message: ToWindow) -> Option<ToWindow> {
         let rest = match &message {
             ToWindow::Settings(_) => Some(message.clone()),
-            ToWindow::List(_) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List { .. }) => None,
+            ToWindow::List(_) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List(_)) => None,
             ToWindow::WinV | ToWindow::Show(Page::Settings) => return Some(message),
         };
         let opens = matches!(message, ToWindow::Show(_));

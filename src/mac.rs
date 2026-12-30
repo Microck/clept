@@ -195,7 +195,7 @@ pub fn open_list() {
     let front = front().filter(|front| !is_clept(front));
     CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);
-    tray::show_list(0, |_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+    tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
     // After the list, as nothing may delay that.
     clipboard::look();
 }

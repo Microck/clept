@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
 use clept::picker::ToTray;
 use clept::settings::{Hotkey, Program};
@@ -39,9 +39,8 @@ const FROM_WINDOW: u32 = WM_APP + 3;
 
 /// The tray's own window. Another thread may only post to it.
 static WINDOW: OnceLock<isize> = OnceLock::new();
-/// The window that was in front when the user pressed the hotkey, or 0. Only 32 bits of an HWND count, also
-/// for programs with 64 bits.
-static CAME_FROM: AtomicI32 = AtomicI32::new(0);
+/// The window that was in front when the user pressed the hotkey, or 0.
+static CAME_FROM: AtomicIsize = AtomicIsize::new(0);
 /// Explorer's message after it starts again, when every icon has to be added again.
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
@@ -173,15 +172,17 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
 fn open_list(front: HWND) {
     // It can answer while the list is on its way to the window, so the user hardly waits for it.
     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
-    // A second hotkey in the picker still belongs to the original window.
-    let mut process = 0;
-    if !front.is_null() {
-        unsafe { GetWindowThreadProcessId(front, &mut process) };
-    }
-    if tray::picker_process() != Some(process) {
-        CAME_FROM.store(front as isize as i32, Relaxed);
-    }
-    tray::show_list(CAME_FROM.load(Relaxed), |_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+    tray::show_list(|picker| {
+        // A second hotkey in the picker still belongs to the original window.
+        let mut process = 0;
+        if !front.is_null() {
+            unsafe { GetWindowThreadProcessId(front, &mut process) };
+        }
+        if process != picker {
+            CAME_FROM.store(front as isize, Relaxed);
+        }
+        Some(caret.map_or_else(caret::pointer, caret::Asked::spot))
+    });
 }
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
