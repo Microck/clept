@@ -178,12 +178,13 @@ impl Drop for Interaction {
 pub fn find_graphics() {
     #[link(name = "Metal", kind = "framework")]
     unsafe extern "C" {
-        fn MTLCopyAllDevices() -> *mut NSObject;
+        /// Metal's header marks it NS_RETURNS_RETAINED: the caller owns the list.
+        fn MTLCopyAllDevices() -> *mut NSArray;
     }
     std::thread::spawn(|| {
         objc2::rc::autoreleasepool(|_| {
-            // Never released, so that Metal still has them when AppKit asks.
-            unsafe { MTLCopyAllDevices() };
+            // Releases the list at once. Metal keeps the devices themselves, so AppKit's own search stays short.
+            drop(unsafe { Retained::from_raw(MTLCopyAllDevices()) });
         });
     });
 }
