@@ -152,7 +152,7 @@ jobs:
           retention-days: 7
 
   clept:
-    if: ${{ !inputs.rivals }}
+    if: ${{ !inputs.rivals && inputs.desktop_mode != 'profile' }}
     needs: package
     runs-on: windows-2025
     timeout-minutes: 90
