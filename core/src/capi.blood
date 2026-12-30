@@ -57,11 +57,13 @@ layer Files.Rust(files: u64): Files needs { Host } {
     }
 }
 
+/// Rust holds the index here too. The allocator of the core can keep the pages of a freed copy, and Clept
+/// runs for days after this call.
 @export("clept_open")
-pub fn c_open(files: u64) -> i64 {
+pub fn c_open(files: u64, index: [u8]) -> i64 {
     provide { Host, Files.Rust(files) } {
         try {
-            open()?.to_i64()
+            open(index)?.to_i64()
         } catch { Failed { .. } => FAILED_IO }
     }
 }

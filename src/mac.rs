@@ -9,6 +9,7 @@ mod formats;
 mod hotkey;
 mod palette;
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,58 @@ pub(crate) fn release_picker_memory() {
     }
     // A null zone selects all allocators. A zero goal requests maximum relief.
     unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+/// macOS keeps the last block that each processor core freed, and release_picker_memory cannot reach it.
+/// With a long history that can be the whole index. So big blocks come straight from the kernel, which
+/// takes their pages back at once. Small ones stay with macOS, as a call to the kernel costs more there.
+struct Blocks;
+
+#[global_allocator]
+static BLOCKS: Blocks = Blocks;
+
+/// The kernel gives whole pages, so it cannot promise more than their alignment.
+fn is_big(layout: Layout) -> bool {
+    layout.size() >= 256 * 1024 && layout.align() <= 4096
+}
+
+unsafe impl GlobalAlloc for Blocks {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // Pages from the kernel are always zero.
+        if is_big(layout) { unsafe { self.alloc_zeroed(layout) } } else { unsafe { System.alloc(layout) } }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if !is_big(layout) {
+            return unsafe { System.alloc_zeroed(layout) };
+        }
+        let (access, kind) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON);
+        let block = unsafe { libc::mmap(std::ptr::null_mut(), layout.size(), access, kind, -1, 0) };
+        if block == libc::MAP_FAILED { std::ptr::null_mut() } else { block.cast() }
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if is_big(layout) {
+            unsafe { libc::munmap(block.cast(), layout.size()) };
+        } else {
+            unsafe { System.dealloc(block, layout) };
+        }
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let wanted = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
+        if !is_big(layout) && !is_big(wanted) {
+            return unsafe { System.realloc(block, layout, size) };
+        }
+        let moved = unsafe { self.alloc(wanted) };
+        if !moved.is_null() {
+            unsafe {
+                block.copy_to_nonoverlapping(moved, layout.size().min(size));
+                self.dealloc(block, layout);
+            }
+        }
+        moved
+    }
 }
 
 /// Brings a message from the window to this thread.
@@ -512,4 +565,19 @@ fn contents() -> Option<&'static Path> {
         Some(std::env::current_exe().ok()?.ancestors().nth(2)?.to_owned())
     };
     CONTENTS.get_or_init(find).as_deref()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_block_keeps_its_bytes_when_it_becomes_big_and_small_again() {
+        let mut bytes = vec![7u8; 1000];
+        bytes.resize(1_000_000, 8);
+        bytes.resize(3_000_000, 9);
+        assert!(bytes[..1000].iter().all(|byte| *byte == 7) && bytes[1000..1_000_000].iter().all(|byte| *byte == 8));
+        bytes.truncate(2000);
+        bytes.shrink_to_fit();
+        assert!(bytes[..1000].iter().all(|byte| *byte == 7) && bytes[1000..].iter().all(|byte| *byte == 8));
+        assert!(vec![0u8; 1_000_000].iter().all(|byte| *byte == 0));
+    }
 }
