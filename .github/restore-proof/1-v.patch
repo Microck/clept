@@ -1,0 +1,71 @@
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+index 3630d1b..8ea9eec 100644
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -341,13 +341,23 @@ fn released() -> bool {
+ 
+ /// Cmd+V.
+ fn press_paste() -> bool {
+-    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
+-    [true, false].into_iter().all(|down| {
+-        let press = CGEvent::new_keyboard_event(source.as_deref(), PASTE_KEY.load(Relaxed), down);
+-        CGEvent::set_flags(press.as_deref(), CGEventFlags::MaskCommand);
+-        CGEvent::post(CGEventTapLocation::HIDEventTap, press.as_deref());
+-        press.is_some()
+-    })
++    let state = CGEventSourceStateID::CombinedSessionState;
++    // macOS takes the flags of a posted key for what is held from then on. So V goes up with those from before, or
++    // Cmd would stay held and `released` would not let the next item through.
++    let before = CGEventSource::flags_state(state);
++    let source = CGEventSource::new(state);
++    // The keyboard layout can change between the two.
++    let key = PASTE_KEY.load(Relaxed);
++    let event = |down, held| {
++        let event = CGEvent::new_keyboard_event(source.as_deref(), key, down);
++        CGEvent::set_flags(event.as_deref(), held);
++        event
++    };
++    // Both are there before V goes down, or it could stay down.
++    let (Some(down), Some(up)) = (event(true, CGEventFlags::MaskCommand), event(false, before)) else { return false };
++    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
++    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
++    true
+ }
+ 
+ /// Has the input method type the text, for which it needs no permission. Only a single line: a terminal
+diff --git a/tests/macos.rs b/tests/macos.rs
+index 67f8e98..abb92e5 100644
+--- a/tests/macos.rs
++++ b/tests/macos.rs
+@@ -744,6 +744,31 @@ fn a_picked_item_is_pasted() {
+     assert_eq!(field.text().as_deref(), Some(""));
+ }
+ 
++#[test]
++#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
++fn each_of_several_items_is_pasted() {
++    let run = Running::start(Some(Settings::default()));
++    run.copy_text("two");
++    run.newest(1);
++    // Between the texts, which would be pasted as one otherwise. This file takes no picture.
++    run.copy(&[("public.tiff", &tiff())]);
++    run.newest(2);
++    run.copy_text("one");
++    run.newest(3);
++    let field = Field::new(&run);
++
++    pick(&[TAB, TAB, TAB, RETURN]);
++    // Without a key from here on, as any key would tell macOS that Cmd is up.
++    until("the first text in TextEdit", || (field.text()? == "one").then_some(()));
++    until("both texts in TextEdit", || (field.text()? == "onetwo").then_some(()));
++    wait(500);
++    for state in [CGEventSourceStateID::HIDSystemState, CGEventSourceStateID::CombinedSessionState] {
++        assert!(!CGEventSource::flags_state(state).contains(CMD), "Cmd is still held");
++        assert!(!CGEventSource::key_state(state, V), "V is still down");
++    }
++    field.expect("onetwo");
++}
++
+ #[test]
+ #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+ fn delete_is_for_selected_search_text_first() {
