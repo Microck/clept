@@ -253,9 +253,25 @@ struct History {
     interaction: Option<clept::mac::Interaction>,
     #[cfg(windows)]
     focus_after_paint: Cell<bool>,
+    /// Snapshot of the last clean default frame painted into Windows' retained layered surface.
+    #[cfg(windows)]
+    clean_surface: Option<CleanSurface>,
     idle: Option<Idle>,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
+}
+
+/// Exact state of the clean default frame held in Windows' retained `WS_EX_LAYERED` surface.
+/// When every field still matches on the next shortcut, the window reveals without cloaking or
+/// waiting for a redraw.
+#[cfg(windows)]
+struct CleanSurface {
+    rect: [i32; 4],
+    scale_bits: u32,
+    dark: bool,
+    found_version: u64,
+    stripes: bool,
+    ages: Vec<(u64, u64)>,
 }
 
 impl History {
@@ -290,6 +306,8 @@ impl History {
             interaction: None,
             #[cfg(windows)]
             focus_after_paint: Cell::new(false),
+            #[cfg(windows)]
+            clean_surface: None,
             idle: None,
             close,
         }
@@ -317,6 +335,13 @@ impl History {
         }
         match message {
             ToWindow::List(index, removed) => {
+                #[cfg(windows)]
+                {
+                    self.clean_surface = None;
+                    if !self.open {
+                        self.drop_previews();
+                    }
+                }
                 // The tray is done with these. One that is still in the list could not be deleted.
                 self.removing.drain(..removed);
                 // Clips can arrive above the highlighted one while the user looks at it. Keep it
@@ -443,11 +468,33 @@ impl History {
         self.shown = None;
         #[cfg(target_os = "macos")]
         self.interaction.take();
-        (self.close)();
-        // Drop the pixels and stop decoding rows that will never use them.
-        let previews = self.previews.get_mut();
-        if !previews.is_empty() {
-            tell(ToTray::CancelPreviews(previews.drain(..).map(|asked| asked.request.hash).collect()));
+        #[cfg(windows)]
+        if self.clean_surface.is_some() && windows::hide_retained() {
+            // Keep already-decoded first-page thumbnails for the retained layered surface; cancel
+            // only in-flight decodes.
+            let previews = self.previews.get_mut();
+            let mut cancelled = Vec::new();
+            previews.retain(|asked| {
+                if asked.picture.is_some() {
+                    true
+                } else {
+                    cancelled.push(asked.request.hash);
+                    false
+                }
+            });
+            if !cancelled.is_empty() {
+                tell(ToTray::CancelPreviews(cancelled));
+            }
+        } else {
+            (self.close)();
+            // Drop the pixels and stop decoding rows that will never use them.
+            self.drop_previews();
+        }
+        #[cfg(not(windows))]
+        {
+            (self.close)();
+            // Drop the pixels and stop decoding rows that will never use them.
+            self.drop_previews();
         }
         // Only now, as a drag passes through hundreds of sizes.
         if let Some(before) = self.dragged_from.take() {
@@ -458,6 +505,13 @@ impl History {
             }
         }
         self.rest();
+    }
+
+    fn drop_previews(&mut self) {
+        let previews = self.previews.get_mut();
+        if !previews.is_empty() {
+            tell(ToTray::CancelPreviews(previews.drain(..).map(|asked| asked.request.hash).collect()));
+        }
     }
 
     fn rest(&self) {
@@ -669,6 +723,10 @@ impl History {
     /// From here on the system moves the edge with the pointer, until the button is let go.
     fn resize(&mut self, edge: ResizeEdge, drag: &Drag, tx: &mut Tx) {
         if drag.phase == Phase::Down {
+            #[cfg(windows)]
+            {
+                self.clean_surface = None;
+            }
             self.dragged_from.get_or_insert(self.size.get());
             self.edge_taken = Some(Instant::now());
             tx.drag_resize_window(edge);
@@ -679,7 +737,7 @@ impl History {
     /// an edge, and gives it back.
     fn lost_keyboard(&mut self) {
         let moves_edge = self.edge_taken.is_some_and(|at| at.elapsed() < Duration::from_millis(500));
-        if !(cfg!(target_os = "linux") && moves_edge) {
+        if self.open && !(cfg!(target_os = "linux") && moves_edge) {
             self.hide();
         }
     }
@@ -712,14 +770,19 @@ impl History {
         true
     }
 
-    /// The preview of a clip if it is here. If not, this asks the tray for it, once for each scaling and
-    /// each width a preview can have. Until the answer comes, the one there was stays.
-    fn preview(&self, clip: Row<'_>, scale: f32) -> Option<(Pixels, (u32, u32))> {
-        let (width, height) = self.size.get();
+    fn preview_request(&self, clip: Row<'_>, scale: f32) -> PreviewRequest {
+        let (width, _) = self.size.get();
         // In steps, as a drag would ask for each preview hundreds of times.
         let side_by_side = (width / PREVIEW_ROOM).floor().max(1.0);
         let fit = ((PREVIEW.0 * side_by_side * scale) as u32, (PREVIEW.1 * scale) as u32);
-        let request = PreviewRequest { hash: clip.hash, time: clip.time, pinned: clip.pinned, fit };
+        PreviewRequest { hash: clip.hash, time: clip.time, pinned: clip.pinned, fit }
+    }
+
+    /// The preview of a clip if it is here. If not, this asks the tray for it, once for each scaling and
+    /// each width a preview can have. Until the answer comes, the one there was stays.
+    fn preview(&self, clip: Row<'_>, scale: f32) -> Option<(Pixels, (u32, u32))> {
+        let (_, height) = self.size.get();
+        let request = self.preview_request(clip, scale);
         let mut previews = self.previews.borrow_mut();
         let before = previews.iter().position(|asked| asked.request.hash == clip.hash);
         if let Some(asked) = before.map(|at| &previews[at])
@@ -735,6 +798,97 @@ impl History {
         previews.push(Asked { request, picture: picture.clone() });
         tell(ToTray::Preview(request));
         picture
+    }
+
+    /// Returns an already-decoded preview without requesting a new decode. Used on Windows when
+    /// a hidden retained surface repaints for focus loss so thumbnails stay intact.
+    #[cfg(windows)]
+    fn cached_preview(&self, clip: Row<'_>, scale: f32) -> Option<(Pixels, (u32, u32))> {
+        let request = self.preview_request(clip, scale);
+        self.previews
+            .borrow()
+            .iter()
+            .find(|asked| asked.request == request)
+            .and_then(|asked| asked.picture.clone())
+    }
+
+    #[cfg(windows)]
+    fn all_first_page_previews_ready(&self, scale: f32) -> bool {
+        let previews = self.previews.borrow();
+        first_page(&self.index, self.size.get().1)
+            .filter(|&(_, kind)| kind == Kind::Image)
+            .all(|(at, _)| {
+                let request = self.preview_request(self.index.row(at), scale);
+                previews.iter().any(|asked| asked.request == request && asked.picture.is_some())
+            })
+    }
+
+    #[cfg(windows)]
+    fn record_windows_surface(&mut self, env: rune::Env, scroll: Option<(f64, f64)>) {
+        if !self.open {
+            if let Some(clean) = &self.clean_surface
+                && (clean.dark != env.system_dark
+                    || clean.scale_bits != env.scale.to_bits()
+                    || !scroll.is_none_or(|(_, y)| y == 0.0))
+            {
+                self.clean_surface = None;
+                self.drop_previews();
+            }
+            return;
+        }
+        let clean = windows::is_layered()
+            && self.query.text.is_empty()
+            && self.picked == 0
+            && self.marked.is_empty()
+            && self.over.is_none()
+            && !self.pointing
+            && self.dragged_from.is_none()
+            && scroll.is_none_or(|(_, y)| y == 0.0)
+            && self.all_first_page_previews_ready(env.scale);
+        if clean && let Some(rect) = windows::window_rect() {
+            self.clean_surface = Some(CleanSurface {
+                rect,
+                scale_bits: env.scale.to_bits(),
+                dark: env.system_dark,
+                found_version: self.found_version,
+                stripes: self.panel.settings.stripes,
+                ages: first_page_ages(&self.index, self.size.get().1, now_ms()),
+            });
+        } else {
+            self.clean_surface = None;
+        }
+    }
+
+    #[cfg(windows)]
+    fn try_windows_fast_reveal(&self, spot: Option<Spot>, current_scale: f32) -> Option<(i32, i32, bool)> {
+        if !windows::is_layered() {
+            return None;
+        }
+        let clean = self.clean_surface.as_ref()?;
+        if !self.query.text.is_empty()
+            || self.picked != 0
+            || !self.marked.is_empty()
+            || self.over.is_some()
+            || self.pointing
+            || self.dragged_from.is_some()
+            || clean.found_version != self.found_version
+            || clean.stripes != self.panel.settings.stripes
+            || clean.scale_bits != current_scale.to_bits()
+        {
+            return None;
+        }
+        let ([x, y, width, height], size, scale) = plan_placement(spot, &self.panel.settings)?;
+        if clean.rect[2] != width || clean.rect[3] != height || clean.scale_bits != (scale as f32).to_bits() {
+            return None;
+        }
+        if !self.all_first_page_previews_ready(current_scale) {
+            return None;
+        }
+        if clean.ages != first_page_ages(&self.index, size.1, now_ms()) {
+            return None;
+        }
+        let moved = clean.rect[0] != x || clean.rect[1] != y;
+        Some((x, y, moved))
     }
 }
 
@@ -786,6 +940,32 @@ fn with_row_key<T>(hash: u64, time: u64, read: impl FnOnce(&str) -> T) -> T {
 
 fn row_key(hash: u64, time: u64) -> String {
     with_row_key(hash, time, str::to_owned)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
+}
+
+#[cfg(windows)]
+fn age_bucket(time: u64, now: u64) -> u64 {
+    let minutes = now.saturating_sub(time) / 60_000;
+    let days = minutes / (24 * 60);
+    match (minutes, days) {
+        (0, _) => 0,
+        (..60, _) => minutes,
+        (_, 0) => 60 + minutes / 60,
+        _ => 100 + days,
+    }
+}
+
+#[cfg(windows)]
+fn first_page_ages(index: &Index, height: f32, now: u64) -> Vec<(u64, u64)> {
+    first_page(index, height)
+        .map(|(at, _)| {
+            let row = index.row(at);
+            (row.hash, age_bucket(row.time, now))
+        })
+        .collect()
 }
 
 /// How long ago, short enough for its column.
@@ -1052,7 +1232,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         };
     }
     let count = s.index.matches().len();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
+    let now = now_ms();
     let rows = col()
         .key("rows")
         // Snap the rows together so the CPU painter can draw text and fills at whole pixels.
@@ -1180,11 +1360,20 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         .on_press(while_open(move |s, _| s.pick(vec![hash], false)))
         .on_press_with(Mods::SHIFT, while_open(move |s, _| s.pick(vec![hash], true)))
         .on_press_with(Mods::CMD, while_open(move |s, _| s.mark(hash)));
-    if clip.kind == Kind::Image
-        && s.open
-        && let Some((pixels, size)) = s.preview(clip, scale)
-    {
-        line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
+    if clip.kind == Kind::Image {
+        let picture = if s.open {
+            s.preview(clip, scale)
+        } else {
+            #[cfg(windows)]
+            {
+                s.cached_preview(clip, scale)
+            }
+            #[cfg(not(windows))]
+            None
+        };
+        if let Some((pixels, size)) = picture {
+            line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
+        }
     }
     line = line.child(text(label).font(TEXT).color(ink).truncate().grow(1.0));
     let marked = marked.map(|place| text(place.to_string()).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(ink));
@@ -1218,9 +1407,7 @@ fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
         .child(delete.on_press(while_open(move |s, tx| s.delete(vec![hash], tx))))
 }
 
-/// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
-/// no other can ask for the screens. Answers with that size.
-fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
+fn plan_placement(spot: Option<Spot>, settings: &Settings) -> Option<([i32; 4], (f32, f32), f64)> {
     let displays = rune::displays();
     let whole = |display: &Display| area(display, (display.position, display.size));
     let has = |display: &&Display, spot: Spot| {
@@ -1231,9 +1418,16 @@ fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, settings: &Se
     let under = displays.iter().find(|display| spot.is_some_and(|spot| has(display, spot)));
     let display = under.or(displays.iter().find(|display| display.primary))?;
     let scale = if cfg!(target_os = "macos") { 1.0 } else { display.scale };
-    let [x, y, width, height] = place(spot.filter(|_| settings.at_cursor), settings.size, area(display, display.work_area()), scale);
+    let rect = place(spot.filter(|_| settings.at_cursor), settings.size, area(display, display.work_area()), scale);
     let points = |length: i32| (f64::from(length) / scale) as f32;
-    let size = (points(width), points(height));
+    let size = (points(rect[2]), points(rect[3]));
+    Some((rect, size, scale))
+}
+
+/// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
+/// no other can ask for the screens. Answers with that size.
+fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
+    let ([x, y, ..], size, _) = plan_placement(spot, settings)?;
     // On the first shortcut the window doesn't have a scale yet. Keep the
     // position in desktop pixels on X11 and Windows, and in points on the Mac.
     tx.resize_window_instant(size);
@@ -1364,38 +1558,78 @@ fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>)
         window.inspect(move |list| _ = list.update_if(|s, tx| s.receive(message, tx)));
         return;
     }
-    let shows = if let ToWindow::Show(Page::List { spot, .. }) = message {
+    let shows = if let ToWindow::Show(Page::List { spot, into }) = message {
         let open = Arc::new(());
         *shown = Arc::downgrade(&open);
-        Some((spot, open))
+        Some((spot, into, open))
     } else {
         None
     };
     let list = window.clone();
     window.update_if(move |s, tx| {
-        // hide() was called, but Rune has yet to do it. A mere focus() would lose this request then.
-        let closing = cfg!(target_os = "macos") && !s.open;
-        let changed = s.receive(message, tx);
-        if let Some((spot, open)) = shows {
-            s.shown = Some(open);
-            // Asked for again while it is open, it stays, as its own text cursor is the one in use.
-            // Rune's `open` would also give it back the size it had before a drag.
-            if list.is_visible() && !closing {
-                list.focus();
-            } else {
-                let opened = put(&list, tx, spot, &s.panel.settings);
-                s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
-                tx.request_urgent_frame();
-                #[cfg(windows)]
-                if list.is_minimized() != Some(true) {
-                    s.focus_after_paint.set(true);
-                    list.show();
-                    return changed;
+        #[cfg(windows)]
+        {
+            if let Some((spot, into, open)) = shows {
+                let was_open = s.open && windows::is_window_visible();
+                if !was_open
+                    && list.is_minimized() != Some(true)
+                    && let Some((x, y, moved)) = s.try_windows_fast_reveal(spot, tx.scale())
+                    && windows::show_retained(x, y, moved)
+                {
+                    if let Some(idle) = &mut s.idle {
+                        idle.shows += 1;
+                    }
+                    s.into = into;
+                    s.open = true;
+                    s.shown = Some(open);
+                    s.query.focused = true;
+                    s.pointer = None;
+                    if let Some(clean) = &mut s.clean_surface {
+                        clean.rect[0] = x;
+                        clean.rect[1] = y;
+                    }
+                    return false;
                 }
-                list.open();
+                let changed = s.receive(message, tx);
+                s.shown = Some(open);
+                if was_open {
+                    list.focus();
+                } else {
+                    let _ = put(&list, tx, spot, &s.panel.settings);
+                    tx.request_urgent_frame();
+                    s.clean_surface = None;
+                    if list.is_minimized() != Some(true) {
+                        s.focus_after_paint.set(true);
+                        list.show();
+                        return changed;
+                    }
+                    list.open();
+                }
+                changed
+            } else {
+                s.receive(message, tx)
             }
         }
-        changed
+        #[cfg(not(windows))]
+        {
+            // hide() was called, but Rune has yet to do it. A mere focus() would lose this request then.
+            let closing = cfg!(target_os = "macos") && !s.open;
+            let changed = s.receive(message, tx);
+            if let Some((spot, _, open)) = shows {
+                s.shown = Some(open);
+                // Asked for again while it is open, it stays, as its own text cursor is the one in use.
+                // Rune's `open` would also give it back the size it had before a drag.
+                if list.is_visible() && !closing {
+                    list.focus();
+                } else {
+                    let opened = put(&list, tx, spot, &s.panel.settings);
+                    s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                    tx.request_urgent_frame();
+                    list.open();
+                }
+            }
+            changed
+        }
     });
 }
 
@@ -1496,6 +1730,7 @@ fn picker() -> WindowSpec<History> {
                 unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
                 list.focus();
             }
+            rt.state.record_windows_surface(rt.env(), rt.scroll_offset_f64("list"));
         }
     });
     std::thread::spawn(move || listen(me));

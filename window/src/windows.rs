@@ -2,20 +2,25 @@
 
 use std::mem::size_of_val;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use clept::store::Index;
 use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+    GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED,
 };
 use windows_sys::w;
 
 static EMOJI: OnceLock<Option<rune::text::FontBlob>> = OnceLock::new();
 static EMOJI_REGISTERED: AtomicBool = AtomicBool::new(false);
+static PICKER_HWND: AtomicIsize = AtomicIsize::new(0);
+static LAYERED: AtomicBool = AtomicBool::new(false);
 
 /// Keeps Windows' scheduler timer at 1 ms while the picker process is alive so DWM's wake-up
 /// timer does not round up to a 15.6 ms system tick. The picker exits after 15 s idle, so idle
@@ -107,7 +112,8 @@ pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {
 pub fn prepare_picker(window: &rune::WindowHandle) {
     let _ = window.with_raw_handle(|handle| {
         if let rune::raw_window_handle::RawWindowHandle::Win32(raw) = handle.as_raw() {
-            let hwnd = raw.hwnd.get() as _;
+            let hwnd = raw.hwnd.get() as HWND;
+            PICKER_HWND.store(raw.hwnd.get(), Ordering::Relaxed);
             let disabled = 1i32;
             unsafe {
                 DwmSetWindowAttribute(
@@ -125,10 +131,65 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
                 if SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) == 0 {
                     // A layered window with no alpha set would stay invisible.
                     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+                    LAYERED.store(false, Ordering::Relaxed);
+                } else {
+                    LAYERED.store(true, Ordering::Relaxed);
                 }
             }
         }
     });
+}
+
+pub fn is_layered() -> bool {
+    LAYERED.load(Ordering::Relaxed) && PICKER_HWND.load(Ordering::Relaxed) != 0
+}
+
+pub fn is_window_visible() -> bool {
+    let hwnd = PICKER_HWND.load(Ordering::Relaxed) as HWND;
+    !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 }
+}
+
+pub fn window_rect() -> Option<[i32; 4]> {
+    let hwnd = PICKER_HWND.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+        return None;
+    }
+    Some([rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top])
+}
+
+/// Hides the layered picker window directly so Windows keeps its painted redirection surface
+/// and Rune keeps `Host::life` shown. Returns false when layered retention is unavailable.
+pub fn hide_retained() -> bool {
+    let hwnd = PICKER_HWND.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() || !LAYERED.load(Ordering::Relaxed) {
+        return false;
+    }
+    if unsafe { IsWindowVisible(hwnd) != 0 } {
+        unsafe { ShowWindow(hwnd, SW_HIDE) };
+    }
+    true
+}
+
+/// Reveals the already-painted layered surface without cloaking or waiting for a redraw,
+/// then focuses it.
+pub fn show_retained(x: i32, y: i32, moved: bool) -> bool {
+    let hwnd = PICKER_HWND.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() || !LAYERED.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    if !moved {
+        flags |= SWP_NOMOVE;
+    }
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, flags);
+        SetForegroundWindow(hwnd);
+    }
+    true
 }
 
 /// Prefetches read-only system font files mapped into this process into the Windows standby
