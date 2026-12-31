@@ -1,0 +1,191 @@
+--- a/src/linux/clipboard.rs
++++ b/src/linux/clipboard.rs
+@@ -135,7 +135,7 @@
+     picks.send(picked).ok();
+ }
+ 
+-fn put(clip: &Clip, plain: bool) -> Result<(), &'static str> {
++fn put(clip: Clip, plain: bool) -> Result<(), &'static str> {
+     let done = desktop().clipboard.put(for_linux(clip, plain));
+     if done { Ok(()) } else { Err("Clept could not put this item on the clipboard.") }
+ }
+--- a/src/linux/formats.rs
++++ b/src/linux/formats.rs
+@@ -148,15 +148,18 @@
+     uri
+ }
+ 
+-/// A clip as Linux programs expect it, with Clept's own type at the end.
+-pub fn for_linux(clip: &Clip, plain: bool) -> Types {
++/// A clip as Linux programs expect it, with Clept's own type at the end. Its bytes move there, as a picture
++/// may be big.
++pub fn for_linux(clip: Clip, plain: bool) -> Types {
+     let mut types = Vec::new();
+-    for (name, bytes) in clip.formats.iter().filter(|(name, _)| !plain || !RICH.contains(&name.as_str())) {
+-        let shared = Arc::new(bytes.clone());
++    for (name, mut bytes) in clip.formats.into_iter().filter(|(name, _)| !plain || !RICH.contains(&name.as_str())) {
++        // Joined texts can have spare room, which would stay until the next copy.
++        bytes.shrink_to_fit();
++        let shared = Arc::new(bytes);
+         match name.as_str() {
+             TEXT => types.extend(TEXTS.map(|name| (name.to_owned(), shared.clone()))),
+             FILES => {
+-                let paths = String::from_utf8_lossy(bytes);
++                let paths = String::from_utf8_lossy(&shared);
+                 let uris: Vec<String> = paths.split('\n').filter(|path| !path.is_empty()).map(uri).collect();
+                 types.push((URIS.to_owned(), Arc::new(uris.iter().flat_map(|uri| [uri, "\r\n"]).collect::<String>().into_bytes())));
+                 types.push((GNOME_FILES.to_owned(), Arc::new(format!("copy\n{}", uris.join("\n")).into_bytes())));
+@@ -164,7 +167,7 @@
+                 types.extend(TEXTS.map(|name| (name.to_owned(), shared.clone())));
+             }
+             PNG => types.push((IMAGE.to_owned(), shared)),
+-            rich => types.push((rich.to_owned(), shared)),
++            _ => types.push((name, shared)),
+         }
+     }
+     types.push((OWN.to_owned(), Arc::default()));
+@@ -196,7 +199,7 @@
+         let clip = clip.unwrap();
+         assert_eq!((clip.kind, clip.text.as_str()), (Kind::Text, "á"));
+         assert_eq!(clip.formats, [("text".to_owned(), "á".into()), ("text/html".to_owned(), b"<b>\xc3\xa1</b>".to_vec())]);
+-        let names = |plain| for_linux(&clip, plain).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
++        let names = |plain| for_linux(clip.clone(), plain).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+         assert!(names(false).contains(&"text/html".to_owned()) && !names(true).contains(&"text/html".to_owned()));
+         assert_eq!(read(&[("STRING", b"\xe1")]).1.unwrap().text, "á");
+     }
+@@ -207,7 +210,7 @@
+         let clip = read(&[("text/plain", b"x"), (URIS, copied)]).1.unwrap();
+         assert_eq!((clip.kind, clip.size.0), (Kind::Files, 2));
+         assert_eq!(clip.text, "a bá.txt, 50% / /tmp/a bá.txt\n/tmp/50%");
+-        let types = for_linux(&clip, false);
++        let types = for_linux(clip.clone(), false);
+         let of = |name: &str| String::from_utf8(types.iter().find(|(offered, _)| offered == name).unwrap().1.to_vec()).unwrap();
+         assert_eq!(of(URIS), "file:///tmp/a%20b%C3%A1.txt\r\nfile:///tmp/50%25\r\n");
+         assert_eq!(of(GNOME_FILES), "copy\nfile:///tmp/a%20b%C3%A1.txt\nfile:///tmp/50%25");
+@@ -215,6 +218,20 @@
+     }
+ 
+     #[test]
++    fn bytes_move_without_a_copy_or_spare_room() {
++        let clip = |kind, name: &str, bytes| Clip { kind, size: (1, 1), text: String::new(), formats: vec![(name.to_owned(), bytes)] };
++        let png = vec![7; 100_000];
++        let at = png.as_ptr();
++        assert_eq!(for_linux(clip(Kind::Image, PNG, png), false)[0].1.as_ptr(), at);
++        let mut joined = Vec::with_capacity(100_000);
++        joined.extend(b"a\nb");
++        let text = &for_linux(clip(Kind::Text, TEXT, joined), false)[0].1;
++        assert_eq!(text.as_slice(), b"a\nb");
++        // The allocator may leave a little.
++        assert!(text.capacity() < 1000, "kept {} bytes", text.capacity());
++    }
++
++    #[test]
+     fn a_link_is_text() {
+         let clip = read(&[(URIS, b"https://example.com/"), ("text/plain", b"https://example.com/")]).1.unwrap();
+         assert_eq!(clip.kind, Kind::Text);
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -278,18 +278,22 @@
+         in_front.now.iter().chain(before).cloned().collect()
+     }
+ 
+-    fn put(&self, clip: &Clip, plain: bool) -> Result<(), &'static str> {
+-        let written = write(&self.pasteboard, clip, plain);
++    /// Answers the whole first format of a text, for the input method. Nothing else of the clip is needed after this.
++    fn put(&self, clip: Clip, plain: bool) -> Result<Option<Vec<u8>>, &'static str> {
++        let written = write(&self.pasteboard, &clip, plain);
+         // It is already in the history.
+         self.seen.set(self.pasteboard.changeCount());
+-        if written { Ok(()) } else { Err("Clept could not put this item on the clipboard.") }
++        if !written {
++            return Err("Clept could not put this item on the clipboard.");
++        }
++        Ok(clip.formats.into_iter().next().filter(|_| clip.kind == Kind::Text).map(|(_, text)| text))
+     }
+ }
+ 
+ /// Pastes into the program that the list was opened for. Not when another one is in front or the list was opened
+ /// for another one since, which would get the item instead, not while the list is open or on its way, and not
+ /// while a key is held that would make it another key press.
+-fn paste(clip: &Clip, into: i32) -> bool {
++fn paste(text: Option<Vec<u8>>, into: i32) -> bool {
+     let same = || CAME_FROM.load(Relaxed) == into;
+     let is_front = || front().is_some_and(|front| front.processIdentifier() == into);
+     // The settings are an ordinary window, and only the list lies over all others.
+@@ -334,7 +338,7 @@
+     // The input method only knows the name of a program, which two processes can share. So this looks at the process
+     // before each try. No lock may be held here, as it all waits for the main thread.
+     let ready = || openings_if_closed().is_some() && is_front();
+-    if insert(clip, into, same, ready) {
++    if insert(text, into, same, ready) {
+         return true;
+     }
+     // The user has gone on, and a question would only be in the way.
+@@ -400,15 +404,15 @@
+ /// Has the input method type the text, for which it needs no permission. Only a single line: a terminal
+ /// would run each one, and code editors would change how they are indented. It ends once `same` says no, and tries
+ /// only while `ready` says yes.
+-fn insert(clip: &Clip, into: i32, same: impl Fn() -> bool, ready: impl Fn() -> bool) -> bool {
+-    let Some(program) = identifier(into).filter(|_| clip.kind == Kind::Text) else { return false };
+-    let text = String::from_utf8_lossy(&clip.formats[0].1);
++fn insert(text: Option<Vec<u8>>, into: i32, same: impl Fn() -> bool, ready: impl Fn() -> bool) -> bool {
++    let (Some(program), Some(text)) = (identifier(into), text) else { return false };
++    let text = String::from_utf8_lossy_owned(text);
+     // In the middle of a Japanese or Chinese word it would take the place of that word, and nobody can say
+     // whether there is one.
+     if text.contains(char::is_control) || !from_main(|_| palette::keys_type_at_once()) {
+         return false;
+     }
+-    let request = Request::Insert { program, text: text.into_owned() };
++    let request = Request::Insert { program, text };
+     // It refuses while macOS still has it at work for the list. After an error the text may be there, so only
+     // a refusal is a reason to ask again.
+     let mut inserted = false;
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -542,23 +542,25 @@
+ }
+ 
+ /// Puts clips on the clipboard, pastes them, and moves them to the top of the history. When it cannot
+-/// paste, the first stays on the clipboard for the user to paste.
+-pub fn restore(
+-    Picked { hashes, plain, into }: Picked, put: impl Fn(&Clip, bool) -> Result<(), &'static str>,
+-    paste: impl Fn(&Clip, i32) -> bool,
++/// paste, the first stays on the clipboard for the user to paste. `put` gets each clip to keep, as a picture
++/// may be big, and answers what `paste` needs of it.
++pub fn restore<T>(
++    Picked { hashes, plain, into }: Picked, put: impl Fn(Clip, bool) -> Result<T, &'static str>,
++    paste: impl Fn(T, i32) -> bool,
+ ) {
+     let clips = match hashes.iter().map(|&hash| store().read(hash)).collect() {
+         Ok(clips) => Clip::joined(clips),
+         Err(why) => return alert(&format!("Clept could not read this item.\n\n{why:?}")),
+     };
+-    for (at, clip) in clips.iter().enumerate() {
++    for (at, clip) in clips.into_iter().enumerate() {
+         if at > 0 {
+             std::thread::sleep(BETWEEN);
+         }
+-        if let Err(why) = put(clip, plain) {
+-            return alert(why);
+-        }
+-        if !settings().paste || !paste(clip, into) {
++        let needed = match put(clip, plain) {
++            Ok(needed) => needed,
++            Err(why) => return alert(why),
++        };
++        if !settings().paste || !paste(needed, into) {
+             break;
+         }
+     }
+--- a/src/win/clipboard.rs
++++ b/src/win/clipboard.rs
+@@ -73,7 +73,7 @@
+         WM_TIMER if wide == LOOK => capture(hwnd),
+         PUT_BACK => {
+             let picked = *unsafe { Box::from_raw(long as *mut Picked) };
+-            restore(picked, |clip, plain| put(hwnd, clip, plain), |_, into| paste(into));
++            restore(picked, |clip, plain| put(hwnd, &clip, plain), |_, into| paste(into));
+         }
+         _ => return unsafe { DefWindowProcW(hwnd, message, wide, long) },
+     }
