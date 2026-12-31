@@ -2,9 +2,14 @@
 //! core/src/clip.blood the bytes of a clip.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::files::{Files, Revision, Secret};
+
+/// Bumped on every in-process store creation or mutation so a running picker can tell in one
+/// atomic load whether its last delivered list is already up to date with this process.
+static STORE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 unsafe extern "C" {
     // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
@@ -362,25 +367,38 @@ pub struct Store {
 
 /// One per window. A replacement window always gets a complete list.
 #[derive(Default)]
-pub struct ListCursor(Option<Revision>);
+pub struct ListCursor {
+    revision: Option<Revision>,
+    generation: u64,
+}
 
 impl ListCursor {
     pub(crate) const fn new() -> Self {
-        Self(None)
+        Self { revision: None, generation: 0 }
+    }
+
+    /// True when this cursor has already synced with `store` and no in-process mutation has
+    /// occurred since. Callers may still run `refresh` afterward to observe external disk edits.
+    pub fn matches_generation(&self, _store: &Store) -> bool {
+        self.revision.is_some() && self.generation == STORE_GENERATION.load(Ordering::Acquire)
     }
 
     /// None means the previous list still applies. Take the stamp and read the index under
     /// the same lock so that a concurrent save cannot make a newer list look delivered.
     pub fn refresh(&mut self, store: &Store) -> Result<Option<Vec<u8>>, Error> {
-        let previous = self.0.take();
+        let previous = self.revision.take();
+        self.generation = 0;
         store.locked(|files| {
+            let generation = STORE_GENERATION.load(Ordering::Acquire);
             if previous.is_some() && files.revision() == previous {
-                self.0 = previous;
+                self.revision = previous;
+                self.generation = generation;
                 return Ok(None);
             }
             let list = list(files)?;
             // A read may have repaired a damaged index.
-            self.0 = files.revision();
+            self.revision = files.revision();
+            self.generation = STORE_GENERATION.load(Ordering::Acquire);
             Ok(Some(list))
         })
     }
@@ -400,6 +418,7 @@ impl Store {
     fn with(files: Files) -> Result<Store, Error> {
         let mut store = Store { files: Mutex::new(files), opened_with_clips: false };
         store.opened_with_clips = store.call(|files| check(unsafe { clept_open(files) }))? != 0;
+        STORE_GENERATION.fetch_add(1, Ordering::AcqRel);
         Ok(store)
     }
 
@@ -414,16 +433,24 @@ impl Store {
         self.locked(|files| call(&raw mut *files as u64))
     }
 
+    fn mutate(&self, call: impl FnOnce(u64) -> Result<usize, Error>) -> Result<(), Error> {
+        self.locked(|files| {
+            let result = call(&raw mut *files as u64);
+            STORE_GENERATION.fetch_add(1, Ordering::AcqRel);
+            result.map(drop)
+        })
+    }
+
     pub fn save(&self, clip: Clip, time: u64, limits: Limits) -> Result<(), Error> {
         let mut bytes = clip.into_bytes().ok_or(Error::BadClip)?;
-        self.call(|files| check(unsafe {
+        self.mutate(|files| check(unsafe {
             clept_save(files, bytes.as_mut_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
-        })).map(drop)
+        }))
     }
 
     /// Move a pasted item to the front without reading or rewriting its contents.
     pub fn promote(&self, hash: u64, time: u64, limits: Limits) -> Result<(), Error> {
-        self.call(|files| check(unsafe { clept_promote(files, hash, time, limits.items, limits.bytes, limits.age_ms) })).map(drop)
+        self.mutate(|files| check(unsafe { clept_promote(files, hash, time, limits.items, limits.bytes, limits.age_ms) }))
     }
 
     /// The bytes of an Index.
@@ -446,12 +473,12 @@ impl Store {
 
     /// Applies all selected changes before reporting a missing or inaccessible clip.
     pub fn change(&self, hashes: &[u64], what: Change) -> Result<(), Error> {
-        self.call(|files| check(unsafe { clept_change(files, hashes.as_ptr(), hashes.len(), what as u32) })).map(drop)
+        self.mutate(|files| check(unsafe { clept_change(files, hashes.as_ptr(), hashes.len(), what as u32) }))
     }
 
     /// Removes everything that is not pinned.
     pub fn clear(&self) -> Result<(), Error> {
-        self.call(|files| check(unsafe { clept_clear(files) })).map(drop)
+        self.mutate(|files| check(unsafe { clept_clear(files) }))
     }
 }
 

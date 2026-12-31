@@ -455,6 +455,11 @@ impl Picker {
         self.child.take()
     }
 
+    /// True when the running picker already holds the latest in-process store generation.
+    pub fn list_matches(&self, store: &Store) -> bool {
+        self.list.matches_generation(store)
+    }
+
     /// Send only changes on the hotkey. A failed read must clear the old list, and a failed
     /// send must never cause the next update to be skipped.
     pub fn update_list(&mut self, store: &Store) -> Result<(), Error> {

@@ -1418,6 +1418,12 @@ fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
 }
 
 fn plan_placement(spot: Option<Spot>, settings: &Settings) -> Option<([i32; 4], (f32, f32), f64)> {
+    #[cfg(windows)]
+    if let Some((work, scale)) = windows::display_for_spot(spot) {
+        let rect = place(spot.filter(|_| settings.at_cursor), settings.size, work, scale);
+        let points = |length: i32| (f64::from(length) / scale) as f32;
+        return Some((rect, (points(rect[2]), points(rect[3])), scale));
+    }
     let displays = rune::displays();
     let whole = |display: &Display| area(display, (display.position, display.size));
     let has = |display: &&Display, spot: Spot| {

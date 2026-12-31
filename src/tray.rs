@@ -355,14 +355,33 @@ pub fn show_settings() {
 pub fn show(page: impl FnOnce(u32) -> Page) {
     let try_show = || {
         let mut picker = lock(&PICKER);
-        let process = load_window(&mut picker)?;
+        let (process, is_new) = picker.load()?;
+        if is_new {
+            // Looking up every open program's name and counting files is only needed for settings.
+            picker.send(ToWindow::Settings(preferences()))?;
+            picker.update_list(&store())?;
+        }
         let page = page(process);
         if page == Page::Settings {
+            if !is_new {
+                picker.update_list(&store())?;
+            }
             picker.send(panel())?;
+        }
+        // When the running picker already matches this process's latest store generation, send
+        // Show first so warm opens avoid disk lock/stat latency before revealing, then check for
+        // external on-disk changes right after.
+        let defer_refresh = !is_new && matches!(page, Page::List { .. }) && picker.list_matches(&store());
+        if !is_new && !defer_refresh && page != Page::Settings {
+            picker.update_list(&store())?;
         }
         #[cfg(not(target_os = "macos"))]
         system::hand_over_keyboard(process);
-        picker.send(ToWindow::Show(page))
+        picker.send(ToWindow::Show(page))?;
+        if defer_refresh {
+            picker.update_list(&store())?;
+        }
+        Ok::<(), std::io::Error>(())
     };
     if let Err(why) = try_show() {
         alert(&format!("Clept cannot open its window.\n\n{why}"));

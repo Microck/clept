@@ -4,12 +4,15 @@ use std::mem::size_of_val;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+use clept::picker::Spot;
 use clept::store::Index;
 use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
@@ -159,6 +162,30 @@ pub fn window_rect() -> Option<[i32; 4]> {
         return None;
     }
     Some([rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top])
+}
+
+/// Resolves the work area and DPI scale of the monitor containing `spot` (or the primary monitor)
+/// directly without enumerating every display.
+pub fn display_for_spot(spot: Option<Spot>) -> Option<(super::Area, f64)> {
+    let pt = spot.map_or(POINT { x: 0, y: 0 }, |spot| POINT { x: spot.x, y: (spot.top + spot.bottom) / 2 });
+    let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+    if monitor.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return None;
+    }
+    let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+    let scale = if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) } == 0 && dpi_x > 0 {
+        f64::from(dpi_x) / 96.0
+    } else {
+        1.0
+    };
+    let work = info.rcWork;
+    let width = u32::try_from(work.right.saturating_sub(work.left)).ok()?;
+    let height = u32::try_from(work.bottom.saturating_sub(work.top)).ok()?;
+    Some((((work.left, work.top), (width, height)), scale))
 }
 
 /// Hides the layered picker window directly so Windows keeps its painted redirection surface
