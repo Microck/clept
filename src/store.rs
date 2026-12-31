@@ -334,11 +334,15 @@ impl Index {
         u64_at(&self.bytes, at as usize + 8)
     }
 
+    pub fn time(&self, at: u32) -> u64 {
+        u64_at(&self.bytes, at as usize)
+    }
+
     pub fn row(&self, at: u32) -> Row<'_> {
         let row = &self.bytes[at as usize..];
         let preview = u16::from_le_bytes([row[26], row[27]]) as usize;
         Row {
-            time: u64_at(row, 0),
+            time: self.time(at),
             hash: self.hash(at),
             bytes: u64_at(row, 16),
             kind: self.kind(at),

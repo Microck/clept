@@ -325,7 +325,7 @@ def as_table(runs):
         # The laptop has another package of Ditto, and a size does not depend on the machine.
         metrics = [name for name in METRICS if machine["place"] == "github" or not name.endswith("bytes")]
         lines += [f"### {count:,} clips, {machine['processor']}, {machine['memory']}, {machine['Windows']}", ""]
-        lines.append("| Tool | " + " | ".join(METRICS[name] for name in metrics) + " | Least the timer can see, ms |")
+        lines.append("| Tool | " + " | ".join(METRICS[name] for name in metrics) + " | Floor, median of 21 presses, ms |")
         lines.append("|---|" + "---:|" * (len(metrics) + 1))
         for run in sorted(members, key=lambda run: run["tool"]):
             measured = measure(run)
