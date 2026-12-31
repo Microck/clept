@@ -156,7 +156,7 @@ impl List {
     pub fn take(&self, message: ToWindow) -> Option<ToWindow> {
         let rest = match &message {
             ToWindow::Settings(_) => Some(message.clone()),
-            ToWindow::List(..) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List { .. }) => None,
+            ToWindow::List(_) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List(_)) => None,
             ToWindow::WinV | ToWindow::Show(Page::Settings) => return Some(message),
         };
         let opens = matches!(message, ToWindow::Show(_));
@@ -508,17 +508,6 @@ impl Drop for Canvas {
     }
 }
 
-/// False when nothing on screen changed. A list that arrives while it is open gets its place at once, for
-/// the same reason as in `deliver`.
-pub(crate) fn hear(list: &mut Runtime<History>, message: ToWindow) -> bool {
-    let listed = matches!(message, ToWindow::List(..));
-    let changed = list.update_if(|s, tx| s.receive(message, tx));
-    if listed && list.state.open {
-        list.frame(0.0);
-    }
-    changed
-}
-
 struct Thread {
     queue: EventQueue<State>,
     state: State,
@@ -632,13 +621,8 @@ impl Thread {
                     self.list.rest();
                     continue;
                 }
-                // It was done to the rows on screen, before anyone could see this list. After it, Return would
-                // pick a clip that nobody saw. A list that is about to close drops it in the step.
-                if matches!(message, ToWindow::List(..)) && self.list.state.open && !self.state.close && !self.state.inputs.is_empty() {
-                    self.advance(Instant::now());
-                }
                 let settings = matches!(message, ToWindow::Settings(_));
-                if !hear(&mut self.list, message) {
+                if !self.list.update_if(|list, tx| list.receive(message, tx)) {
                     continue;
                 }
                 if settings {
@@ -781,16 +765,7 @@ impl Thread {
         }
         let again = self.state.keys.again();
         self.state.hear(again);
-        self.advance(now);
-        // What was picked has closed it.
-        if self.changed && !self.state.drawing && self.state.shown.borrow().as_ref().is_some_and(|shown| shown.at.is_some()) {
-            self.draw();
-            self.follow();
-        }
-    }
 
-    /// Runs what the user did and the time since the last frame, in one frame.
-    fn advance(&mut self, now: Instant) {
         let inputs = std::mem::take(&mut self.state.inputs);
         let due = !self.state.drawing && self.wake.is_some_and(|wake| wake <= now);
         if !inputs.is_empty() || due {
@@ -806,6 +781,11 @@ impl Thread {
             }
             // Nothing here may copy. What the user copies in the search field goes nowhere.
             self.list.take_copy_request();
+        }
+        // What was picked has closed it.
+        if self.changed && !self.state.drawing && self.state.shown.borrow().as_ref().is_some_and(|shown| shown.at.is_some()) {
+            self.draw();
+            self.follow();
         }
     }
 

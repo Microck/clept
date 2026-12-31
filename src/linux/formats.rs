@@ -148,18 +148,15 @@ fn uri(path: &str) -> String {
     uri
 }
 
-/// A clip as Linux programs expect it, with Clept's own type at the end. Its bytes move there, as a picture
-/// may be big.
-pub fn for_linux(clip: Clip, plain: bool) -> Types {
+/// A clip as Linux programs expect it, with Clept's own type at the end.
+pub fn for_linux(clip: &Clip, plain: bool) -> Types {
     let mut types = Vec::new();
-    for (name, mut bytes) in clip.formats.into_iter().filter(|(name, _)| !plain || !RICH.contains(&name.as_str())) {
-        // Joined texts can have spare room, which would stay until the next copy.
-        bytes.shrink_to_fit();
-        let shared = Arc::new(bytes);
+    for (name, bytes) in clip.formats.iter().filter(|(name, _)| !plain || !RICH.contains(&name.as_str())) {
+        let shared = Arc::new(bytes.clone());
         match name.as_str() {
             TEXT => types.extend(TEXTS.map(|name| (name.to_owned(), shared.clone()))),
             FILES => {
-                let paths = String::from_utf8_lossy(&shared);
+                let paths = String::from_utf8_lossy(bytes);
                 let uris: Vec<String> = paths.split('\n').filter(|path| !path.is_empty()).map(uri).collect();
                 types.push((URIS.to_owned(), Arc::new(uris.iter().flat_map(|uri| [uri, "\r\n"]).collect::<String>().into_bytes())));
                 types.push((GNOME_FILES.to_owned(), Arc::new(format!("copy\n{}", uris.join("\n")).into_bytes())));
@@ -167,7 +164,7 @@ pub fn for_linux(clip: Clip, plain: bool) -> Types {
                 types.extend(TEXTS.map(|name| (name.to_owned(), shared.clone())));
             }
             PNG => types.push((IMAGE.to_owned(), shared)),
-            _ => types.push((name, shared)),
+            rich => types.push((rich.to_owned(), shared)),
         }
     }
     types.push((OWN.to_owned(), Arc::default()));
@@ -199,7 +196,7 @@ mod tests {
         let clip = clip.unwrap();
         assert_eq!((clip.kind, clip.text.as_str()), (Kind::Text, "á"));
         assert_eq!(clip.formats, [("text".to_owned(), "á".into()), ("text/html".to_owned(), b"<b>\xc3\xa1</b>".to_vec())]);
-        let names = |plain| for_linux(clip.clone(), plain).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        let names = |plain| for_linux(&clip, plain).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
         assert!(names(false).contains(&"text/html".to_owned()) && !names(true).contains(&"text/html".to_owned()));
         assert_eq!(read(&[("STRING", b"\xe1")]).1.unwrap().text, "á");
     }
@@ -210,25 +207,11 @@ mod tests {
         let clip = read(&[("text/plain", b"x"), (URIS, copied)]).1.unwrap();
         assert_eq!((clip.kind, clip.size.0), (Kind::Files, 2));
         assert_eq!(clip.text, "a bá.txt, 50% / /tmp/a bá.txt\n/tmp/50%");
-        let types = for_linux(clip.clone(), false);
+        let types = for_linux(&clip, false);
         let of = |name: &str| String::from_utf8(types.iter().find(|(offered, _)| offered == name).unwrap().1.to_vec()).unwrap();
         assert_eq!(of(URIS), "file:///tmp/a%20b%C3%A1.txt\r\nfile:///tmp/50%25\r\n");
         assert_eq!(of(GNOME_FILES), "copy\nfile:///tmp/a%20b%C3%A1.txt\nfile:///tmp/50%25");
         assert_eq!(read(&[(URIS, of(URIS).as_bytes())]).1.unwrap(), clip);
-    }
-
-    #[test]
-    fn bytes_move_without_a_copy_or_spare_room() {
-        let clip = |kind, name: &str, bytes| Clip { kind, size: (1, 1), text: String::new(), formats: vec![(name.to_owned(), bytes)] };
-        let png = vec![7; 100_000];
-        let at = png.as_ptr();
-        assert_eq!(for_linux(clip(Kind::Image, PNG, png), false)[0].1.as_ptr(), at);
-        let mut joined = Vec::with_capacity(100_000);
-        joined.extend(b"a\nb");
-        let text = &for_linux(clip(Kind::Text, TEXT, joined), false)[0].1;
-        assert_eq!(text.as_slice(), b"a\nb");
-        // The allocator may leave a little.
-        assert!(text.capacity() < 1000, "kept {} bytes", text.capacity());
     }
 
     #[test]
