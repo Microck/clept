@@ -1,0 +1,79 @@
+--- a/src/win/formats.rs
++++ b/src/win/formats.rs
+@@ -101,6 +101,36 @@
+         Ok(block)
+     }
+ 
++    /// `head`, then the text in UTF-16 with `line` for each line end, then `zeros` units of zero. A part of the text is
++    /// valid UTF-8, and whether something broken comes after it. They are gone through twice, to count and to write,
++    /// so a long text needs no second buffer of its size.
++    fn of_text<'a>(head: &[u8], parts: impl Iterator<Item = (&'a str, bool)> + Clone, line: u8, zeros: usize) -> Result<Block, NoMemory> {
++        let count: usize = parts.clone().map(|(text, broken)| units(text) + usize::from(broken)).sum();
++        let mut block = Block::new(head.len() + (count + zeros) * 2)?;
++        block.with(|to| {
++            let (start, rest) = to.split_at_mut(head.len());
++            start.copy_from_slice(head);
++            let mut rest = rest.as_chunks_mut().0;
++            for (text, broken) in parts {
++                let (to, after) = rest.split_at_mut(units(text));
++                // Only ASCII has a unit for each byte. The compiler makes this loop write many at once.
++                if to.len() == text.len() {
++                    to.iter_mut().zip(text.bytes()).for_each(|(to, byte)| *to = [if byte == b'\n' { line } else { byte }, 0]);
++                } else {
++                    let unit = |unit| if unit == b'\n' as u16 { line as u16 } else { unit };
++                    to.iter_mut().zip(text.encode_utf16()).for_each(|(to, of)| *to = unit(of).to_le_bytes());
++                }
++                rest = after;
++                if broken {
++                    rest[0] = (char::REPLACEMENT_CHARACTER as u16).to_le_bytes();
++                    rest = &mut rest[1..];
++                }
++            }
++            // The block was zero already, so what is left is right.
++        })?;
++        Ok(block)
++    }
++
+     /// Locks the bytes for as long as `run` takes. It borrows the block, so nothing can grow, free or hand it over
+     /// meanwhile, and no reference to the bytes can outlive the lock.
+     fn with<T>(&mut self, run: impl FnOnce(&mut [u8]) -> T) -> Result<T, NoMemory> {
+@@ -300,18 +330,32 @@
+     Ok(formats)
+ }
+ 
++/// How many units of UTF-16 the text has: one for each byte that starts a character, and one more for one of four bytes.
++/// Every 127 bytes have at most 254, so a byte can count them, which is several times faster.
++fn units(text: &str) -> usize {
++    if text.is_ascii() {
++        return text.len();
++    }
++    let of = |bytes: &[u8]| bytes.iter().map(|&byte| u8::from(byte & 0xC0 != 0x80) + u8::from(byte >= 0xF0)).sum::<u8>();
++    text.as_bytes().chunks(127).map(|bytes| usize::from(of(bytes))).sum()
++}
++
++/// What String::from_utf8_lossy makes of the bytes, as UTF-16 and without making the string. See Block::of_text.
++fn text_block(head: &[u8], bytes: &[u8], line: u8, zeros: usize) -> Result<Block, NoMemory> {
++    // utf8_chunks alone would do, but it looks at each byte by itself. Nearly every text is whole, and this is far faster.
++    match str::from_utf8(bytes) {
++        Ok(text) => Block::of_text(head, std::iter::once((text, false)), line, zeros),
++        Err(_) => Block::of_text(head, bytes.utf8_chunks().map(|part| (part.valid(), !part.invalid().is_empty())), line, zeros),
++    }
++}
++
+ fn format_for_windows(name: &str, bytes: &[u8]) -> Result<Vec<(u32, Block)>, NoMemory> {
+-    // With a zero after it.
+-    let utf16 = |text: &str| text16(text).into_iter().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+     Ok(match name {
+-        TEXT => vec![(CF_UNICODETEXT as u32, Block::of(&utf16(&String::from_utf8_lossy(bytes)))?)],
++        TEXT => vec![(CF_UNICODETEXT as u32, text_block(&[], bytes, b'\n', 1)?)],
+         FILES => {
+             // The head, then each path with a zero after it, then one more zero.
+             let head = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: 1, ..Default::default() };
+-            let mut out = unsafe { bytes_of(&head) };
+-            out.extend(utf16(&String::from_utf8_lossy(bytes).replace('\n', "\0")));
+-            out.extend([0; 2]);
+-            vec![(CF_HDROP as u32, Block::of(&out)?)]
++            vec![(CF_HDROP as u32, text_block(&unsafe { bytes_of(&head) }, bytes, 0, 2)?)]
+         }
+         PNG => {
+             let mut formats = vec![(named("PNG"), Block::of(bytes)?)];
