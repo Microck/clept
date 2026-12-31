@@ -10,11 +10,6 @@ on:
         description: Run ID of the build workflow whose release-linux-x86_64 artifact to test
         required: true
         type: string
-      gnome_paste_tree:
-        description: Only for the GNOME 51 diagnostic, the reviewed Git tree. Leave empty for the desktop tests
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
@@ -22,7 +17,6 @@ permissions:
 
 jobs:
   desktops:
-    if: inputs.gnome_paste_tree == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -390,67 +384,4 @@ jobs:
           name: linux-desktops-results
           path: desktop-results
           if-no-files-found: ignore
-          retention-days: 7
-
-  # Temporary. One diagnostic of the paste on GNOME 51, in the order of .github/gnome-paste/run-51.sh. Goes away after its
-  # one run. The judge wants GNOME 46 too, which does not run here, so this job ends red even if both sessions paste.
-  gnome-51:
-    if: >-
-      inputs.gnome_paste_tree != '' && github.ref == 'refs/heads/perf/desktop' && github.run_attempt == 1
-      && inputs.build_run_id == '52670592512'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: Only the reviewed tree and the stock package
-        id: inputs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TREE: ${{ inputs.gnome_paste_tree }}
-        run: |
-          set -euo pipefail
-          [[ "$TREE" =~ ^[0-9a-f]{40}$ && "$(git rev-parse 'HEAD^{tree}')" == "$TREE" ]]
-          cd "$RUNNER_TEMP"
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18207458188/zip" > stock.zip
-          sha256sum -c <<< "c9aec535e8d82ce14fe4e7972ef53bde994a62cb5871b8ee1778b89b92937f09  stock.zip"
-          unzip -q stock.zip -d stock
-          # The proof user has to reach them. It is not the runner's user.
-          sudo install -d -m 755 /proof /proof/out /proof/setup
-          sudo install -m 644 -t /proof "$GITHUB_WORKSPACE"/.github/gnome-paste/* stock/clept-0.1.1-linux-x86_64.tar.xz
-          cd /proof
-          sha256sum -c <<END
-          436cdb75b69a00b580b65be476102b8527af64737ffac6f2cbd1f8a008ee2af9  clept-0.1.1-linux-x86_64.tar.xz
-          826793c33179bf9c80302fb78be5a934eafa9bbb24f55ed3cc13674783af10ac  extension.js
-          71af2440d89a674ebd95024e59caff8fb40836aff4fdeafc2a506bb70a7a6169  driver.py
-          1c4e8a832cf7dba60de3453a8c5df2d6c6dda2b952a7b9ef2e7b5937ac5e420e  judge.py
-          6cb7c709032e6d2865a8170aa30e5e5f8c780ff6722110a8ed91d4ef7eadeef5  prepare.sh
-          6e9dd020f9e7cf4b135728a281403c0f541d49f3ec9d4526288f584228d0305f  session.sh
-          END
-      - name: GNOME 51 in Ubuntu 26.10
-        run: |
-          set -euo pipefail
-          docker run --rm --init --shm-size=1g --env GITHUB_ACTIONS --env GITHUB_RUN_ATTEMPT \
-            --volume /proof:/proof:ro --volume /proof/out:/proof/out --volume /proof/setup:/proof/setup \
-            --volume /etc/ssl/certs/ca-certificates.crt:/host-ca.crt:ro \
-            ubuntu@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd \
-            bash /proof/run-51.sh
-      - name: What it shows
-        if: always() && steps.inputs.outcome == 'success'
-        run: |
-          set -euo pipefail
-          code=0
-          said=$(python3 -I -B /proof/judge.py /proof/out) || code=$?
-          printf '%s\nexit %s\n' "$said" "$code" | sudo tee /proof/judge.txt
-          exit "$code"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always() && steps.inputs.outcome == 'success'
-        with:
-          name: gnome-51
-          path: |
-            /proof/out
-            /proof/setup
-            /proof/judge.txt
-          if-no-files-found: error
           retention-days: 7
