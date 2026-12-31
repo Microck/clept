@@ -68,6 +68,73 @@ defaults:
     shell: pwsh
 
 jobs:
+  # Temporary, unranked: the paste of V+A+B against V on six Macs, and the tests of the repository on a seventh. Builds nothing.
+  paste-study:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && !inputs.rivals && !inputs.verify && github.ref == 'refs/heads/perf/desktop' && github.run_attempt == 1 }}
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ['1', '2', '3', '4', '5', '6', tests]
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # The packages of runs 52834730291, 52858270270 and 52874535404, as GitHub keeps them. run.sh checks all three.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18274838917/zip" > "$RUNNER_TEMP/package.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18283949163/zip" > "$RUNNER_TEMP/study.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18293461938/zip" > "$RUNNER_TEMP/candidate.zip"
+      - run: caffeinate -di bash .github/mac-paste/later/run.sh "$MACHINE" "$RUNNER_TEMP/package.zip" "$RUNNER_TEMP/study.zip" "$RUNNER_TEMP/candidate.zip"
+        env:
+          MACHINE: ${{ matrix.machine }}
+        timeout-minutes: 28
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: evidence-${{ matrix.machine }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  paste-judge:
+    needs: paste-study
+    if: ${{ always() && needs.paste-study.result != 'skipped' && github.run_attempt == 1 }}
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: evidence-*
+          merge-multiple: true
+          path: evidence
+      # The evidence of the pilot, run 52873405148.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18291497488/zip" > "$RUNNER_TEMP/pilot.zip"
+          echo "4fe33cd500313053fc70210ffea68c0ccbd8219a7fb5470834d12e1716cefaad  $RUNNER_TEMP/pilot.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/pilot.zip" -d "$RUNNER_TEMP/pilot"
+      - run: python3 -I -B .github/mac-paste/later/study.py evidence/machines "$RUNNER_TEMP/pilot" evidence/tests evidence/tests-machine
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +179,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
