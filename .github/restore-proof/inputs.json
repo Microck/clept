@@ -1,0 +1,63 @@
+{
+ "base_tree": "d59468f28efa171bc0bf4d862ddcb6b0bbe06f20",
+ "origin_tree": "ae67df3ef6f9b5d3749366f41381adf84c838d0b",
+ "product_tree": "13cb739b8fb286c2ec71cb1b3eb1c1d35ca40a23",
+ "new_tree": "2e34aa61c23a9c80b88fcfdb05e32222ea79d42b",
+ "driver_tree": "e90de37b5821d92f1bf83a34d9070adb60bda797",
+ "contracts": [
+  "fab204c2a635c2ed2f0c1013d0325579f62b2151cf417f9773e171ad092ea10e",
+  "8a732ea6aae5c794eb9af656294de77f248e665cef71e804787acd0a6912cc5a",
+  "d5384ad07f74934ca8520da70c10c4d54506bff10a7449931f01b77053d619aa",
+  "343e8c631410941381f4911917e1e8116303ddc3df21bdbaa5fcb3fc7dec114e",
+  "f23879f06e6dc9c91ee49138528dc46df45e5bd874e9f7e19f350f427676f9bc",
+  "55ddaa4d8adb776ec1191158719b01c4928e5480c170cd5b224e51643d50a43e",
+  "117e023b82ba344f384fb7a415336f3960b04ef242d135eac206725bc8fdea11",
+  "f65192c1795e5ef1b989dde02b48ac94ccead69642c8763ee78e423fc19bd9b1",
+  "264ceef971a16b34b9af21388535ba8fbd9c6ecd981b4a07a5a45db3fe2dc6ee",
+  "76012787c9c0d3a0b94391ac58a5102cf9dc428f87cc2352d4a266c9493bb31c"
+ ],
+ "epoch": 1798675200,
+ "tests": [
+  "a_history_in_memory_leaves_no_file",
+  "a_new_copy_has_its_own_privacy_hint",
+  "a_picked_item_is_pasted",
+  "another_hotkey_can_be_recorded",
+  "copies_are_kept_and_put_back",
+  "copies_from_an_ignored_program_are_not_kept",
+  "copies_stay_in_order_while_the_history_is_locked",
+  "delete_is_for_selected_search_text_first",
+  "deleting_marked_clips_keeps_the_filtered_selection",
+  "settings_keep_the_picker_alive_until_both_windows_close",
+  "the_list_opens_at_the_pointer_or_near_the_top"
+ ],
+ "fixtures": {
+  "a.png": {
+   "bytes": 44243123,
+   "sha": "75d6d60a1b3e5fb02cbc74ecc35b8290a830672bd458b7e6fc09a33b612c8752"
+  },
+  "b.png": {
+   "bytes": 44243123,
+   "sha": "e33006573bfdba9f7562fba6e32b6a0a0ddeb7deba4819cc28ee1de44e1e21cb"
+  },
+  "c.png": {
+   "bytes": 44243123,
+   "sha": "bed431ea52ec9ced2cbd5e43d356b4b4cc17809b3018ed0f790a313558a63233"
+  },
+  "part.txt": {
+   "bytes": 262144,
+   "sha": "d13e61d3704580ada1b0db470452fab9bbd5abaa5a90f56f3db69fcb280e67fb"
+  },
+  "more.txt": {
+   "bytes": 262145,
+   "sha": "3eb6c905d0aafb027532b25a24d4e0a01c0792c92db2d0882f065b057e7f0b4b"
+  },
+  "rich.txt": {
+   "bytes": 4096,
+   "sha": "f564c37c1704658d8d0f8db5121441a881d1035c8504ee827eca0333828a220c"
+  },
+  "rich.html": {
+   "bytes": 4103,
+   "sha": "697599e99d26d06f10f913c50fd058d064fdd8c2b53bbee8a1761ceb7494fc0d"
+  }
+ }
+}
