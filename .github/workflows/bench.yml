@@ -68,66 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  # Temporary, one Mac, no keys: whether the tests of selection-close compile there, and whether the headless one passes.
-  selection-close-precheck:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_mode == 'profile' && !inputs.desktop_build && !inputs.rivals && !inputs.verify && github.ref == 'refs/heads/perf/desktop' }}
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      # A failure and not a skip, which would turn a red run green.
-      - name: Only the first attempt
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        timeout-minutes: 3
-        with:
-          # The commit before this one is the product.
-          fetch-depth: 2
-          persist-credentials: false
-      - run: python3 -I -B .github/selection-close/job.py source
-        timeout-minutes: 3
-      - run: rustup toolchain install
-        timeout-minutes: 5
-      - name: Install Blood
-        timeout-minutes: 5
-        env:
-          VERSION: 0.0.22
-          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
-          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
-          mkdir -p blood
-          tar xzf blood.tar.gz -C blood
-          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
-      - run: python3 -I -B .github/selection-close/job.py core
-        timeout-minutes: 5
-      - run: python3 -I -B .github/selection-close/job.py clippy
-        timeout-minutes: 15
-      - run: python3 -I -B .github/selection-close/job.py tests
-        timeout-minutes: 20
-      # The one test without a panel. Nothing here presses a key.
-      - run: python3 -I -B .github/selection-close/job.py headless
-        timeout-minutes: 3
-      - run: python3 -I -B .github/selection-close/job.py clean
-        if: always()
-        timeout-minutes: 2
-      - run: python3 -I -B .github/selection-close/job.py judge
-        if: always()
-        timeout-minutes: 2
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        timeout-minutes: 5
-        with:
-          name: selection-close-precheck
-          path: evidence
-          if-no-files-found: error
-          retention-days: 7
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -172,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}

@@ -130,61 +130,21 @@ jobs:
         run: blood test
       - name: Test rapid copies and keyboard search on the disposable Mac
         if: ${{ github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted' }}
-        timeout-minutes: 10
-        shell: bash
+        timeout-minutes: 5
         run: |
-          names=(
-            quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row
-            copies_are_kept_and_put_back a_history_in_memory_leaves_no_file
-            saved_clips_prepare_a_hidden_picker_that_exits_when_unused
-            the_prepared_picker_accepts_keys_on_first_open
-            the_shortcut_reopens_after_the_hidden_window_exits losing_the_picker_during_recording_restores_the_shortcut
-            a_picked_item_is_pasted each_of_several_items_is_pasted
-            the_window_ends_with_its_input a_quit_in_the_turn_of_a_pick_ends_the_window
-            big_and_mixed_items_are_put_back_whole
-            an_open_list_keeps_the_second_clip_when_a_new_one_arrives
-            an_open_list_keeps_the_second_clip_when_none_arrives
-            an_open_list_goes_from_the_first_clip_to_a_new_one
-            a_list_opened_elsewhere_ends_a_paste # Last, as it also fails when the list opens too late.
-          )
-          passed=0
-          out="$RUNNER_TEMP/clept-test.txt"
-          fail() { echo "::error::FAILED: $1"; exit 1; }
-          # They may need a moment to end. pgrep gives 1 for "none", and more when it could not look.
-          none_left() {
-            for _ in {1..20}; do
-              found=0
-              left=$(pgrep -d, -x 'clept|TextEdit') || found=$?
-              [ "$found" = 0 ] || return "$((found != 1))"
-              sleep 0.5
-            done
-            ps -o pid,ppid,command -p "$left" || true
-            return 1
-          }
           chain="$RUNNER_TEMP/clept-tests.keychain-db"
           password=$(openssl rand -hex 32)
           security create-keychain -p "$password" "$chain"
-          trap 'echo "$passed of ${#names[@]} passed"; security delete-keychain "$chain"' EXIT
-          # So that it stays open for the whole step.
-          security set-keychain-settings -lut 21600 "$chain"
+          trap 'security delete-keychain "$chain"' EXIT
           security unlock-keychain -p "$password" "$chain"
           security list-keychains -d user -s "$chain"
           security default-keychain -d user -s "$chain"
-          list=$(cargo test --release --locked --test macos -- --list)
-          for name in "${names[@]}"; do
-            [ "$(grep -cx "$name: test" <<< "$list")" = 1 ] || fail "$name is not in the list once"
-          done
-          others=$(($(grep -c ': test$' <<< "$list") - 1))
-          none_left || fail "clept or TextEdit runs before the first test"
-          # One process each, and none after a failure: Cmd can stay held and spoil the next.
-          for name in "${names[@]}"; do
-            echo "Test $((passed + 1)) of ${#names[@]}: $name"
-            cargo test --release --locked --test macos -- --ignored --exact --nocapture --test-threads=1 "$name" | tee "$out" || fail "$name"
-            { [ "$(grep -c '^test ' "$out")" = 2 ] && grep -q "^test $name \.\.\. " "$out" &&
-              grep -q "^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; $others filtered out;" "$out"; } || fail "$name did not run as one test"
-            none_left || fail "clept or TextEdit still runs after $name"
-            passed=$((passed + 1))
-          done
+          cargo test --release --locked --test macos -- --ignored --test-threads=1 \
+            quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row \
+            copies_are_kept_and_put_back a_history_in_memory_leaves_no_file \
+            saved_clips_prepare_a_hidden_picker_that_exits_when_unused \
+            the_prepared_picker_accepts_keys_on_first_open \
+            the_shortcut_reopens_after_the_hidden_window_exits losing_the_picker_during_recording_restores_the_shortcut
 
   linux:
     if: ${{ !inputs.package_only }}

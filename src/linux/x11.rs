@@ -312,7 +312,7 @@ impl Thread {
     fn obey(&mut self, command: Command) -> Result<(), Failure> {
         match command {
             Command::Put(types, done) => _ = done.send(self.put(types)?),
-            Command::Paste { into, terminal, done } => _ = done.send(self.paste(into, terminal)?),
+            Command::Paste { terminal, done } => _ = done.send(self.paste(terminal)?),
         }
         Ok(())
     }
@@ -417,8 +417,8 @@ impl Thread {
     }
 
     /// Not while a key is held that would make it another key press: the server mixes these keys with
-    /// those of the real keyboard. The user may go to another program meanwhile, which must not get the item.
-    fn paste(&mut self, into: Option<String>, terminal: bool) -> Result<bool, Failure> {
+    /// those of the real keyboard.
+    fn paste(&mut self, terminal: bool) -> Result<bool, Failure> {
         let modifiers = self.x.get_modifier_mapping()?.reply()?.keycodes;
         let until = Instant::now() + RELEASE;
         let released = loop {
@@ -430,8 +430,7 @@ impl Thread {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        // `programs` is from before the wait, as this thread is the one that fills it.
-        if !released || self.active() != into {
+        if !released {
             return Ok(false);
         }
         for (key, down) in paste_keys(terminal) {
@@ -448,14 +447,9 @@ impl Thread {
         if !self.sees_windows {
             return;
         }
-        let active = self.active();
+        let active = self.windows_in(self.atoms._NET_ACTIVE_WINDOW).first().and_then(|&window| self.program_of(window));
         let open: Vec<String> = self.windows_in(self.atoms._NET_CLIENT_LIST).into_iter().filter_map(|window| self.program_of(window)).collect();
         lock(&self.programs).see(active, open);
-    }
-
-    /// The program in front, as the server has it now.
-    fn active(&self) -> Option<String> {
-        self.windows_in(self.atoms._NET_ACTIVE_WINDOW).first().and_then(|&window| self.program_of(window))
     }
 
     fn windows_in(&self, property: Atom) -> Vec<Window> {
@@ -469,130 +463,4 @@ impl Thread {
         let name = class.value.split(|&byte| byte == 0).nth(1).filter(|name| !name.is_empty())?;
         Some(String::from_utf8_lossy(name).into_owned()).filter(|name| !is_clept(name))
     }
-}
-
-/// The keys that the real `paste()` sends to a server in this test, by number and whether they go down, and what it
-/// answers. Each time it asks for the held keys, the next of `looks` begins: is Shift down, and which window is in front?
-/// The last one stays. So the order never depends on a pause.
-#[cfg(test)]
-fn pasted(looks: Vec<(bool, Window)>, into: Option<&str>, terminal: bool) -> (bool, Vec<(u8, bool)>) {
-    use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-
-    const ACTIVE: Atom = 7;
-    const XTEST: u8 = 140;
-    let (ours, mut theirs) = UnixStream::pair().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut sequence, mut look, mut keys) = (0u16, 0, Vec::new());
-        let mut head = [0; 4];
-        while theirs.read_exact(&mut head).is_ok() {
-            let mut body = vec![0; usize::from(u16::from_ne_bytes([head[2], head[3]])) * 4 - 4];
-            theirs.read_exact(&mut body).unwrap();
-            sequence += 1;
-            let word = |at: usize| u32::from_ne_bytes(body[at..at + 4].try_into().unwrap());
-            let (_, front) = looks[look.max(1) - 1];
-            let mut reply = vec![0; 32];
-            match head[0] {
-                GET_MODIFIER_MAPPING_REQUEST => {
-                    reply[1] = 1;
-                    reply.extend([50, 0, 37, 0, 0, 0, 0, 0]);
-                }
-                QUERY_KEYMAP_REQUEST => {
-                    look = looks.len().min(look + 1);
-                    // The keys begin at byte 8, and Shift is key 50.
-                    reply.resize(40, 0);
-                    reply[8 + 50 / 8] = u8::from(looks[look - 1].0) << (50 % 8);
-                }
-                GET_PROPERTY_REQUEST => {
-                    let value = match (word(4), word(0)) {
-                        (ACTIVE, _) => front.to_ne_bytes().to_vec(),
-                        (_, 1) => b"editor\0Editor\0".to_vec(),
-                        (_, 2) => b"mail\0Mail\0".to_vec(),
-                        (_, 3) => b"clept\0io.github.microck.clept.list\0".to_vec(),
-                        _ => Vec::new(),
-                    };
-                    let (bits, count) = if word(4) == ACTIVE { (32, 1) } else { (8, value.len() as u8) };
-                    reply[1] = bits;
-                    reply[8..12].copy_from_slice(&word(8).to_ne_bytes());
-                    reply[16] = count;
-                    reply.extend(value);
-                    reply.resize(reply.len().next_multiple_of(4), 0);
-                }
-                QUERY_EXTENSION_REQUEST => reply[8..10].copy_from_slice(&[1, XTEST]),
-                GET_INPUT_FOCUS_REQUEST => {}
-                XTEST => {
-                    keys.push((body[1], body[0] == KEY_PRESS_EVENT));
-                    continue;
-                }
-                other => panic!("request {other}"),
-            }
-            reply[0] = 1;
-            reply[2..4].copy_from_slice(&sequence.to_ne_bytes());
-            let more = (reply.len() as u32 - 32) / 4;
-            reply[4..8].copy_from_slice(&more.to_ne_bytes());
-            theirs.write_all(&reply).unwrap();
-        }
-        keys
-    });
-    let stream = x11rb::rust_connection::DefaultStream::from_unix_stream(ours).unwrap().0;
-    let setup = Setup { resource_id_mask: 0xff, maximum_request_length: 0xffff, ..Setup::default() };
-    let mut thread = Thread {
-        x: RustConnection::for_connected_stream(stream, setup).unwrap(),
-        root: 99,
-        window: 98,
-        atoms: Atoms {
-            CLIPBOARD: 1,
-            TARGETS: 2,
-            TIMESTAMP: 3,
-            MULTIPLE: 4,
-            INCR: 5,
-            CLEPT: 6,
-            _NET_ACTIVE_WINDOW: ACTIVE,
-            _NET_CLIENT_LIST: 8,
-        },
-        formats: Vec::new(),
-        own: Vec::new(),
-        since: 0,
-        transfers: Vec::new(),
-        look: None,
-        requestor: None,
-        source: None,
-        // What the first check saw. It must not count after the wait.
-        programs: Arc::new(Mutex::new(Programs { active: into.map(str::to_owned), ..Programs::default() })),
-        sees_windows: true,
-        commands: wake_channel().unwrap().1,
-        on_copy: |_, _| {},
-    };
-    let done = thread.paste(into.map(str::to_owned), terminal).unwrap();
-    drop(thread);
-    (done, server.join().unwrap())
-}
-
-#[test]
-fn keys_go_only_to_the_target_after_a_wait() {
-    const NONE: Window = 0;
-    const EDITOR: Window = 1;
-    const MAIL: Window = 2;
-    const CLEPT: Window = 3;
-    const UNNAMED: Window = 4;
-    let paste = [(37, true), (55, true), (55, false), (37, false)];
-    let pastes = |looks, into| {
-        let (done, keys) = pasted(looks, into, false);
-        assert!(keys == if done { paste.to_vec() } else { Vec::new() }, "{done} with {keys:?}");
-        done
-    };
-    let editor = Some("Editor");
-    assert!(pastes(vec![(false, EDITOR)], editor));
-    assert!(pastes(vec![(true, EDITOR), (false, EDITOR)], editor));
-    assert!(pastes(vec![(true, EDITOR), (true, MAIL), (false, EDITOR)], editor), "there and back");
-    for other in [MAIL, NONE, CLEPT, UNNAMED] {
-        assert!(!pastes(vec![(true, EDITOR), (false, other)], editor), "window {other}");
-    }
-    assert!(!pastes(vec![(true, EDITOR)], editor), "held for too long");
-    // A target without a name.
-    assert!(pastes(vec![(true, UNNAMED), (false, UNNAMED)], None));
-    assert!(pastes(vec![(true, NONE), (false, NONE)], None), "the desktop does not say");
-    assert!(!pastes(vec![(true, UNNAMED), (false, MAIL)], None));
-    let shifted = [(37, true), (50, true), (55, true), (55, false), (50, false), (37, false)];
-    assert_eq!(pasted(vec![(true, EDITOR), (false, EDITOR)], editor, true), (true, shifted.to_vec()), "a terminal");
 }

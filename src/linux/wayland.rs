@@ -148,19 +148,13 @@ macro_rules! data_control {
                 source: &$module::$source::$Source,
                 event: $module::$source::Event,
                 types: &Arc<Types>,
-                connection: &Connection,
-                handle: &QueueHandle<Self>,
+                _: &Connection,
+                _: &QueueHandle<Self>,
             ) {
                 match event {
                     $module::$source::Event::Send { mime_type, fd } => send(types.clone(), mime_type, fd),
-                    // Somebody else copied something. The library keeps a source and its data until the desktop says
-                    // that its number is free, which may wait for the desktop's next event. So the source gets empty
-                    // data. A send that already waits in the queue has its own share of the old, as has every reader.
-                    $module::$source::Event::Cancelled => {
-                        let empty = handle.make_data::<$module::$source::$Source, Arc<Types>>(Arc::default());
-                        connection.backend().set_data(source.id(), empty).ok();
-                        source.destroy();
-                    }
+                    // Somebody else copied something.
+                    $module::$source::Event::Cancelled => source.destroy(),
                     _ => {}
                 }
             }
@@ -433,7 +427,7 @@ impl Thread {
                 self.queue.roundtrip(&mut self.state)?;
                 done.send(true).ok();
             }
-            Command::Paste { terminal, done, .. } => {
+            Command::Paste { terminal, done } => {
                 self.paste(terminal);
                 self.queue.roundtrip(&mut self.state)?;
                 done.send(self.keyboard.is_some()).ok();
@@ -483,104 +477,3 @@ impl Thread {
     }
 }
 
-
-#[cfg(test)]
-mod tests {
-    use std::net::Shutdown;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
-    use std::sync::Weak;
-    use std::time::Duration;
-
-    use super::*;
-
-    fn numbers(numbers: &[u32]) -> Vec<u8> {
-        numbers.iter().flat_map(|number| number.to_ne_bytes()).collect()
-    }
-
-    fn string(text: &str) -> Vec<u8> {
-        let mut bytes = [&numbers(&[text.len() as u32 + 1])[..], text.as_bytes()].concat();
-        bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
-        bytes
-    }
-
-    fn event(from: u32, number: u32, arguments: &[u8]) -> Vec<u8> {
-        [&numbers(&[from, (8 + arguments.len() as u32) << 16 | number])[..], arguments].concat()
-    }
-
-    /// All in one message, so the client reads it in one go.
-    fn tell(desktop: &UnixStream, events: &[u8], pipes: [&std::io::PipeWriter; 3]) {
-        let files = pipes.map(|pipe| pipe.as_raw_fd());
-        let size = size_of_val(&files) as u32;
-        // Numbers of 8 bytes, as the header has to be aligned.
-        let mut control = [0u64; 8];
-        let mut part = libc::iovec { iov_base: events.as_ptr().cast_mut().cast(), iov_len: events.len() };
-        let sent = unsafe {
-            let mut message: libc::msghdr = std::mem::zeroed();
-            message.msg_iov = &mut part;
-            message.msg_iovlen = 1;
-            message.msg_control = control.as_mut_ptr().cast();
-            message.msg_controllen = libc::CMSG_SPACE(size) as usize;
-            let header = libc::CMSG_FIRSTHDR(&message);
-            (*header).cmsg_level = libc::SOL_SOCKET;
-            (*header).cmsg_type = libc::SCM_RIGHTS;
-            (*header).cmsg_len = libc::CMSG_LEN(size) as usize;
-            libc::CMSG_DATA(header).cast::<[i32; 3]>().write_unaligned(files);
-            libc::sendmsg(desktop.as_raw_fd(), &message, 0)
-        };
-        assert_eq!(sent, events.len() as isize);
-    }
-
-    /// The test is the desktop at the other end of the socket. It never says that a number is free.
-    #[test]
-    fn a_cancelled_source_answers_every_send_and_then_keeps_nothing() {
-        // More than a pipe holds, so a send lasts until somebody reads.
-        const SIZE: usize = 1 << 20;
-        for protocol in ["ext_data_control_manager_v1", "zwlr_data_control_manager_v1"] {
-            let (here, desktop) = UnixStream::pair().unwrap();
-            // A client that waits for more than it gets here fails then, and does not wait for ever.
-            let end = desktop.try_clone().unwrap();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(10));
-                end.shutdown(Shutdown::Both)
-            });
-
-            // The client numbers what it asks for: 2 is the list of what the desktop has, 3 the sign that the
-            // list is complete, 4 the seat, 5 the manager, 6 the device, and 7 and 8 are the two sources.
-            let global = |name, what| event(2, 0, &[numbers(&[name]), string(what), numbers(&[1])].concat());
-            let answers = [global(1, "wl_seat"), global(2, protocol), event(3, 0, &numbers(&[0]))].concat();
-            (&desktop).write_all(&answers).unwrap();
-            let connection = Connection::from_socket(here).unwrap();
-            let (globals, queue) = registry_queue_init::<State>(&connection).unwrap();
-            let seat: WlSeat = globals.bind(&queue.handle(), 1..=1, ()).unwrap();
-            let manager = manager(&globals, &queue.handle(), &seat).unwrap();
-            let state = State { copied: None, look: None, windows: HashMap::new(), programs: Arc::default() };
-            let commands = wake_channel().unwrap().1;
-            let mut thread =
-                Thread { connection, queue, state, manager, keyboard: None, commands, on_copy: |_, _| {}, started: Instant::now() };
-
-            let clip = |byte: u8| Arc::<Types>::new(vec![("image/png".to_owned(), Arc::new(vec![byte; SIZE]))]);
-            let (older, newer) = (clip(1), clip(2));
-            let shares = [Arc::downgrade(&older), Arc::downgrade(&newer)];
-            thread.put(older);
-            thread.put(newer);
-
-            let send = |source| event(source, 0, &string("image/png"));
-            let cancelled = |source| event(source, 1, &[]);
-            let pipes = [(); 3].map(|()| std::io::pipe().unwrap());
-            tell(&desktop, &[send(7), cancelled(7), send(7), send(8)].concat(), pipes.each_ref().map(|(_, into)| into));
-            let readers = pipes.map(|(out, _)| out);
-            thread.queue.blocking_dispatch(&mut thread.state).unwrap();
-            // Two programs still read the older one. One reads the newer one, which is on the clipboard too.
-            assert_eq!(shares.each_ref().map(Weak::strong_count), [2, 2], "{protocol}");
-
-            (&desktop).write_all(&cancelled(8)).unwrap();
-            thread.queue.blocking_dispatch(&mut thread.state).unwrap();
-            assert_eq!(shares.each_ref().map(Weak::strong_count), [2, 1], "{protocol}");
-
-            for (reader, byte) in readers.into_iter().zip([1, 1, 2]) {
-                assert!(read_all(reader.into()) == Some(vec![byte; SIZE]), "{protocol}: {byte}");
-            }
-        }
-    }
-}

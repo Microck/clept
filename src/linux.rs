@@ -23,7 +23,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use clept::ID;
-use clept::picker::{Page, ToTray};
+use clept::picker::ToTray;
 use clept::settings::{Hotkey, Program, Settings};
 use rune_dbus::{MatchRule, Message};
 
@@ -43,7 +43,7 @@ enum Event {
     Hotkey,
     Wish(Wish),
     /// The window sent something that this thread has to do.
-    FromWindow(u64, ToTray),
+    FromWindow(u32, ToTray),
 }
 
 static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
@@ -131,7 +131,7 @@ pub fn run() {
             Event::Hotkey | Event::Wish(Wish::Show) => open_list(Some(desktop().clipboard.programs().front.clone())),
             Event::Wish(Wish::Quit) => break,
             Event::Wish(wish) => obey(wish),
-            Event::FromWindow(connection, message) => tray::answer(connection, message),
+            Event::FromWindow(process, message) => tray::answer(process, message),
         }
     }
     // Some desktops keep the keys of a program that has ended.
@@ -199,22 +199,22 @@ fn obey(wish: Wish) {
 
 /// `came_from` is the program the user types in, as far as the desktop says so. None when they came
 /// another way: then nobody can say where they were, so a picked item is only put on the clipboard.
-fn open_list(came_from: clipboard::Target) {
-    let into = clipboard::came_from(came_from);
+fn open_list(came_from: Option<Option<String>>) {
+    clipboard::came_from(came_from);
     let desktop = desktop();
     let at_cursor = tray::at_cursor();
     if let Some(gnome) = &desktop.gnome {
         gnome.place(at_cursor);
     }
     // On Wayland the window or GNOME's extension finds the place.
-    tray::show(|_| Page::List { spot: desktop.caret.as_ref().and_then(|caret| caret.spot(at_cursor)), into });
+    tray::show_list(|_| desktop.caret.as_ref()?.spot(at_cursor));
 }
 
 // ---- for tray.rs -----------------------------------------------------------------
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
-pub fn pass_on(connection: u64, message: ToTray) {
-    send(Event::FromWindow(connection, message));
+pub fn pass_on(process: u32, message: ToTray) {
+    send(Event::FromWindow(process, message));
 }
 
 /// False on desktops where only the user can set one, in the desktop's own settings.
