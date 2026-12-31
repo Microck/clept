@@ -1,0 +1,252 @@
+diff --git a/src/mac.rs b/src/mac.rs
+index d3e7c3736a7bb27fdaea7ae08e558efccd4b61bb..3231dcccc2aa982bc891cd004898ac8ec4ef1430 100644
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -29,7 +29,8 @@ use objc2_core_graphics::*;
+ use objc2_foundation::*;
+ use objc2_service_management::{SMAppService, SMAppServiceStatus};
+ 
+-use crate::tray::{self, PAUSED, SKIP_NEXT, settings};
++use crate::tray::{self, SKIP_NEXT, settings};
++use clipboard::Pause;
+ 
+ /// A second `clept` asks the running one for the window with this notification.
+ const SHOW: &str = "dev.micr.clept.show";
+@@ -352,7 +353,10 @@ define_class!(
+             }.to_string()));
+             open.setKeyEquivalentModifierMask(held.iter().filter(|(on, _)| *on).map(|(_, flag)| *flag).collect());
+             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+-            self.add(menu, "Pause", sel!(pause:), PAUSED.load(Relaxed));
++            let pause = clipboard::pause();
++            // Copies still stay out then, and choosing it goes back to Pause.
++            let title = if pause == Pause::Ending { "Resuming…" } else { "Pause" };
++            self.add(menu, title, sel!(pause:), pause != Pause::Off);
+             self.add(menu, "Ignore Next Copy", sel!(skip:), SKIP_NEXT.load(Relaxed));
+             self.add(menu, "Clear History…", sel!(clear:), false);
+             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+index 56921b09e36f2466b834189256b429595e571181..1b69aa6ecccfee187841cc26a847624b1aabb3d3 100644
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -1,7 +1,7 @@
+ //! The clipboard's thread: saves what other programs copy, puts picked clips back and pastes them.
+ 
+ use std::path::PathBuf;
+-use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+ use std::sync::mpsc::{Receiver, Sender, channel};
+ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+ use std::time::{Duration, Instant};
+@@ -23,8 +23,8 @@ use super::formats::{is_private, read, types, write};
+ use super::hotkey::PASTE_KEY;
+ use super::{Activity, CAME_FROM, from_main, front, identifier, is_open, on_main, palette, path_of, question};
+ use crate::tray::{
+-    PAUSED, Picked, SKIP_NEXT, openings_if_closed, picker_process, restore, save, settings, unless_opened_since,
+-    update_list, wants_from, within,
++    Picked, SKIP_NEXT, openings_if_closed, picker_process, restore, save, settings, unless_opened_since, update_list,
++    wants_from, within,
+ };
+ 
+ /// macOS tells nobody about a copy. It only counts them, so this thread compares the number this often.
+@@ -50,7 +50,7 @@ const INSERT: Duration = Duration::from_secs(1);
+ enum Wish {
+     PutBack(Picked),
+     Look,
+-    /// Only to wake this thread, which finds RESUMING.
++    /// Only to wake this thread, which finds Pause::Ending.
+     Resume,
+ }
+ 
+@@ -107,31 +107,41 @@ fn seen() -> MutexGuard<'static, Seen> {
+     SEEN.lock().unwrap_or_else(PoisonError::into_inner)
+ }
+ 
+-/// Pause has ended, but this thread was using the pasteboard and has yet to skip what is there. Until then it is
+-/// as good as paused.
+-static RESUMING: AtomicBool = AtomicBool::new(false);
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Pause {
++    Off,
++    On,
++    /// The user has ended it, but this thread is using the pasteboard and has yet to skip what is there. Until then
++    /// copies stay out, and the menu says so.
++    Ending,
++}
++
++/// Whoever wants SEEN too takes that first, or only tries to. The menu waits for this one, so nobody may read or
++/// write the pasteboard while holding it. Counting is fine, as no other program has a part in that.
++static PAUSE: Mutex<Pause> = Mutex::new(Pause::Off);
++
++fn lock_pause() -> MutexGuard<'static, Pause> {
++    PAUSE.lock().unwrap_or_else(PoisonError::into_inner)
++}
+ 
+-fn paused() -> bool {
+-    PAUSED.load(Acquire) || RESUMING.load(Relaxed)
++pub fn pause() -> Pause {
++    *lock_pause()
+ }
+ 
+ /// For the menu, on the main thread. Pause ends with what is on the pasteboard now, not at the next look: the user
+ /// may have copied something else by then.
+ pub fn toggle_pause(pasteboard: impl FnOnce() -> Retained<NSPasteboard>) {
+-    if !PAUSED.load(Relaxed) {
+-        return PAUSED.store(true, Relaxed);
+-    }
++    let mut pause = lock_pause();
++    *pause = if *pause != Pause::On {
++        Pause::On
+     // Never waits, as a program can take minutes to hand over what it promised.
+-    let mut free = SEEN.try_lock();
+-    RESUMING.store(free.is_err(), Relaxed);
+-    if let Ok(seen) = &mut free {
+-        **seen = Seen { count: pasteboard().changeCount(), wanted: false };
+-    }
+-    // Last, so that `paused` never misses a Pause.
+-    PAUSED.store(false, Release);
+-    if free.is_err() {
++    } else if let Ok(mut seen) = SEEN.try_lock() {
++        *seen = Seen { count: pasteboard().changeCount(), wanted: false };
++        Pause::Off
++    } else {
+         wish(Wish::Resume);
+-    }
++        Pause::Ending
++    };
+ }
+ 
+ /// The main thread hears when another program comes to the front.
+@@ -189,7 +199,7 @@ fn a_request_during_the_privacy_wait_stays_queued_and_cannot_end_it() {
+     assert!(timer.poll(&wishes, Instant::now(), false).is_none());
+ }
+ 
+-/// The only test that uses PAUSED. It has a pasteboard of its own and leaves the one of the user alone.
++/// The only test that uses PAUSE. It has a pasteboard of its own and leaves the one of the user alone.
+ #[test]
+ fn what_was_there_when_pause_ended_stays_out_and_the_next_copy_goes_in() {
+     use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+@@ -234,9 +244,26 @@ fn what_was_there_when_pause_ended_stays_out_and_the_next_copy_goes_in() {
+     copy("before");
+     assert_eq!(saved().as_deref(), Some("before"));
+ 
++    // A copy during the last try to read an empty pasteboard is for the next look.
++    own.clearContents();
++    assert!(clipboard.new_copy());
++    let tries = std::cell::Cell::new(0);
++    let late = || {
++        tries.set(tries.get() + 1);
++        if tries.get() == RETRIES {
++            copy("late");
++        }
++        Settings::default()
++    };
++    assert!(clipboard.settled(late).is_none());
++    assert_eq!(saved().as_deref(), Some("late"));
++
+     toggle();
+     copy("paused");
+     assert_eq!(saved(), None);
++    copy("not even read");
++    assert!(clipboard.new_copy());
++    assert!(clipboard.settled(|| panic!("read during Pause")).is_none());
+     copy("looked at late");
+     toggle();
+     assert_eq!(saved(), None);
+@@ -286,6 +313,30 @@ fn what_was_there_when_pause_ended_stays_out_and_the_next_copy_goes_in() {
+     assert_eq!(saved(), None);
+     // Or the promise was never asked for, and this showed nothing.
+     assert!(!seen().wanted);
++    assert_eq!(pause(), Pause::Off);
++
++    // Pause ends while the pasteboard is in use.
++    let in_use = seen();
++    toggle();
++    toggle();
++    assert_eq!(pause(), Pause::Ending);
++    drop(in_use);
++    copy("before the count");
++    assert!(!clipboard.new_copy());
++    assert_eq!(pause(), Pause::Off);
++    copy("after the count");
++    assert_eq!(saved().as_deref(), Some("after the count"));
++
++    // The user thinks better of it.
++    let in_use = seen();
++    toggle();
++    toggle();
++    toggle();
++    drop(in_use);
++    copy("paused again");
++    assert_eq!(saved(), None);
++    assert_eq!(pause(), Pause::On);
++    toggle();
+ 
+     copy("last");
+     assert_eq!(saved().as_deref(), Some("last"));
+@@ -353,14 +404,17 @@ struct Reading {
+ impl Clipboard {
+     /// What is there now is not to be saved.
+     fn skip(&self, seen: &mut Seen) {
+-        // Before the count, or it could miss the last copy before a Resume that comes in between.
+-        RESUMING.swap(false, Acquire);
++        // Held for the count, or it could miss the last copy before a Resume that comes in between.
++        let mut pause = lock_pause();
+         *seen = Seen { count: self.pasteboard.changeCount(), wanted: false };
++        if *pause == Pause::Ending {
++            *pause = Pause::Off;
++        }
+     }
+ 
+     fn new_copy(&self) -> bool {
+         let mut seen = seen();
+-        if RESUMING.load(Relaxed) {
++        if pause() == Pause::Ending {
+             self.skip(&mut seen);
+             return false;
+         }
+@@ -401,24 +455,24 @@ impl Clipboard {
+         // A delayed write can outlast the foreground lookback. Keep the same
+         // candidates until the pasteboard changes hands.
+         let mut sources = Self::in_front();
++        // Marked as seen only when a try begins, or nobody would look at a copy that comes during the last one.
++        let mut count = seen().count;
+         for _ in 0..RETRIES {
+             self.timer.settle();
+             let mut seen = seen();
+-            if paused() || !seen.wanted {
++            if pause() != Pause::Off || !seen.wanted {
+                 return None;
+             }
++            seen.count = count;
+             let settings = settings();
+             let reading = self.read(settings.skip_private);
+-            // Pause can have come during the read, and even gone.
+-            if paused() {
+-                if RESUMING.load(Relaxed) {
+-                    self.skip(&mut seen);
+-                }
++            // Pause can have come during the read, and may end with it.
++            if pause() != Pause::Off {
++                self.skip(&mut seen);
+                 return None;
+             }
+-            let count = self.pasteboard.changeCount();
++            count = self.pasteboard.changeCount();
+             if count != seen.count {
+-                seen.count = count;
+                 sources = Self::in_front();
+                 continue;
+             }
+diff --git a/src/tray.rs b/src/tray.rs
+index a615771568d462a965894a14051b556fffcc3594..9c6a854e601cf3faeb431c24e085218827dfd0b6 100644
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -35,6 +35,8 @@ static PREVIEW_READY: Condvar = Condvar::new();
+ static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
+ /// Connection to the window recording a new hotkey, or zero. The previous window can exit after the next starts.
+ static RECORDING: AtomicU64 = AtomicU64::new(0);
++/// macOS has a Pause of its own, in mac/clipboard.rs.
++#[cfg(not(target_os = "macos"))]
+ pub static PAUSED: AtomicBool = AtomicBool::new(false);
+ pub static SKIP_NEXT: AtomicBool = AtomicBool::new(false);
+ /// The files of programs that copied something since Clept started.

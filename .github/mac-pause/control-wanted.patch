@@ -1,0 +1,13 @@
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+index 849edffb77e8f5400f47abf15ec92f0f0bc5a92a..9ac204c76a612fa2d3bb85b5e1acec1a8d64011d 100644
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -136,7 +136,7 @@ pub fn toggle_pause(pasteboard: impl FnOnce() -> Retained<NSPasteboard>) {
+         Pause::On
+     // Never waits, as a program can take minutes to hand over what it promised.
+     } else if let Ok(mut seen) = SEEN.try_lock() {
+-        *seen = Seen { count: pasteboard().changeCount(), wanted: false };
++        *seen = Seen { count: pasteboard().changeCount(), wanted: true };
+         Pause::Off
+     } else {
+         wish(Wish::Resume);

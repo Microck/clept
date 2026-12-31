@@ -1,0 +1,15 @@
+diff --git a/src/mac.rs b/src/mac.rs
+index 3231dcccc2aa982bc891cd004898ac8ec4ef1430..ed5e842f22c92f0d7145bbefc856d198485bace6 100644
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -355,8 +355,8 @@ define_class!(
+             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+             let pause = clipboard::pause();
+             // Copies still stay out then, and choosing it goes back to Pause.
+-            let title = if pause == Pause::Ending { "Resuming…" } else { "Pause" };
+-            self.add(menu, title, sel!(pause:), pause != Pause::Off);
++            let title = "Pause";
++            self.add(menu, title, sel!(pause:), pause == Pause::On);
+             self.add(menu, "Ignore Next Copy", sel!(skip:), SKIP_NEXT.load(Relaxed));
+             self.add(menu, "Clear History…", sel!(clear:), false);
+             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));

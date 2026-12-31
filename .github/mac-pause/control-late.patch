@@ -1,0 +1,12 @@
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+index 849edffb77e8f5400f47abf15ec92f0f0bc5a92a..feaa99a5b304280235dbaa09b52a23e496e89121 100644
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -476,6 +476,7 @@ impl Clipboard {
+             }
+             count = self.pasteboard.changeCount();
+             if count != seen.count {
++                seen.count = count;
+                 sources = Self::in_front();
+                 continue;
+             }
