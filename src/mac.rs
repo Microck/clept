@@ -18,7 +18,7 @@ use std::sync::mpsc::channel;
 
 use block2::RcBlock;
 use clept::palette::CLEPT;
-use clept::picker::{Page, ToTray};
+use clept::picker::ToTray;
 use clept::settings::{Hotkey, HotkeyKey, Program};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -29,8 +29,7 @@ use objc2_core_graphics::*;
 use objc2_foundation::*;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-use crate::tray::{self, SKIP_NEXT, settings};
-use clipboard::Pause;
+use crate::tray::{self, PAUSED, SKIP_NEXT, settings};
 
 /// A second `clept` asks the running one for the window with this notification.
 const SHOW: &str = "dev.micr.clept.show";
@@ -194,11 +193,9 @@ pub fn find_graphics() {
 pub fn open_list() {
     let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
-    let into = front.map_or(0, |front| front.processIdentifier());
-    // Before the request for the list, which paste() can only see together with this.
-    CAME_FROM.store(into, Relaxed);
+    CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
     let caret = tray::at_cursor().then(caret::ask);
-    tray::show(|_| Page::List { spot: Some(caret.map_or_else(caret::pointer, caret::Asked::spot)), into });
+    tray::show_list(|_| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
     // After the list, as nothing may delay that.
     clipboard::look();
 }
@@ -214,10 +211,10 @@ pub(crate) fn release_picker_memory() {
 }
 
 /// Brings a message from the window to this thread.
-pub fn pass_on(connection: u64, message: ToTray) {
+pub fn pass_on(process: u32, message: ToTray) {
     on_main(move |_| {
         let before = tray::at_cursor();
-        tray::answer(connection, message);
+        tray::answer(process, message);
         let after = tray::at_cursor();
         if before != after {
             if after { palette::enable() } else { palette::turn(false) }
@@ -353,10 +350,7 @@ define_class!(
             }.to_string()));
             open.setKeyEquivalentModifierMask(held.iter().filter(|(on, _)| *on).map(|(_, flag)| *flag).collect());
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            let pause = clipboard::pause();
-            // Copies still stay out then, and choosing it goes back to Pause.
-            let title = if pause == Pause::Ending { "Resuming…" } else { "Pause" };
-            self.add(menu, title, sel!(pause:), pause != Pause::Off);
+            self.add(menu, "Pause", sel!(pause:), PAUSED.load(Relaxed));
             self.add(menu, "Ignore Next Copy", sel!(skip:), SKIP_NEXT.load(Relaxed));
             self.add(menu, "Clear History…", sel!(clear:), false);
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
@@ -374,7 +368,7 @@ define_class!(
 
         #[unsafe(method(pause:))]
         fn pause(&self, _sender: &NSObject) {
-            clipboard::toggle_pause(NSPasteboard::generalPasteboard);
+            PAUSED.fetch_not(Relaxed);
         }
 
         #[unsafe(method(skip:))]

@@ -11,7 +11,6 @@
 
 #![cfg(windows)]
 
-use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,7 +21,6 @@ use clept::store::{Clip, Index, Kind, Store};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::*;
-use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::System::StationsAndDesktops::*;
@@ -487,120 +485,6 @@ fn copies_are_kept_and_put_back() {
     assert_eq!(run.newest(4).kind, Kind::Text);
     run.press(&[VK_DELETE, VK_RETURN, VK_ESCAPE]);
     assert_eq!(run.newest(3).kind, Kind::Files);
-}
-
-/// How much memory Clept's tray may have. Above it Windows says no by itself, as on a PC that has none left.
-struct MemoryLimit(HANDLE);
-
-impl MemoryLimit {
-    fn new(run: &Running) -> MemoryLimit {
-        unsafe {
-            let job = CreateJobObjectW(null(), null());
-            assert!(!job.is_null());
-            assert_ne!(AssignProcessToJobObject(job, run.clept.as_raw_handle()), 0);
-            MemoryLimit(job)
-        }
-    }
-
-    /// In bytes, or None for no limit.
-    fn set(&self, bytes: Option<usize>) {
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        if let Some(bytes) = bytes {
-            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-            limits.ProcessMemoryLimit = bytes;
-        }
-        let size = size_of_val(&limits) as u32;
-        let kind = JobObjectExtendedLimitInformation;
-        assert_ne!(unsafe { SetInformationJobObject(self.0, kind, (&raw const limits).cast(), size) }, 0);
-    }
-}
-
-impl Drop for MemoryLimit {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-/// A warning of Clept, whatever it says.
-fn warning() -> Option<HWND> {
-    // The class of every message box.
-    Some(unsafe { FindWindowW(w!("#32770"), w!("Clept")) }).filter(|window| !window.is_null())
-}
-
-fn says(window: HWND, what: &str) -> bool {
-    let mut part = null_mut();
-    loop {
-        // The icon and the text.
-        part = unsafe { FindWindowExW(window, part, w!("Static"), null()) };
-        if part.is_null() {
-            return false;
-        }
-        let mut text = [0u16; 200];
-        // Unlike GetWindowTextW this also asks another program.
-        unsafe { SendMessageW(part, WM_GETTEXT, text.len(), text.as_mut_ptr() as LPARAM) };
-        if text.starts_with(&utf16(what)) {
-            return true;
-        }
-    }
-}
-
-#[test]
-#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
-fn an_item_without_memory_leaves_the_clipboard_as_it_was() {
-    let mut run = Running::start(Some(Settings::default()));
-    // 100 million pixels in one color, the most that Clept keeps. The file is small, and only the bitmap is big:
-    // 200 MB as gray and alpha, which then grow to 400 MB.
-    let mut picture = Vec::new();
-    let mut encoder = png::Encoder::new(&mut picture, 10_000, 10_000);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::One);
-    encoder.write_header().unwrap().write_image_data(&vec![0; 1_250 * 10_000]).unwrap();
-    run.copy(&[(format("PNG"), picture)]);
-    assert_eq!(run.newest(1).kind, Kind::Image);
-    run.copy(&[(CF_TEXT16, bytes16("before"))]);
-    assert_eq!(run.newest(2).kind, Kind::Text);
-    let field = Field::new(50);
-    let limit = MemoryLimit::new(&run);
-
-    // Too little for the first block, and then enough for that one but not for its growth.
-    for most in [150_000_000, 300_000_000] {
-        field.to_front();
-        hotkey();
-        // The picture, and after it the text, which may not be pasted either.
-        for key in [VK_DOWN, VK_TAB, VK_UP, VK_TAB] {
-            chord(&[key]);
-        }
-        // For the small picture in the list.
-        wait(1_000);
-        let changes = unsafe { GetClipboardSequenceNumber() };
-        limit.set(Some(most));
-        chord(&[VK_RETURN]);
-        let window = until("the warning", || {
-            warning().filter(|&window| says(window, "Clept could not put this item on the clipboard."))
-        });
-        limit.set(None);
-        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
-        until("the warning to close", || (unsafe { IsWindow(window) } == 0).then_some(()));
-        // Longer than the pause between two items.
-        wait(1_500);
-        assert!(warning().is_none(), "it says so once");
-        assert_eq!(unsafe { GetClipboardSequenceNumber() }, changes, "nothing touched the clipboard");
-        assert_eq!(read(run.owner, CF_TEXT16).unwrap(), bytes16("before"));
-        assert_eq!(field.text(), "");
-        assert_eq!(run.newest(2).kind, Kind::Text, "nothing moved up");
-        assert!(run.clept.try_wait().unwrap().is_none(), "Clept still runs");
-    }
-
-    // So it was the limit: without one the same picture goes on the clipboard.
-    field.to_front();
-    hotkey();
-    chord(&[VK_DOWN]);
-    chord(&[VK_RETURN]);
-    until("the bitmap", || {
-        let size = clipboard(run.owner, || unsafe { GlobalSize(GetClipboardData(CF_DIB)) });
-        (size >= size_of::<BITMAPINFOHEADER>() + 400_000_000).then_some(())
-    });
-    until("the picture to move up", || (run.newest(2).kind == Kind::Image).then_some(()));
 }
 
 #[test]

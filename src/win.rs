@@ -12,7 +12,7 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
-use clept::picker::{Page, ToTray};
+use clept::picker::ToTray;
 use clept::settings::{Hotkey, Program};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -157,7 +157,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
         // Then nobody can say where the user was, so a picked item is only put on the clipboard.
         (SHOW, _) | (TRAY, WM_LBUTTONUP) => open_list(null_mut()),
         (TRAY, WM_RBUTTONUP) => menu(hwnd),
-        (FROM_WINDOW, _) => tray::answer(wide as u64, *unsafe { Box::from_raw(long as *mut ToTray) }),
+        (FROM_WINDOW, _) => tray::answer(wide as u32, *unsafe { Box::from_raw(long as *mut ToTray) }),
         // The scaling may have changed. Windows says that itself only to windows the user can see.
         (WM_DISPLAYCHANGE, _) => icon(hwnd, NIM_MODIFY),
         (other, _) if Some(&other) == TASKBAR_CREATED.get() => icon(hwnd, NIM_ADD),
@@ -172,7 +172,7 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
 fn open_list(front: HWND) {
     // It can answer while the list is on its way to the window, so the user hardly waits for it.
     let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
-    tray::show(|picker| {
+    tray::show_list(|picker| {
         // A second hotkey in the picker still belongs to the original window.
         let mut process = 0;
         if !front.is_null() {
@@ -181,15 +181,14 @@ fn open_list(front: HWND) {
         if process != picker {
             CAME_FROM.store(front as isize, Relaxed);
         }
-        // Of an HWND only 32 bits count, in 64-bit programs too.
-        Page::List { spot: Some(caret.map_or_else(caret::pointer, caret::Asked::spot)), into: CAME_FROM.load(Relaxed) as i32 }
+        Some(caret.map_or_else(caret::pointer, caret::Asked::spot))
     });
 }
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
-pub fn pass_on(connection: u64, message: ToTray) {
+pub fn pass_on(process: u32, message: ToTray) {
     let message = Box::into_raw(Box::new(message));
-    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, connection as WPARAM, message as LPARAM) } == 0 {
+    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, process as WPARAM, message as LPARAM) } == 0 {
         drop(unsafe { Box::from_raw(message) });
     }
 }

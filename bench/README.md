@@ -27,7 +27,7 @@ The machines of GitHub have no graphics card, so Windows draws in software there
 One run is one tool with one number of clips. `windows/measure.ps1` does it:
 
 1. The timer tests itself three times. It must see a list of its own at once, must not count a panel before its text, which comes 200 ms late on purpose, and must see nothing on a screen that stands still.
-2. It measures the floor, the median time over 21 presses to show a plain window that is ready. Tools can be faster than this.
+2. It measures the floor: a window that is ready and only has to be shown. No tool can be faster than this.
 3. It installs the tool from its pinned file, writes the settings in `windows/tools.json` and starts it.
 4. It copies the clips, one every 300 ms, through the real clipboard. Every tenth is a picture, the others are texts.
 5. It restarts the tool and leaves it alone for 180 seconds. Then come the memory samples, the presses, the searches and the memory again. Windows records the program names in the installation folder as soon as the searches end, while a helper that draws the list may still be running. This check is part of the 20 seconds before the first memory sample.

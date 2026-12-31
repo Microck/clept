@@ -13,9 +13,7 @@ mod windows;
 mod settings;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
@@ -25,7 +23,7 @@ use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
     App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent, KeyboardDispatch, Mods,
-    Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollAnchor, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
+    Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
     text_input,
 };
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
@@ -217,9 +215,6 @@ struct History {
     picked: usize,
     /// Clips marked to be pasted together, in this order. They stay marked when the query hides them.
     marked: Vec<u64>,
-    /// Clips deleted here that no list has answered yet, oldest first. The tray can have made a list before it
-    /// heard of them.
-    removing: Vec<u64>,
     /// Rows ask for theirs while they are drawn, oldest first.
     previews: RefCell<Vec<Asked>>,
     /// The row under the pointer. It shows its buttons while `pointing`.
@@ -246,9 +241,6 @@ struct History {
     /// The user has to press once more to delete what is on disk.
     confirming: bool,
     open: bool,
-    /// From the Show that opened the list until it hides, for `deliver` on another thread.
-    shown: Option<Arc<()>>,
-    into: i32,
     #[cfg(target_os = "macos")]
     interaction: Option<clept::mac::Interaction>,
     #[cfg(windows)]
@@ -268,7 +260,6 @@ impl History {
             found_version: 0,
             picked: 0,
             marked: Vec::new(),
-            removing: Vec::new(),
             previews: RefCell::default(),
             under: None,
             pointing: false,
@@ -284,8 +275,6 @@ impl History {
             programs: Vec::new(),
             confirming: false,
             open: false,
-            shown: None,
-            into: 0,
             #[cfg(target_os = "macos")]
             interaction: None,
             #[cfg(windows)]
@@ -300,12 +289,6 @@ impl History {
             self.query.clear();
         }
         self.index = index;
-        if !self.removing.is_empty() {
-            // Sorted once, so each row can look up its hash.
-            let mut removing = self.removing.clone();
-            removing.sort_unstable();
-            self.index.retain(|hash| removing.binary_search(&hash).is_err());
-        }
         self.index.filter(&self.query.text);
         self.rows_changed();
     }
@@ -316,38 +299,8 @@ impl History {
             idle.shows += 1;
         }
         match message {
-            ToWindow::List(index, removed) => {
-                // The tray is done with these. One that is still in the list could not be deleted.
-                self.removing.drain(..removed);
-                // Clips can arrive above the highlighted one while the user looks at it. Keep it
-                // highlighted, except on the first row, where the newest clip is the choice.
-                let clip = (self.open && self.picked > 0).then(|| self.hash(self.picked));
-                let (old, picked) = (std::mem::take(&mut self.index), self.picked);
+            ToWindow::List(index) => {
                 self.replace_list(Index::from_bytes(index));
-                let row = clip.and_then(|clip| (0..self.index.matches().len()).find(|&at| self.hash(at) == clip));
-                match row {
-                    // It was copied again, so it is above the rows in view.
-                    Some(0) => self.move_to(0, tx),
-                    Some(at) => {
-                        self.picked = at;
-                        // Rune holds the first row in view that is still there, and goes on with a
-                        // scroll that is under way. Hold the highlighted clip instead only if it was
-                        // in view and would move, as when it, or one above it, was copied again.
-                        tx.read_anchors("rows", usize::MAX, |s: &mut History, seen, tx| {
-                            // The same update may have emptied the list since.
-                            let Some(&clip) = s.index.matches().get(s.picked) else { return };
-                            let key = row_key(s.index.hash(clip), s.index.time(clip));
-                            // Rune answers from the last view, although several lists can have arrived
-                            // since. The row there has the key of the copy that it showed.
-                            let Some(below) = seen.iter().position(|row| row.key.starts_with(&key[..CLIP])) else { return };
-                            if !s.picked.checked_sub(below).is_some_and(|first| s.row_key(first) == seen[0].key) {
-                                tx.scroll_to_anchor(ScrollAnchor::new(key, seen[below].local_offset));
-                            }
-                        });
-                    }
-                    None if clip.is_some() => self.highlight_neighbour(&old, picked, tx),
-                    None => {}
-                }
                 tx.instant();
                 #[cfg(windows)]
                 windows::prepare_emoji(self, tx);
@@ -374,8 +327,7 @@ impl History {
             }
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
-            ToWindow::Show(Page::List { into, .. }) => {
-                self.into = into;
+            ToWindow::Show(Page::List(_)) => {
                 #[cfg(target_os = "macos")]
                 self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
                 self.open = true;
@@ -403,44 +355,8 @@ impl History {
         true
     }
 
-    /// The highlighted clip is gone from the list. As after a delete here, the next clip takes its place, or else
-    /// the one before. That is one that stayed as it was: a clip that was copied again went to the top. If
-    /// none did, the highlight keeps its row number.
-    fn highlight_neighbour(&mut self, old: &Index, picked: usize, tx: &mut Tx) {
-        // The time alone does not say what came next. Two clips can share one after the list was rebuilt from
-        // the files, and a new clip can be older than the one that is gone if the clock went back.
-        let id = |index: &Index, row: u32| (index.hash(row), index.time(row));
-        let stayed: HashMap<_, _> = self.index.matches().iter().enumerate().map(|(at, &row)| (id(&self.index, row), at)).collect();
-        let (above, below) = old.matches().split_at(picked);
-        if let Some(&at) = below.iter().chain(above.iter().rev()).find_map(|&row| stayed.get(&id(old, row))) {
-            self.picked = at;
-        }
-        let gone = row_key(old.hash(below[0]), old.time(below[0]));
-        tx.read_anchors("rows", usize::MAX, move |s: &mut History, seen, tx| {
-            // If the user had scrolled away from it, the view stays where it is.
-            if s.index.matches().is_empty() || !seen.iter().any(|row| row.key.starts_with(&gone[..CLIP])) {
-                return;
-            }
-            // Asking for a row stops a scroll even if all of the row is in view. Rune holds the first row in view
-            // that is still there, so a row under it only moves up. Ask only if this one may not fit.
-            let room = f64::from(s.size.get().1 - FIELD_HEIGHT - 1.0 - s.height(s.picked));
-            let top = |at: usize| {
-                let key = s.row_key(at);
-                seen.iter().find(|row| row.key == key).map(ScrollAnchor::viewport_relative_start)
-            };
-            let fits = top(s.picked).is_some_and(|y| y <= room)
-                || s.picked.checked_sub(1).is_some_and(|at| top(at).is_some_and(|y| y + f64::from(s.height(at)) <= room));
-            if !fits {
-                s.move_to(s.picked, tx);
-            }
-        });
-    }
-
     fn hide(&mut self) {
         self.open = false;
-        // A closed list asks nothing. Rune would still build the question and give it the next key.
-        self.over = None;
-        self.shown = None;
         #[cfg(target_os = "macos")]
         self.interaction.take();
         (self.close)();
@@ -487,14 +403,6 @@ impl History {
         self.index.hash(self.index.matches()[at])
     }
 
-    fn time(&self, at: usize) -> u64 {
-        self.index.time(self.index.matches()[at])
-    }
-
-    fn row_key(&self, at: usize) -> String {
-        row_key(self.hash(at), self.time(at))
-    }
-
     fn height(&self, at: usize) -> f32 {
         row_height(self.index.kind(self.index.matches()[at]))
     }
@@ -511,7 +419,7 @@ impl History {
             // receive a new first clip before the frame, so anchor its contents.
             tx.scroll_key_to("rows", 0.0);
         } else {
-            tx.scroll_into_view(self.row_key(self.picked));
+            tx.scroll_into_view(row_key(self.hash(self.picked)));
         }
     }
 
@@ -533,7 +441,7 @@ impl History {
     fn pick(&mut self, hashes: Vec<u64>, plain: bool) {
         // First, so that the window the user came from is in front again when the tray pastes.
         self.hide();
-        tell(ToTray::Pick { hashes, plain, into: self.into });
+        tell(ToTray::Pick { hashes, plain });
     }
 
     /// The marked clips, or the highlighted one when none is marked.
@@ -594,16 +502,7 @@ impl History {
         // The marked ones are deleted even when the query hides every row.
         self.index.retain(keep);
         self.marked.retain(|&hash| keep(hash));
-        // Two presses of one frame can name the same clip. The second one must not reach a copy made since.
-        let mut repeated: Vec<u64> = self.removing.iter().copied().filter(|&hash| !keep(hash)).collect();
-        if !repeated.is_empty() {
-            repeated.sort_unstable();
-            hashes.retain(|hash| repeated.binary_search(hash).is_err());
-        }
-        if !hashes.is_empty() {
-            self.removing.extend(&hashes);
-            tell(ToTray::Change { hashes, change: Change::Remove });
-        }
+        tell(ToTray::Change { hashes, change: Change::Remove });
         self.rows_changed();
         // Offsets stay in order. Keep the highlight or move to the row that took its place.
         if let Some(row) = picked {
@@ -685,10 +584,6 @@ impl History {
     }
 
     fn key(&mut self, press: &KeyEvent, tx: &mut Tx) -> bool {
-        // See while_open.
-        if !self.open {
-            return true;
-        }
         self.pointing = false;
         match press.key {
             Key::Down => self.move_to(self.picked + 1, tx),
@@ -768,24 +663,16 @@ fn size_after(kept: (u16, u16), before: (f32, f32), now: (f32, f32)) -> (u16, u1
     (side(kept.0, before.0, now.0, SIZE_MIN.0), side(kept.1, before.1, now.1, SIZE_MIN.1))
 }
 
-/// The letters of a row's key that say which clip it is. The rest say which copy of it.
-const CLIP: usize = 11;
-
-/// The clip's hash and time, both in full and with six bits to a letter. A clip that is copied again is
-/// a new row to Rune, so the rows in view stay. Two clips can have the same time after the list was
-/// rebuilt from the files. This is the longest key that Rune keeps without allocating, and no letter
-/// here means something in its paths.
-fn with_row_key<T>(hash: u64, time: u64, read: impl FnOnce(&str) -> T) -> T {
-    const LETTERS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
-    let key: [u8; 2 * CLIP] = std::array::from_fn(|at| {
-        let half = if at < CLIP { hash } else { time };
-        LETTERS[(half >> (6 * (at % CLIP)) & 63) as usize]
-    });
-    read(str::from_utf8(&key).expect("the letters are ASCII"))
+// Rune copies short virtual row keys inline. Only the focused row and
+// scroll requests need an owned string, even when thousands of rows match.
+fn with_row_key<T>(hash: u64, read: impl FnOnce(&str) -> T) -> T {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let pairs = hash.to_be_bytes().map(|byte| [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
+    read(str::from_utf8(pairs.as_flattened()).expect("hex digits are ASCII"))
 }
 
-fn row_key(hash: u64, time: u64) -> String {
-    with_row_key(hash, time, str::to_owned)
+fn row_key(hash: u64) -> String {
+    with_row_key(hash, str::to_owned)
 }
 
 /// How long ago, short enough for its column.
@@ -827,8 +714,8 @@ fn view(s: &History, cx: &mut Cx<History>) -> El {
         .gap(2.0)
         .center_y()
         .child(field(s, &colours))
-        .child(button(&KEYBOARD_ICON, 32.0, "Keyboard shortcuts", "", colours.text, &colours).on_press(while_open(|s, _| s.over = Some(Over::Shortcuts))))
-        .child(button(&SETTINGS_ICON, 32.0, "Settings", KEY.settings, colours.text, &colours).on_press(while_open(|_, _| tell(ToTray::OpenSettings))));
+        .child(button(&KEYBOARD_ICON, 32.0, "Keyboard shortcuts", "", colours.text, &colours).on_press(|s: &mut History| s.over = Some(Over::Shortcuts)))
+        .child(button(&SETTINGS_ICON, 32.0, "Settings", KEY.settings, colours.text, &colours).on_press(|_: &mut History| tell(ToTray::OpenSettings)));
     let window = col()
         .size(width, height)
         .fill(colours.ground)
@@ -886,16 +773,6 @@ fn grips(width: f32, height: f32) -> [El; 8] {
         corner(SouthWest, "south-west", 0.0, bottom, ResizeNesw),
         corner(SouthEast, "south-east", right, bottom, ResizeNwse),
     ]
-}
-
-/// Rune hands on all that waits in one frame. So a key or a press can still come after the one that closed the
-/// list, and is for nobody. This is for what can be pressed on the list, and History::key does the same.
-fn while_open(act: impl Fn(&mut History, &mut Tx) + 'static) -> impl Fn(&mut History, &mut Tx) + 'static {
-    move |s, tx| {
-        if s.open {
-            act(s, tx);
-        }
-    }
 }
 
 /// An icon that can be pressed. Its tooltip says what it does, and which key does the same.
@@ -1036,7 +913,7 @@ fn field(s: &History, colours: &Colours) -> El {
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
     // The keyboard stays in the field while the arrows move in the list. This tells a screen reader
     // which row that is.
-    if s.index.matches().is_empty() { field } else { field.active_descendant(s.row_key(s.picked)) }
+    if s.index.matches().is_empty() { field } else { field.active_descendant(row_key(s.hash(s.picked))) }
 }
 
 fn list(s: &History, cx: &mut Cx<History>) -> El {
@@ -1063,7 +940,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
             count, ROW_HEIGHT,
-            |s: &History, at, emit| with_row_key(s.hash(at), s.time(at), emit),
+            |s: &History, at, emit| with_row_key(s.hash(at), emit),
             move |s: &History, at| clip_row(s, at, &colours(dark), scale, now),
         )
         .virtual_overscan(OVERSCAN, 0.1)
@@ -1075,8 +952,6 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
         .virtual_row_heights_version(s.found_version)
         // Only the rows in view exist, and this says which of how many they are.
         .virtual_row_set_pos(move |at| Some((at + 1, Some(count))));
-    // At the top with the first row highlighted, a clip that arrives shows at once.
-    let rows = if s.picked == 0 { rows.scroll_anchor_off_top() } else { rows };
     col().key("list").grow(1.0).w_full().scroll(ScrollSpec { stick_bottom: false }).child(rows).scroll_bar_styled(scroll_bar(&colours(dark)))
 }
 
@@ -1177,9 +1052,9 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         .fill(fill)
         .on_pointer_move_local(move |s: &mut History, event, tx| s.point(hash, event, tx))
         .on_hover_change(move |s: &mut History, inside, tx| s.enter(hash, inside, tx))
-        .on_press(while_open(move |s, _| s.pick(vec![hash], false)))
-        .on_press_with(Mods::SHIFT, while_open(move |s, _| s.pick(vec![hash], true)))
-        .on_press_with(Mods::CMD, while_open(move |s, _| s.mark(hash)));
+        .on_press(move |s: &mut History| s.pick(vec![hash], false))
+        .on_press_with(Mods::SHIFT, move |s: &mut History| s.pick(vec![hash], true))
+        .on_press_with(Mods::CMD, move |s: &mut History| s.mark(hash));
     if clip.kind == Kind::Image
         && s.open
         && let Some((pixels, size)) = s.preview(clip, scale)
@@ -1207,15 +1082,15 @@ fn row_buttons(s: &History, clip: &Row, ink: Color, colours: &Colours) -> El {
     let Row { hash, pinned, .. } = *clip;
     let button = |icon: &'static Icon, name: &str, key: &str| button(icon, 28.0, name, key, ink, colours);
     let plain = (clip.kind == Kind::Text).then(|| {
-        button(&PLAIN_TEXT_ICON, picks(s).1, KEY.pick_plain).on_press(while_open(move |s, _| s.pick(vec![hash], true)))
+        button(&PLAIN_TEXT_ICON, picks(s).1, KEY.pick_plain).on_press(move |s: &mut History| s.pick(vec![hash], true))
     });
     let pins = button(&PIN_ICON, if pinned { "Unpin" } else { "Pin" }, KEY.pin);
     let delete = button(&DELETE_ICON, "Delete", KEY.delete);
     row()
         .gap(2.0)
         .children(plain)
-        .child(pins.on_press(while_open(move |_, _| pin(hash, pinned))))
-        .child(delete.on_press(while_open(move |s, tx| s.delete(vec![hash], tx))))
+        .child(pins.on_press(move |_: &mut History| pin(hash, pinned)))
+        .child(delete.on_press(move |s: &mut History, tx: &mut Tx| s.delete(vec![hash], tx)))
 }
 
 /// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
@@ -1297,7 +1172,6 @@ fn listen(window: AppHandle<History>) {
     #[cfg(target_os = "linux")]
     let hosted = linux::List::start();
     let mut pipe = std::io::stdin().lock();
-    let mut shown = Weak::new();
     #[cfg(unix)]
     let mut first_size = Some(Settings::default().size);
     while let Ok(message) = ToWindow::receive(&mut pipe) {
@@ -1307,7 +1181,7 @@ fn listen(window: AppHandle<History>) {
         if let Some(size) = &mut first_size {
             match message {
                 ToWindow::Settings(ref panel) => *size = panel.settings.size,
-                ToWindow::List(bytes, _) => {
+                ToWindow::List(bytes) => {
                     // Decode while Rune connects to the desktop. On macOS the launcher
                     // panel already draws its first frame while hidden.
                     let index = Index::from_bytes(bytes);
@@ -1322,60 +1196,20 @@ fn listen(window: AppHandle<History>) {
                 _ => {}
             }
         }
-        deliver(&window, message, &mut shown);
+        deliver(&window, message);
     }
     window.quit();
 }
 
-/// Tells the tray that the list is closed. Call it after AppHandle::hide(). Rune hides the list only at the end of
-/// a turn, and the program below may get no keys before that. The turn of the first update is the last one that can
-/// take that request, and the second update runs in a later one.
-///
-/// Always two updates, and none that comes back until the list is hidden: a quit in the same turn drops the request,
-/// so that never happens, and Rune ends only once no update is left. Then this says nothing, as the end of the
-/// process tells the tray.
-#[cfg(target_os = "macos")]
-fn report_closed(list: &AppHandle<History>) {
-    let me = list.clone();
-    list.update_if(move |_, _| {
-        let list = me.clone();
-        me.update_if(move |s, _| {
-            // Asked for again meanwhile, it is not closed. The next hide() reports both.
-            if !s.open && !list.is_visible() && let Some(idle) = &s.idle {
-                tell(ToTray::Closed(idle.shows));
-            }
-            false
-        });
-        false
-    });
-}
-
-/// `shown` is alive while a Show of the list waits for the window's thread and while the list is open.
-fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>) {
-    if matches!(message, ToWindow::List(..)) && shown.strong_count() > 0 {
-        // Rune ends this with a frame that takes no time. A key before the next painted frame would
-        // otherwise come first, and the place that the list asks for would undo where the key went.
-        // A closed list has no keys, and the shortcut should not wait for that frame.
-        window.inspect(move |list| _ = list.update_if(|s, tx| s.receive(message, tx)));
-        return;
-    }
-    let shows = if let ToWindow::Show(Page::List { spot, .. }) = message {
-        let open = Arc::new(());
-        *shown = Arc::downgrade(&open);
-        Some((spot, open))
-    } else {
-        None
-    };
+fn deliver(window: &AppHandle<History>, message: ToWindow) {
+    let shows = if let ToWindow::Show(Page::List(spot)) = message { Some(spot) } else { None };
     let list = window.clone();
     window.update_if(move |s, tx| {
-        // hide() was called, but Rune has yet to do it. A mere focus() would lose this request then.
-        let closing = cfg!(target_os = "macos") && !s.open;
         let changed = s.receive(message, tx);
-        if let Some((spot, open)) = shows {
-            s.shown = Some(open);
+        if let Some(spot) = shows {
             // Asked for again while it is open, it stays, as its own text cursor is the one in use.
             // Rune's `open` would also give it back the size it had before a drag.
-            if list.is_visible() && !closing {
+            if list.is_visible() {
                 list.focus();
             } else {
                 let opened = put(&list, tx, spot, &s.panel.settings);
@@ -1446,11 +1280,7 @@ fn picker() -> WindowSpec<History> {
         .init({
             let me = me.clone();
             move || {
-                let mut history = History::new(Box::new(move || {
-                    me.hide();
-                    #[cfg(target_os = "macos")]
-                    report_closed(&me);
-                }));
+                let mut history = History::new(Box::new(move || me.hide()));
                 #[cfg(target_os = "macos")]
                 drop(launch);
                 history.idle = Idle::start();
@@ -1516,8 +1346,8 @@ mod tests {
     use std::time::Instant;
 
     use clept::picker::{Page, Spot, ToWindow};
-    use clept::store::{Change, Clip, Index, Kind, Limits, Store};
-    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PointerKind, ResizeEdge, Runtime, WheelEvent};
+    use clept::store::{Clip, Index, Kind, Limits, Store};
+    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PointerKind, ResizeEdge, Runtime};
 
     use super::{History, view};
 
@@ -1613,8 +1443,8 @@ mod tests {
         };
         save("apple");
         save("pear");
-        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx);
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         let version = list.state.found_version;
         list.update_if(show);
         list.update(|s, tx| {
@@ -1629,7 +1459,7 @@ mod tests {
         list.state.search();
         assert_eq!(list.state.index.matches().len(), 1);
         save("pineapple");
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         assert_eq!(list.state.index.matches().len(), 2);
         list.state.hide();
         list.update_if(show);
@@ -1650,9 +1480,9 @@ mod tests {
         }
         let text = rune::text::TextSystem::for_window(super::FONTS, ("Inter", "ui-monospace"));
         let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (560.0, 240.0), Env::new(false, 1.75), text);
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         let open = |list: &mut Runtime<History>| {
-            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
             list.frame(0.0);
             let core = list.core();
             let (w, h) = (980, 420);
@@ -1685,10 +1515,10 @@ mod tests {
         assert!(first == open(&mut list));
 
         list.state.hide();
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
         let clip = Clip { kind: Kind::Text, size: (0, 0), formats: vec![("text".into(), b"new".to_vec())], text: "new".into() };
         store.save(clip, 2, Limits { items: 60, bytes: 65_536, age_ms: 60_000 }).unwrap();
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
         list.frame(0.016);
         assert_eq!(list.state.row(0).preview, "new");
         assert_eq!(list.scroll_offset_f64("list").unwrap().1, 0.0);
@@ -1704,8 +1534,8 @@ mod tests {
         }
         for delete in [true, false] {
             let mut list = list((560.0, 420.0));
-            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
             list.frame(0.0);
             list.paste("pear");
             list.frame(0.016);
@@ -1714,7 +1544,7 @@ mod tests {
                 list.state.panel.settings.ask_delete = false;
                 list.key(KeyEvent { key: Key::Delete, mods: Mods::default() });
             } else {
-                list.update_if(|s, tx| s.receive(ToWindow::List(empty.clone(), 0), tx));
+                list.update_if(|s, tx| s.receive(ToWindow::List(empty.clone()), tx));
             }
             list.frame(0.016);
             assert!(list.state.index.matches().is_empty());
@@ -1778,852 +1608,10 @@ mod tests {
         });
     }
 
-    fn save(store: &Store, name: &str) {
-        let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
-        store.save(clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
-    }
-
-    fn send_list(list: &mut Runtime<History>, store: &Store) {
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-        list.frame(0.016);
-    }
-
-    /// Open, with `names` copied in this order, so the last is on the first row.
-    fn open_list(height: f32, names: &[&str]) -> (Runtime<History>, Store) {
-        let mut list = list((560.0, height));
-        let store = Store::memory();
-        names.iter().for_each(|name| save(&store, name));
-        send_list(&mut list, &store);
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
-        list.frame(0.016);
-        (list, store)
-    }
-
-    fn press(list: &mut Runtime<History>, key: Key) {
-        list.key(KeyEvent { key, mods: Mods::default() });
-        list.frame(0.016);
-    }
-
-    /// The row and the text that Return would pick.
-    fn highlighted(list: &Runtime<History>) -> (usize, &str) {
-        (list.state.picked, list.state.row(list.state.picked).preview)
-    }
-
     #[test]
-    fn a_list_that_arrives_while_open_keeps_the_highlighted_clip() {
-        let (mut list, store) = open_list(420.0, &["apple", "pear", "pineapple"]);
-        press(&mut list, Key::Down);
-        assert_eq!(highlighted(&list), (1, "pear"));
-        for (name, row) in [("plum", 2), ("fig", 3)] {
-            save(&store, name);
-            send_list(&mut list, &store);
-            assert_eq!(highlighted(&list), (row, "pear"), "after {name}");
-        }
-        press(&mut list, Key::Delete);
-        let pear = list.state.row(3).hash;
-        assert!(matches!(&list.state.over, Some(super::Over::Delete { hashes, .. }) if *hashes == [pear]));
-        press(&mut list, Key::Escape);
-        // Copied again, it moves to the first row.
-        save(&store, "pear");
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (0, "pear"));
-
-        list.paste("apple");
-        list.frame(0.016);
-        press(&mut list, Key::Down);
-        assert_eq!(highlighted(&list), (1, "apple"));
-        for name in ["cherry", "apple pie"] {
-            save(&store, name);
-            send_list(&mut list, &store);
-        }
-        assert_eq!(list.state.index.matches().len(), 3);
-        assert_eq!(highlighted(&list), (2, "apple"));
-    }
-
-    #[test]
-    fn the_highlighted_clip_stays_in_view_when_a_list_arrives() {
-        let names: Vec<String> = (0..60).map(|at| format!("item {at}")).collect();
-        let (mut list, store) = open_list(240.0, &names.iter().map(String::as_str).collect::<Vec<_>>());
-        let in_view = |list: &Runtime<History>| {
-            let key = list.state.row_key(list.state.picked);
-            let place = |key: &str| list.elements().into_iter().find(|element| element.key.as_deref() == Some(key)).map(|element| element.rect);
-            let (Some(row), Some(all)) = (place(&key), place("list")) else { return false };
-            row[1] >= all[1] - 0.01 && row[1] + row[3] <= all[1] + all[3] + 0.01
-        };
-        let offset = |list: &Runtime<History>| list.scroll_offset_f64("list").unwrap().1;
-        // To the last row that fits without scrolling, then to one far below.
-        while offset(&list) == 0.0 {
-            let before = list.state.picked;
-            press(&mut list, Key::Down);
-            assert!(list.state.picked > before, "the last row is highlighted and the list has not scrolled");
-        }
-        for at in [list.state.picked - 1, 30] {
-            list.update(|s, tx| s.move_to(0, tx));
-            list.frame(0.016);
-            list.update(|s, tx| s.move_to(at, tx));
-            list.frame(0.016);
-            let clip = highlighted(&list).1.to_owned();
-            assert!(in_view(&list), "{clip}");
-            save(&store, &format!("new {at}"));
-            save(&store, &format!("newer {at}"));
-            send_list(&mut list, &store);
-            assert_eq!(highlighted(&list), (at + 2, &*clip));
-            assert!(in_view(&list), "{clip}");
-            // A pin moves no row, so the list stays where it is.
-            let before = offset(&list);
-            store.change(&[list.state.hash(list.state.picked)], Change::Pin).unwrap();
-            send_list(&mut list, &store);
-            assert_eq!(highlighted(&list), (at + 2, &*clip));
-            assert_eq!(offset(&list), before);
-        }
-        // Scrolled away with the wheel, the user keeps the rows they look at.
-        list.wheel(250.0, 140.0, -600.0);
-        list.frame(1.0);
-        assert!(!in_view(&list));
-        let before = offset(&list);
-        save(&store, "one more");
-        send_list(&mut list, &store);
-        assert_eq!(offset(&list), before + f64::from(super::ROW_HEIGHT));
-        // Copied again, the highlighted clip goes to the first row, and the list with it.
-        let clip = highlighted(&list).1.to_owned();
-        save(&store, &clip);
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (0, &*clip));
-        assert!(in_view(&list));
-        assert_eq!(offset(&list), 0.0);
-    }
-
-    #[test]
-    fn a_list_that_arrives_keeps_the_first_row_and_replaces_a_lost_clip() {
-        let (mut list, store) = open_list(420.0, &["apple", "pear", "pineapple"]);
-        save(&store, "plum");
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (0, "plum"));
-        // Gone, so the clip that took its row is next, or the last one.
-        press(&mut list, Key::Down);
-        for (gone, next) in [("pineapple", "pear"), ("pear", "apple")] {
-            assert_eq!(highlighted(&list), (1, gone));
-            store.change(&[list.state.hash(1)], Change::Remove).unwrap();
-            send_list(&mut list, &store);
-            assert_eq!(highlighted(&list), (1, next));
-        }
-        store.change(&[list.state.hash(1)], Change::Remove).unwrap();
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (0, "plum"));
-        // A mark stays on its clip.
-        press(&mut list, Key::Tab);
-        let plum = list.state.hash(0);
-        save(&store, "fig");
-        send_list(&mut list, &store);
-        assert_eq!(list.state.marked, [plum]);
-        store.clear().unwrap();
-        send_list(&mut list, &store);
-        press(&mut list, Key::Down);
-        assert_eq!((list.state.picked, list.state.index.matches().len()), (0, 0));
-        // Closed, the highlight means nothing, and the next opening starts at the first row.
-        for name in ["one", "two"] {
-            save(&store, name);
-        }
-        send_list(&mut list, &store);
-        press(&mut list, Key::Down);
-        list.state.hide();
-        save(&store, "three");
-        send_list(&mut list, &store);
-        assert_eq!(list.state.picked, 1);
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
-        assert_eq!(highlighted(&list), (0, "three"));
-    }
-
-    #[test]
-    fn a_list_from_before_a_delete_leaves_the_deleted_clip_out() {
-        let (mut list, store) = open_list(420.0, &["apple", "pear", "pineapple", "plum"]);
-        list.state.panel.settings.ask_delete = false;
-        let hashes: Vec<u64> = (0..2).map(|at| list.state.hash(at)).collect();
-        let names = |list: &Runtime<History>| (0..list.state.index.matches().len()).map(|at| list.state.row(at).preview.to_owned()).collect::<Vec<_>>();
-        press(&mut list, Key::Delete);
-        press(&mut list, Key::Delete);
-        // The tray's answer to the first delete still has the second clip, and so has any other list.
-        store.change(&hashes[..1], Change::Remove).unwrap();
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 1), tx));
-        assert_eq!(names(&list), ["pear", "apple"]);
-        send_list(&mut list, &store);
-        assert_eq!(names(&list), ["pear", "apple"]);
-        // The answer to the second one has it only if it could not be deleted.
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 1), tx));
-        assert_eq!(names(&list), ["pineapple", "pear", "apple"]);
-    }
-
-    #[test]
-    fn a_clip_is_not_deleted_again_before_the_tray_answers() {
-        let (mut list, store) = open_list(420.0, &["apple", "pear"]);
-        list.state.panel.settings.ask_delete = false;
-        let pear = list.state.hash(0);
-        list.update(|s, tx| {
-            s.delete(vec![pear], tx);
-            s.delete(vec![pear], tx);
-            assert_eq!(s.removing, [pear]);
-        });
-        assert_eq!(list.state.index.matches().len(), 1);
-        // The answer, and then the same clip once more.
-        store.change(&[pear], Change::Remove).unwrap();
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 1), tx));
-        save(&store, "pear");
-        send_list(&mut list, &store);
-        list.update(|s, tx| {
-            assert_eq!(s.hash(0), pear);
-            let apple = s.hash(1);
-            s.delete(vec![pear], tx);
-            // Only the one that does not wait yet is sent.
-            s.delete(vec![apple, pear], tx);
-            assert_eq!(s.removing, [pear, apple]);
-        });
-    }
-
-    fn sixty_rows() -> (Runtime<History>, Store) {
-        let names: Vec<String> = (0..60).map(|at| format!("item {at}")).collect();
-        let (mut list, store) = open_list(240.0, &names.iter().map(String::as_str).collect::<Vec<_>>());
-        list.frame(0.016);
-        (list, store)
-    }
-
-    fn offset(list: &Runtime<History>) -> f64 {
-        list.scroll_offset_f64("list").unwrap().1
-    }
-
-    /// Where a row's top is in the list, if all of the row is in view.
-    fn place_in_view(list: &Runtime<History>, at: usize) -> Option<f32> {
-        let place = |key: &str| list.elements().into_iter().find(|element| element.key.as_deref() == Some(key)).map(|element| element.rect);
-        let (row, all) = (place(&list.state.row_key(at))?, place("list")?);
-        (row[1] >= all[1] - 0.01 && row[1] + row[3] <= all[1] + all[3] + 0.01).then_some(row[1] - all[1])
-    }
-
-    #[test]
-    fn a_clip_that_arrives_after_the_first_frame_is_in_view_on_the_first_row() {
-        let (mut list, store) = sixty_rows();
-        for names in [&["late"][..], &["later", "item later", "item last"]] {
-            names.iter().for_each(|name| save(&store, name));
-            send_list(&mut list, &store);
-            assert_eq!(highlighted(&list), (0, *names.last().unwrap()));
-            assert_eq!((offset(&list), place_in_view(&list, 0)), (0.0, Some(0.0)));
-        }
-        list.paste("item");
-        list.frame(0.016);
-        save(&store, "item found");
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (0, "item found"));
-        assert_eq!((offset(&list), place_in_view(&list, 0)), (0.0, Some(0.0)));
-        // A picture's row is higher than the others.
-        list.state.query.clear();
-        list.update(|s, _| s.search());
-        list.frame(0.016);
-        let picture = Clip { kind: Kind::Image, size: (40, 30), text: String::new(), formats: vec![("image".into(), "picture".into())] };
-        store.save(picture, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
-        send_list(&mut list, &store);
-        assert_eq!(list.state.row(0).kind, Kind::Image);
-        assert_eq!((offset(&list), place_in_view(&list, 0)), (0.0, Some(0.0)));
-        // Scrolled away with the wheel, the user keeps the rows they look at.
-        list.wheel(250.0, 140.0, -600.0);
-        list.frame(1.0);
-        let before = offset(&list);
-        assert!(before > 0.0);
-        save(&store, "one more");
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (0, "one more"));
-        assert_eq!(offset(&list), before + f64::from(super::ROW_HEIGHT));
-    }
-
-    #[test]
-    fn the_highlighted_clip_stays_in_view_when_rows_in_view_are_copied_again() {
-        for at in [1, 4, 30, 59] {
-            // The highlighted clip itself, with one or more clips after it.
-            for after in [1, 8] {
-                let (mut list, store) = sixty_rows();
-                list.update(|s, tx| s.move_to(at, tx));
-                list.frame(0.016);
-                let clip = highlighted(&list).1.to_owned();
-                save(&store, &clip);
-                (0..after).for_each(|new| save(&store, &format!("new {new}")));
-                send_list(&mut list, &store);
-                assert_eq!(highlighted(&list), (after, &*clip));
-                assert!(place_in_view(&list, after).is_some(), "{clip} with {after} after it");
-            }
-            // Another one in view: the highlighted clip does not move.
-            let (mut list, store) = sixty_rows();
-            list.update(|s, tx| s.move_to(at, tx));
-            list.frame(0.016);
-            let clip = highlighted(&list).1.to_owned();
-            let place = place_in_view(&list, at);
-            let first = (0..60).find(|&row| place_in_view(&list, row).is_some()).unwrap();
-            for other in [first, first.saturating_sub(1)] {
-                let other = list.state.row(other).preview.to_owned();
-                if other == clip { continue }
-                save(&store, &other);
-                send_list(&mut list, &store);
-                assert_eq!(highlighted(&list).1, clip);
-                assert_eq!(place_in_view(&list, list.state.picked), place, "{clip} after {other}");
-            }
-        }
-        // Scrolled away with the wheel, the user keeps the rows they look at.
-        let (mut list, store) = sixty_rows();
-        list.update(|s, tx| s.move_to(30, tx));
-        list.frame(0.016);
-        let clip = highlighted(&list).1.to_owned();
-        list.wheel(250.0, 140.0, -600.0);
-        list.frame(1.0);
-        let before = offset(&list);
-        save(&store, &clip);
-        save(&store, "new");
-        send_list(&mut list, &store);
-        assert_eq!(highlighted(&list), (1, &*clip));
-        assert_eq!(offset(&list), before + f64::from(super::ROW_HEIGHT));
-    }
-
-    #[test]
-    fn a_list_that_arrives_before_the_next_frame_keeps_the_scroll_to_the_highlight() {
-        for at in [5, 30] {
-            let (mut list, store) = sixty_rows();
-            save(&store, "late");
-            list.update(|s, tx| s.move_to(at, tx));
-            send_list(&mut list, &store);
-            assert_eq!(list.state.picked, at + 1);
-            assert!(place_in_view(&list, at + 1).is_some(), "row {at}, in its own update");
-            // Both in one update.
-            let (mut list, store) = sixty_rows();
-            save(&store, "late");
-            list.update(|s, tx| {
-                s.move_to(at, tx);
-                s.receive(ToWindow::List(store.list().unwrap(), 0), tx);
-            });
-            list.frame(0.016);
-            assert_eq!(list.state.picked, at + 1);
-            assert!(place_in_view(&list, at + 1).is_some(), "row {at}, in one update");
-        }
-    }
-
-    #[test]
-    fn a_highlighted_clip_out_of_view_does_not_take_the_rows_in_view_with_it() {
-        // Just below and just above the view, where Rune still has the row mounted.
-        for scroll in [40.0, -190.0] {
-            for after in [1, 8] {
-                let (mut list, store) = sixty_rows();
-                list.update(|s, tx| s.move_to(30, tx));
-                list.frame(0.016);
-                list.wheel(250.0, 140.0, scroll);
-                list.frame(1.0);
-                let key = list.state.row_key(30);
-                assert!(list.elements().iter().any(|element| element.key.as_deref() == Some(&key)));
-                assert_eq!(place_in_view(&list, 30), None);
-                let clip = highlighted(&list).1.to_owned();
-                let in_view = |list: &Runtime<History>| -> Vec<(u64, f32)> {
-                    (0..list.state.index.matches().len()).filter_map(|at| Some((list.state.hash(at), place_in_view(list, at)?))).collect()
-                };
-                let before = in_view(&list);
-                assert!(before.len() >= 4);
-                save(&store, &clip);
-                (0..after).for_each(|new| save(&store, &format!("new {new}")));
-                send_list(&mut list, &store);
-                assert_eq!(highlighted(&list), (after, &*clip));
-                assert_eq!(in_view(&list), before, "{scroll} with {after} after it");
-            }
-        }
-    }
-
-    #[test]
-    fn a_clip_that_arrives_during_a_scroll_does_not_stop_it() {
-        for notch in [true, false] {
-            for direction in [-1.0, 1.0] {
-                let run = |arrives: bool| -> Vec<f64> {
-                    let (mut list, store) = sixty_rows();
-                    list.update(|s, tx| s.move_to(30, tx));
-                    list.frame(0.016);
-                    if notch {
-                        list.wheel_event(WheelEvent::new(0.0, direction * 300.0).at(250.0, 140.0).notch(true).ticks(Some(direction * 3.0)));
-                    } else {
-                        list.fling_xy(250.0, 140.0, 0.0, direction * 900.0);
-                    }
-                    list.frame(0.016);
-                    if arrives {
-                        save(&store, "late");
-                        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-                        assert_eq!(list.state.picked, 31);
-                    }
-                    let added = if arrives { f64::from(super::ROW_HEIGHT) } else { 0.0 };
-                    (0..60).map(|_| { list.frame(0.016); offset(&list) - added }).collect()
-                };
-                let (alone, with_clip) = (run(false), run(true));
-                assert!((alone[59] - alone[0]).abs() > 100.0);
-                for (frame, (alone, with_clip)) in alone.iter().zip(&with_clip).enumerate() {
-                    assert!((alone - with_clip).abs() < 0.5, "notch {notch} {direction} frame {frame}: {alone} {with_clip}");
-                }
-            }
-        }
-    }
-
-    /// The clip and the top of every row that is at least partly in view, whatever its height.
-    fn rows_in_view(list: &Runtime<History>) -> Vec<(u64, f64)> {
-        let height = f64::from(list.elements().into_iter().find(|element| element.key.as_deref() == Some("list")).unwrap().rect[3]);
-        let mut below = -offset(list);
-        let mut rows = Vec::new();
-        for at in 0..list.state.index.matches().len() {
-            let top = below;
-            below += f64::from(list.state.height(at));
-            if below > 0.1 && top < height - 0.1 {
-                rows.push((list.state.hash(at), top));
-            }
-        }
-        rows
-    }
-
-    /// Clips of both heights: text, and a picture in every third place.
-    fn text_and_pictures() -> (Runtime<History>, Store, impl Fn(&Store, u64)) {
-        let clips: Vec<Clip> = (0..60).map(|at| {
-            let name = format!("item {at}");
-            if at % 3 == 0 {
-                Clip { kind: Kind::Image, size: (4, 4), text: String::new(), formats: vec![("png".into(), name.into())] }
-            } else {
-                Clip { kind: Kind::Text, size: (0, 0), text: name.clone(), formats: vec![("text".into(), name.into())] }
-            }
-        }).collect();
-        let copy = |store: &Store, clip: &Clip| store.save(clip.clone(), 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
-        let (mut list, store) = open_list(240.0, &[]);
-        clips.iter().for_each(|clip| copy(&store, clip));
-        send_list(&mut list, &store);
-        // The last clip is on the first row.
-        let hashes: Vec<u64> = (0..60).rev().map(|at| list.state.hash(at)).collect();
-        (list, store, move |store: &Store, hash| copy(store, &clips[hashes.iter().position(|&known| known == hash).unwrap()]))
-    }
-
-    #[test]
-    fn the_first_row_in_view_can_be_copied_again_without_moving_the_others() {
-        // The highlight on the first row, far away, and just below and above the view.
-        for (picked, scroll) in [(0, -900.0), (30, -607.0), (30, 40.0), (30, -200.0)] {
-            for after in [0, 1, 8] {
-                let (mut list, store, copy_again) = text_and_pictures();
-                list.update(|s, tx| s.move_to(picked, tx));
-                list.frame(0.016);
-                list.wheel(250.0, 140.0, scroll);
-                list.frame(1.0);
-                let (before, clip) = (rows_in_view(&list), list.state.hash(picked));
-                assert!(before.len() >= 4 && before.iter().all(|row| row.0 != clip));
-                copy_again(&store, before[0].0);
-                (0..after).for_each(|new| save(&store, &format!("new {new}")));
-                send_list(&mut list, &store);
-                let now = rows_in_view(&list);
-                for (hash, top) in &before[1..] {
-                    let moved = now.iter().find(|row| row.0 == *hash).map(|row| row.1 - top);
-                    assert!(moved.is_some_and(|moved| moved.abs() < 0.5), "{picked} {scroll} with {after} after it: {moved:?}");
-                }
-                // The highlight stays on its clip, and on the first row for the newest one.
-                assert!(if picked == 0 { list.state.picked == 0 } else { list.state.hash(list.state.picked) == clip });
-            }
-        }
-    }
-
-    #[test]
-    fn the_first_row_in_view_can_be_copied_again_during_a_scroll() {
-        for notch in [true, false] {
-            for direction in [-1.0, 1.0] {
-                let run = |arrives: bool| -> Vec<f64> {
-                    let (mut list, store) = sixty_rows();
-                    list.wheel(250.0, 140.0, -900.0);
-                    list.frame(1.0);
-                    if notch {
-                        list.wheel_event(WheelEvent::new(0.0, direction * 300.0).at(250.0, 140.0).notch(true).ticks(Some(direction * 3.0)));
-                    } else {
-                        list.fling_xy(250.0, 140.0, 0.0, direction * 900.0);
-                    }
-                    list.frame(0.016);
-                    let first = rows_in_view(&list)[0].0;
-                    let followed = rows_in_view(&list)[2].0;
-                    if arrives {
-                        let name = (0..60).map(|at| list.state.row(at)).find(|row| row.hash == first).unwrap().preview.to_owned();
-                        save(&store, &name);
-                        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-                    }
-                    let at = (0..60).find(|&at| list.state.hash(at) == followed).unwrap();
-                    (0..60).map(|_| { list.frame(0.016); at as f64 * f64::from(super::ROW_HEIGHT) - offset(&list) }).collect()
-                };
-                let (alone, with_clip) = (run(false), run(true));
-                assert!((alone[59] - alone[0]).abs() > 100.0);
-                for (frame, (alone, with_clip)) in alone.iter().zip(&with_clip).enumerate() {
-                    assert!((alone - with_clip).abs() < 0.5, "notch {notch} {direction} frame {frame}: {alone} {with_clip}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_row_gets_another_key_only_when_its_clip_is_copied_again() {
-        let (mut list, store) = open_list(420.0, &["apple", "pear", "pineapple"]);
-        let keys = |list: &Runtime<History>| -> Vec<String> { (0..3).map(|at| list.state.row_key(at)).collect() };
-        let before = keys(&list);
-        assert!(before[0] != before[1] && before[1] != before[2] && before[0] != before[2]);
-        store.change(&[list.state.hash(1)], Change::Pin).unwrap();
-        send_list(&mut list, &store);
-        assert_eq!(keys(&list), before);
-        save(&store, "apple");
-        send_list(&mut list, &store);
-        assert_eq!(list.state.row(0).preview, "apple");
-        assert!(!before.contains(&keys(&list)[0]));
-        assert_eq!(keys(&list)[1..], before[..2]);
-    }
-
-    #[test]
-    fn several_lists_before_a_frame_keep_the_highlighted_clip_or_the_rows_in_view() {
-        for (picked, scroll) in [(30, 0.0), (30, -73.0), (30, 40.0), (30, -607.0)] {
-            for last in ["the clip again", "another clip", "the first row again", "a pin"] {
-                let (mut list, store) = sixty_rows();
-                list.update(|s, tx| s.move_to(picked, tx));
-                list.frame(0.016);
-                list.wheel(250.0, 140.0, scroll);
-                list.frame(1.0);
-                let clip = highlighted(&list).1.to_owned();
-                let was_in_view = place_in_view(&list, picked).is_some();
-                assert_eq!(was_in_view, picked == 30 && scroll <= 0.0 && scroll > -100.0);
-                let before = rows_in_view(&list);
-                let first = (0..60).map(|at| list.state.row(at)).find(|row| row.hash == before[0].0).unwrap().preview.to_owned();
-                // Every list comes in its own update, as the tray sends them.
-                let send = |list: &mut Runtime<History>| list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-                for round in 0..2 {
-                    save(&store, &clip);
-                    save(&store, &format!("new {round}"));
-                    send(&mut list);
-                }
-                match last {
-                    "the clip again" => { save(&store, &clip); save(&store, "new 2"); }
-                    "another clip" => save(&store, "new 2"),
-                    "the first row again" => save(&store, &first),
-                    _ => store.change(&[list.state.hash(0)], Change::Pin).unwrap(),
-                }
-                send(&mut list);
-                list.frame(0.016);
-                assert_eq!(highlighted(&list).1, clip);
-                assert_eq!(place_in_view(&list, list.state.picked).is_some(), was_in_view, "{scroll}, then {last}");
-                if !was_in_view {
-                    let now = rows_in_view(&list);
-                    for (hash, top) in &before[1..] {
-                        let moved = now.iter().find(|row| row.0 == *hash).map(|row| row.1 - top);
-                        assert!(moved.is_some_and(|moved| moved.abs() < 0.5), "{scroll}, then {last}: {moved:?}");
-                    }
-                }
-                // Nothing that the lists asked for is left to disturb a later scroll.
-                let from = offset(&list);
-                list.wheel_event(WheelEvent::new(0.0, -300.0).at(250.0, 140.0).notch(true).ticks(Some(-3.0)));
-                (0..60).for_each(|_| _ = list.frame(0.016));
-                assert!((offset(&list) - from - 300.0).abs() < 0.5, "{scroll}, then {last}: {from} {}", offset(&list));
-            }
-        }
-    }
-
-    #[test]
-    fn pins_copies_and_pastes_never_give_two_rows_the_same_key() {
-        let limits = Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX };
-        let store = Store::memory();
-        let mut state = History::new(Box::new(|| ()));
-        let mut before: Vec<(u64, String)> = Vec::new();
-        let mut now = 1_000;
-        for round in 0..400 {
-            // The clock stands still, goes on, or goes back.
-            now = [now, now + 1, now + 700, now - 300][round * 7 % 4];
-            let some = before.get(round * 5 % before.len().max(1)).map(|row| row.0);
-            let mut copied = None;
-            match (round % 5, some) {
-                (1, Some(hash)) => store.change(&[hash], Change::Pin).unwrap(),
-                (2, Some(hash)) => {
-                    store.promote(hash, now, limits).unwrap();
-                    copied = some;
-                }
-                (3, Some(hash)) => store.change(&[hash], if round % 3 == 0 { Change::Remove } else { Change::Unpin }).unwrap(),
-                _ => {
-                    let name = format!("item {}", round * 13 % 29);
-                    let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.clone(), formats: vec![("text".into(), name.into())] };
-                    store.save(clip, now, limits).unwrap();
-                }
-            }
-            state.replace_list(Index::from_bytes(store.list().unwrap()));
-            let rows: Vec<(u64, String)> = (0..state.index.matches().len()).map(|at| (state.hash(at), state.row_key(at))).collect();
-            if copied.is_none() && matches!(round % 5, 0 | 4) {
-                copied = Some(rows[0].0);
-            }
-            let keys: std::collections::HashSet<&str> = rows.iter().map(|row| &*row.1).collect();
-            assert_eq!(keys.len(), rows.len());
-            for (at, (hash, key)) in before.iter().enumerate() {
-                let Some((_, now)) = rows.iter().find(|row| row.0 == *hash) else { continue };
-                // The first row stays where it is when it is copied again, so its key does not matter.
-                if at > 0 || copied != Some(*hash) {
-                    assert_eq!(now != key, copied == Some(*hash), "round {round}, row {at}");
-                }
-            }
-            before = rows;
-        }
-    }
-
-    #[test]
-    fn clips_with_nearly_the_same_hash_are_not_taken_for_each_other() {
-        // These two pairs agree in the low and in the high 40 bits.
-        for (one, two, differ) in [("clip 2266255", "clip 2321308", !0 << 40), ("clip 2366772", "clip 568091", !0 >> 40)] {
-            for (highlight, copied) in [(29, 29), (29, 30), (30, 29), (30, 30)] {
-                let mut names: Vec<String> = (0..60).map(|at| format!("item {at}")).collect();
-                (names[30], names[29]) = (one.into(), two.into());
-                let (mut list, store) = open_list(240.0, &names.iter().map(String::as_str).collect::<Vec<_>>());
-                assert_eq!((list.state.hash(29) ^ list.state.hash(30)) & !differ, 0u64);
-                list.update(|s, tx| s.move_to(30, tx));
-                list.update(|s, tx| s.move_to(highlight, tx));
-                list.frame(0.016);
-                let (clip, place) = (highlighted(&list).1.to_owned(), place_in_view(&list, highlight));
-                assert!(place.is_some());
-                let again = list.state.row(copied).preview.to_owned();
-                for round in 0..2 {
-                    save(&store, &again);
-                    // Enough above it that the top of the list does not limit its place.
-                    (0..5).for_each(|at| save(&store, &format!("new {round} {at}")));
-                    list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-                }
-                list.frame(0.016);
-                assert_eq!(highlighted(&list).1, clip);
-                assert_eq!(place_in_view(&list, list.state.picked), place, "{clip} after {again}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_clip_copied_again_a_round_number_of_times_later_is_another_row() {
-        for after in [1u64 << 24, 2 << 24, 1 << 32, 1 << 40] {
-            for (scroll, first) in [(0.0, false), (-607.0, true), (-607.0, false)] {
-                let (mut list, store) = sixty_rows();
-                list.update(|s, tx| s.move_to(30, tx));
-                list.frame(0.016);
-                list.wheel(250.0, 140.0, scroll);
-                list.frame(1.0);
-                let (before, clip) = (rows_in_view(&list), highlighted(&list).1.to_owned());
-                let was_in_view = place_in_view(&list, 30).is_some();
-                let row = (0..60).map(|at| list.state.row(at)).find(|row| if first { row.hash == before[0].0 } else { row.preview == clip }).unwrap();
-                let (hash, name, time) = (row.hash, row.preview.to_owned(), row.time + after);
-                let limits = Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX };
-                store.save(Clip { kind: Kind::Text, size: (0, 0), text: name.clone(), formats: vec![("text".into(), name.into())] }, time, limits).unwrap();
-                save(&store, "new");
-                send_list(&mut list, &store);
-                assert_eq!((list.state.hash(1), list.state.time(1)), (hash, time));
-                assert_eq!(highlighted(&list).1, clip);
-                assert_eq!(place_in_view(&list, list.state.picked).is_some(), was_in_view, "{after} {scroll} {first}");
-                if !was_in_view {
-                    let now = rows_in_view(&list);
-                    for (hash, top) in before.iter().filter(|row| row.0 != hash) {
-                        assert!(now.iter().any(|row| row.0 == *hash && (row.1 - top).abs() < 0.5), "{after} {scroll} {first}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_clip_highlighted_between_two_lists_is_in_view() {
-        let (mut list, store) = sixty_rows();
-        list.update(|s, tx| s.move_to(30, tx));
-        list.frame(0.016);
-        let (clip, above) = (highlighted(&list).1.to_owned(), list.state.row(29).preview.to_owned());
-        assert!(place_in_view(&list, 29).is_some() && place_in_view(&list, 30).is_some());
-        for round in 0..2 {
-            for name in [&*clip, &above, &format!("new {round}")] { save(&store, name); }
-            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-            if round == 0 {
-                assert_eq!(highlighted(&list), (2, &*clip));
-                list.update(|s, tx| s.move_to(1, tx));
-            }
-        }
-        list.frame(0.016);
-        assert_eq!(highlighted(&list).1, above);
-        assert!(place_in_view(&list, list.state.picked).is_some());
-    }
-
-    #[test]
-    fn a_list_can_be_emptied_in_the_update_that_brought_it() {
-        for (picked, scroll) in [(30, 0.0), (30, -607.0), (59, 0.0), (1, 0.0)] {
-            for then in ["empty", "short", "search"] {
-                let (mut list, store) = sixty_rows();
-                list.update(|s, tx| s.move_to(picked, tx));
-                list.frame(0.016);
-                list.wheel(250.0, 140.0, scroll);
-                list.frame(1.0);
-                save(&store, highlighted(&list).1);
-                save(&store, "new");
-                let one = store.list().unwrap();
-                match then {
-                    "empty" => { store.clear().unwrap(); }
-                    "short" => store.change(&(2..60).map(|at| list.state.hash(at)).collect::<Vec<_>>(), Change::Remove).unwrap(),
-                    _ => {}
-                }
-                let two = store.list().unwrap();
-                list.update(|s, tx| {
-                    s.receive(ToWindow::List(one, 0), tx);
-                    if then == "search" {
-                        s.query.text = "nothing has this".into();
-                        s.search();
-                    } else {
-                        s.receive(ToWindow::List(two, 0), tx);
-                    }
-                });
-                list.frame(0.016);
-                let rows = list.state.index.matches().len();
-                assert_eq!(rows == 0, then != "short", "{then}");
-                assert!(list.state.picked < rows.max(1));
-            }
-        }
-    }
-
-    /// Runs what `deliver` put in the queue, as the window does before it hears the next key.
-    fn receive_queued(list: &mut Runtime<History>) {
-        list.drain_headless_handle_updates();
-    }
-
-    #[test]
-    fn a_key_right_after_a_list_keeps_its_row_in_view() {
-        // Every row goes to the front or away while it is the first in view, and the highlight is at an edge.
-        for (ups, key) in [(5, Key::Up), (4, Key::Up), (2, Key::PageUp), (0, Key::Down), (0, Key::Tab)] {
-            for gone in [false, true] {
-                for wayland in [false, true] {
-                    let app = super::App::new(super::AppSpec::new("test", (560.0, 240.0), || unreachable!(), view)).init(|| History::new(Box::new(|| ())));
-                    let window = app.handle();
-                    let mut list = app.headless_runtime((560.0, 240.0), Env::default());
-                    let (store, mut shown) = (Store::memory(), std::sync::Weak::new());
-                    (0..60).for_each(|at| save(&store, &format!("item {at}")));
-                    super::deliver(&window, ToWindow::List(store.list().unwrap(), 0), &mut shown);
-                    super::deliver(&window, ToWindow::Show(Page::List { spot: None, into: 0 }), &mut shown);
-                    receive_queued(&mut list);
-                    list.frame(0.016);
-                    (0..20).for_each(|_| press(&mut list, Key::Down));
-                    (0..ups).for_each(|_| press(&mut list, Key::Up));
-                    let first = (0..60).find(|&at| at as f64 * 34.0 + 33.9 > offset(&list)).unwrap();
-                    if gone { store.change(&[list.state.hash(first)], Change::Remove).unwrap() } else { save(&store, list.state.row(first).preview) }
-                    let message = ToWindow::List(store.list().unwrap(), 0);
-                    if wayland && cfg!(target_os = "linux") {
-                        #[cfg(target_os = "linux")]
-                        crate::linux::hear(&mut list, message);
-                    } else {
-                        super::deliver(&window, message, &mut shown);
-                        receive_queued(&mut list);
-                    }
-                    list.key(KeyEvent { key: key.clone(), mods: Mods::default() });
-                    list.frame(0.0);
-                    list.frame(0.016);
-                    assert!(place_in_view(&list, list.state.picked).is_some(), "{ups} {key:?} {gone} {wayland}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_list_for_a_closed_window_waits_for_the_frame_that_shows_it() {
-        let app = super::App::new(super::AppSpec::new("test", (560.0, 240.0), || unreachable!(), view)).init(|| History::new(Box::new(|| ())));
-        let window = app.handle();
-        let mut list = app.headless_runtime((560.0, 240.0), Env::default());
-        list.frame(0.0);
-        let (store, mut shown) = (Store::memory(), std::sync::Weak::new());
-        save(&store, "apple");
-        let show = || ToWindow::Show(Page::List { spot: None, into: 0 });
-        for _ in 0..2 {
-            super::deliver(&window, ToWindow::List(store.list().unwrap(), 0), &mut shown);
-            receive_queued(&mut list);
-            assert!(list.core().needs_commit());
-            super::deliver(&window, show(), &mut shown);
-            receive_queued(&mut list);
-            assert!(list.core().needs_commit());
-            // Both the list that is open and the one that a waiting message is about to open.
-            super::deliver(&window, show(), &mut shown);
-            super::deliver(&window, ToWindow::List(store.list().unwrap(), 0), &mut shown);
-            receive_queued(&mut list);
-            assert!(!list.core().needs_commit());
-            list.update(|s, _| s.hide());
-            list.frame(0.0);
-        }
-    }
-
-    #[test]
-    fn two_clips_with_one_time_have_their_own_rows() {
-        use std::fs;
-
-        // A pin and a clip can have the same file name. Reading both files again gives both a row.
-        let folder = std::env::temp_dir().join(format!("clept-one-time-{}", std::process::id()));
-        fs::remove_dir_all(&folder).ok();
-        let secret = clept::files::Secret([7; 32]);
-        let limits = Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX };
-        let copy = |store: &Store, name: &str, time| store.save(Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] }, time, limits).unwrap();
-        let (one, two) = (folder.join("one"), folder.join("two"));
-        let (first, second) = (Store::open(&one, &secret).unwrap(), Store::open(&two, &secret).unwrap());
-        (0..40).for_each(|at| copy(&first, &format!("item {at}"), 1000 + at * 10));
-        copy(&second, "other", 1200);
-        let index = Index::from_bytes(first.list().unwrap());
-        let pinned = index.matches().iter().map(|&at| index.row(at)).find(|row| row.time == 1200).unwrap().hash;
-        first.change(&[pinned], Change::Pin).unwrap();
-        drop((first, second));
-        let name = fs::read_dir(two.join("clips")).unwrap().next().unwrap().unwrap().file_name();
-        fs::copy(two.join("clips").join(&name), one.join("clips").join(&name)).unwrap();
-        fs::remove_file(one.join("index")).unwrap();
-        let store = Store::open(&one, &secret).unwrap();
-
-        let mut list = list((560.0, 240.0));
-        send_list(&mut list, &store);
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
-        list.frame(0.016);
-        let rows = list.state.index.matches().len();
-        assert_eq!(rows, 41);
-        let tie = (1..rows).find(|&at| list.state.time(at) == list.state.time(at - 1)).unwrap();
-        assert_ne!(list.state.row_key(tie), list.state.row_key(tie - 1));
-        for key in [Key::Down, Key::Up] {
-            for _ in 1..rows {
-                press(&mut list, key.clone());
-                assert!(place_in_view(&list, list.state.picked).is_some(), "{key:?} {}", list.state.picked);
-            }
-        }
-        drop(store);
-        fs::remove_dir_all(&folder).ok();
-    }
-
-    #[test]
-    fn the_next_clip_takes_the_place_of_a_highlighted_one_that_is_gone() {
-        // The rows of 60 that go, the row that is copied again, and what is highlighted then and where its row is.
-        for (gone, again, text, y) in [(15..19, None, "item 40", 120.0), (18..19, Some(19), "item 39", 86.0), (15..60, None, "item 45", 154.0)] {
-            for wayland in [false, true] {
-                let app = super::App::new(super::AppSpec::new("test", (560.0, 240.0), || unreachable!(), view)).init(|| History::new(Box::new(|| ())));
-                let window = app.handle();
-                let mut list = app.headless_runtime((560.0, 240.0), Env::default());
-                let (store, mut shown) = (Store::memory(), std::sync::Weak::new());
-                (0..60).for_each(|at| save(&store, &format!("item {at}")));
-                super::deliver(&window, ToWindow::List(store.list().unwrap(), 0), &mut shown);
-                super::deliver(&window, ToWindow::Show(Page::List { spot: None, into: 0 }), &mut shown);
-                receive_queued(&mut list);
-                list.frame(0.016);
-                (0..20).for_each(|_| press(&mut list, Key::Down));
-                (0..2).for_each(|_| press(&mut list, Key::Up));
-                store.change(&gone.clone().map(|at| list.state.hash(at)).collect::<Vec<_>>(), Change::Remove).unwrap();
-                if let Some(at) = again {
-                    save(&store, list.state.row(at).preview);
-                }
-                let message = ToWindow::List(store.list().unwrap(), 0);
-                if wayland && cfg!(target_os = "linux") {
-                    #[cfg(target_os = "linux")]
-                    crate::linux::hear(&mut list, message);
-                } else {
-                    super::deliver(&window, message, &mut shown);
-                    receive_queued(&mut list);
-                }
-                list.frame(0.016);
-                assert_eq!((highlighted(&list).1, place_in_view(&list, list.state.picked)), (text, Some(y)), "{gone:?} {again:?} {wayland}");
-            }
-        }
-    }
-
-    #[test]
-    fn row_keys_keep_all_of_the_hash_and_the_time() {
-        const LETTERS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
-        let read = |half: &str| half.chars().rev().fold(0u128, |sum, letter| sum << 6 | LETTERS.find(letter).unwrap() as u128);
-        let numbers: Vec<u64> = [0, u64::MAX, 0x0123_4567_89ab_cdef].into_iter().chain((0..64).map(|bit| 1u64 << bit)).collect();
-        for &hash in &numbers {
-            for &time in &numbers {
-                let key = super::row_key(hash, time);
-                assert_eq!(key.len(), 22);
-                assert_eq!((read(&key[..11]), read(&key[11..])), (hash.into(), time.into()));
-            }
+    fn row_keys_keep_all_the_digits_of_the_clip_hash() {
+        for hash in [0, u64::MAX, 0x0123_4567_89ab_cdef].into_iter().chain((0..64).map(|bit| 1u64 << bit)) {
+            assert_eq!(super::row_key(hash), format!("{hash:016x}"));
         }
     }
 
@@ -2635,8 +1623,8 @@ mod tests {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
             store.save(clip, 1, Limits { items: 20, bytes: 4096, age_ms: 60_000 }).unwrap();
         }
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List(None)), tx));
         list.frame(0.0);
         let version = list.state.found_version;
         list.paste("a");
@@ -2647,7 +1635,7 @@ mod tests {
         assert_eq!(list.state.index.matches().len(), 2);
         list.paste("p");
         list.frame(0.0);
-        let apple = list.state.row_key(0);
+        let apple = super::row_key(list.state.row(0).hash);
         assert!(list.core_mut().find(&apple).is_some());
         let version = list.state.found_version;
         list.paste("le");
@@ -2668,9 +1656,9 @@ mod tests {
         for name in ["apple", "pear", "plum"] {
             let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
             store.save(clip, 1, Limits { items: 2, bytes: 4096, age_ms: 60_000 }).unwrap();
-            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
             list.frame(0.0);
-            let key = list.state.row_key(0);
+            let key = super::row_key(list.state.row(0).hash);
             assert!(list.core_mut().find(&key).is_some());
             first.get_or_insert(key);
         }
@@ -2738,7 +1726,6 @@ mod tests {
                 store.save(clip, 1, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
             }
             list.state.replace_list(Index::from_bytes(store.list().unwrap()));
-            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
             list.frame(0.0);
             list.pointer_move_with(x, y, PointerKind::Mouse, 0, None);
             list.key(KeyEvent { key: Key::Down, mods: Mods::default() });
@@ -2817,7 +1804,7 @@ mod tests {
         let mut list = Runtime::new(History::new(Box::new(|| ())), view, (640.0, 320.0), Env::default());
         list.state.replace_list(Index::from_bytes(store.list().unwrap()));
         list.frame(0.0);
-        let key = list.state.row_key(0);
+        let key = super::row_key(list.state.row(0).hash);
         assert!(list.core_mut().find(&key).is_some());
         assert_eq!(list.state.size.get(), (640.0, 320.0));
         assert!(!list.state.open);
@@ -2838,8 +1825,8 @@ mod tests {
         let mut panel = super::Panel::default();
         panel.settings.size = (1120, 240);
         list.update_if(|s, tx| s.receive(ToWindow::Settings(panel), tx));
-        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
-        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx);
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap()), tx));
+        let show = |s: &mut History, tx: &mut super::Tx| s.receive(ToWindow::Show(Page::List(None)), tx);
         list.update_if(show);
         let pending = list.state.previews.get_mut();
         assert_eq!(pending.len(), 3);
@@ -2862,8 +1849,7 @@ mod tests {
         assert!(cached.len() <= 7 && cached.contains(&list.state.row(8).hash));
         for at in 0..12 {
             let hash = list.state.row(at).hash;
-            let key = list.state.row_key(at);
-            if list.core_mut().find(&key).is_some() {
+            if list.core_mut().find(&super::row_key(hash)).is_some() {
                 assert!(cached.contains(&hash), "missing preview for mounted row {at}");
             }
         }
