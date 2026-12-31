@@ -1,0 +1,229 @@
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index 462ff5e..28cbdb4 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -145,6 +145,8 @@ jobs:
+             saved_clips_prepare_a_hidden_picker_that_exits_when_unused \
+             the_prepared_picker_accepts_keys_on_first_open \
+             the_shortcut_reopens_after_the_hidden_window_exits losing_the_picker_during_recording_restores_the_shortcut
++          # By itself and last. When it fails, macOS may count Cmd as held from then on, and the shortcuts of the others would be other ones.
++          cargo test --release --locked --test macos -- --ignored --exact each_of_several_items_is_pasted
+ 
+   linux:
+     if: ${{ !inputs.package_only }}
+diff --git a/src/mac.rs b/src/mac.rs
+index 9bc14bc..11b8f7c 100644
+--- a/src/mac.rs
++++ b/src/mac.rs
+@@ -193,9 +193,10 @@ pub fn find_graphics() {
+ pub fn open_list() {
+     let _opening = Activity::begin(ns_string!("Open clipboard history"));
+     let front = front().filter(|front| !is_clept(front));
+-    CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
++    let into = front.map_or(0, |front| front.processIdentifier());
++    CAME_FROM.store(into, Relaxed);
+     let caret = tray::at_cursor().then(caret::ask);
+-    tray::show(|_| Page::List { spot: Some(caret.map_or_else(caret::pointer, caret::Asked::spot)), into: 0 });
++    tray::show(|_| Page::List { spot: Some(caret.map_or_else(caret::pointer, caret::Asked::spot)), into });
+     // After the list, as nothing may delay that.
+     clipboard::look();
+ }
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+index 6f6f1a2..45613b0 100644
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -120,7 +120,7 @@ pub fn run() {
+                 burst = None;
+             }
+             match wish {
+-                Some(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), |clip, _| paste(clip)),
++                Some(Wish::PutBack(picked)) => restore(picked, |clip, plain| clipboard.put(clip, plain), paste),
+                 // The hotkey can arrive while a previous look is saving. Check what the
+                 // picker actually received, even when this look found nothing new.
+                 Some(Wish::Look) => update_list(),
+@@ -283,25 +283,39 @@ impl Clipboard {
+     }
+ }
+ 
+-/// Pastes into the program the user came from. Not when another one is in front, which would get the item
+-/// instead, and not while a key is held that would make it another key press.
+-fn paste(clip: &Clip) -> bool {
+-    let came_from = CAME_FROM.load(Relaxed);
++/// Pastes into the program that the list was opened for. Not when another one is in front or the list was opened for
++/// another one since, which would get the item instead, and not while a key is held that would make it another key press.
++fn paste(clip: &Clip, into: i32) -> bool {
+     let in_front = || {
+         // The settings are an ordinary window, and only the list lies over all others.
+         let list_open = || crate::tray::picker_process().is_some_and(|picker| is_open(|process, layer, bounds| {
+             process as u32 == picker && layer != 0 && bounds.size.height >= f64::from(clept::settings::SIZE_MIN.1)
+         }));
+-        front().is_some_and(|front| front.processIdentifier() == came_from) && !list_open()
++        front().is_some_and(|front| front.processIdentifier() == into) && !list_open() && CAME_FROM.load(Relaxed) == into
+     };
+-    if came_from == 0 || !(within(FRONT, in_front) && within(RELEASE, released) && in_front()) {
++    if into == 0 || !within(FRONT, in_front) {
+         return false;
+     }
+-    std::thread::sleep(KEYBOARD);
+-    if unsafe { AXIsProcessTrusted() } != 0 {
++    let gone = Instant::now();
++    let mut trusted = false;
++    let ready = || {
++        released() && {
++            // Asked only once the keys are up, as macOS can take a while to answer and nobody may hold them longer for that.
++            trusted = unsafe { AXIsProcessTrusted() } != 0;
++            // The program gets the keyboard back while the user still holds the keys, so only the rest is left.
++            std::thread::sleep(KEYBOARD.saturating_sub(gone.elapsed()));
++            // The user can have begun another shortcut meanwhile.
++            released()
++        }
++    };
++    // The program last, as the user can change it or open the list again during the wait.
++    if !(within(RELEASE, ready) && in_front()) {
++        return false;
++    }
++    if trusted {
+         return press_paste();
+     }
+-    if insert(clip, came_from) {
++    if insert(clip, into) {
+         return true;
+     }
+     static ASKED: AtomicBool = AtomicBool::new(false);
+diff --git a/src/picker.rs b/src/picker.rs
+index ac9fad7..21fabc2 100644
+--- a/src/picker.rs
++++ b/src/picker.rs
+@@ -30,7 +30,7 @@ pub enum Page {
+         /// Where the user types, or else the mouse pointer. None when nobody knows.
+         spot: Option<Spot>,
+         /// Stands for what is below the list: an HWND on Windows, a number of the tray's own on Linux, and
+-        /// nothing yet on macOS. The window returns it with a pick, as the list may open elsewhere before all
++        /// a process on macOS. The window returns it with a pick, as the list may open elsewhere before all
+         /// of that is pasted.
+         into: i32,
+     },
+diff --git a/tests/macos.rs b/tests/macos.rs
+index abb92e5..e9b8c53 100644
+--- a/tests/macos.rs
++++ b/tests/macos.rs
+@@ -219,6 +219,23 @@ fn hold(held: CGEventFlags, down: bool) {
+     left.iter().filter(|(one, _)| held.contains(*one)).for_each(|&(one, key)| key_event(key, down, if down { one } else { NONE }));
+ }
+ 
++/// Holds these keys until it goes, also when a test fails meanwhile. macOS would count them as held in the next one.
++struct Held(CGEventFlags);
++
++impl Held {
++    fn new(held: CGEventFlags) -> Held {
++        let keys = Held(held);
++        hold(held, true);
++        keys
++    }
++}
++
++impl Drop for Held {
++    fn drop(&mut self) {
++        hold(self.0, false);
++    }
++}
++
+ fn press_with(held: CGEventFlags, key: u16) {
+     hold(held, true);
+     key_event(key, true, held);
+@@ -709,18 +726,24 @@ fn a_picked_item_is_pasted() {
+ 
+     // It waits until Shift is up, or this would be another key press.
+     hotkey();
+-    hold(SHIFT, true);
++    let shift = Held::new(SHIFT);
+     key_event(RETURN, true, SHIFT);
+     key_event(RETURN, false, SHIFT);
+     until_closed();
+-    // Clept gives up after a second, so nothing slow may happen before Shift is up.
+-    let up = std::thread::spawn(|| {
+-        wait(400);
+-        hold(SHIFT, false);
+-        Instant::now()
+-    });
+-    let pasted = until("the text", || (!field.text()?.is_empty()).then(Instant::now));
+-    assert!(pasted > up.join().unwrap());
++    let closed = Instant::now();
++    let mut looks = 0;
++    while closed.elapsed() < Duration::from_millis(400) {
++        if let Some(text) = field.text() {
++            assert_eq!(text, "", "pasted while Shift was held");
++            looks += 1;
++        }
++        wait(5);
++    }
++    assert!(looks >= 10, "TextEdit answered only {looks} times");
++    assert!(CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).contains(SHIFT));
++    // Clept gives up after a second.
++    assert!(closed.elapsed() < Duration::from_millis(800), "the test took too long to let go of Shift");
++    drop(shift);
+     field.expect("one");
+     assert_eq!(run.read(HTML), None);
+ 
+@@ -769,6 +792,61 @@ fn each_of_several_items_is_pasted() {
+     field.expect("onetwo");
+ }
+ 
++/// Clept waits half a second between two items, and the user can open the list again meanwhile. It pastes texts as
++/// one, so a picture keeps these two apart. A plain file in TextEdit ignores that.
++#[test]
++#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
++fn a_list_opened_elsewhere_ends_a_paste() {
++    let run = Running::start(Some(Settings::default()));
++    let on_top = |text: &str| until("the item on top", || (run.kept().first()?.text == text).then_some(()));
++    let to = |program: &str| {
++        self::run("open", &["-a", program]);
++        until("the other program in front", || (front()?.name == program).then_some(()));
++    };
++    self::run("open", &[&run.dir.to_string_lossy()]);
++    until("Finder in front", || (front()?.name == "Finder").then_some(()));
++    let field = Field::new(&run);
++    // Over the same program, over another one, and over another one with a way back that opens no list.
++    for (elsewhere, back) in [(false, false), (true, false), (true, true)] {
++        run.copy_text("two");
++        on_top("two");
++        run.copy(&[("public.tiff", &tiff())]);
++        on_top("");
++        run.copy_text("one");
++        on_top("one");
++        field.to_front();
++        pick(&[TAB, TAB, TAB, RETURN]);
++        until("the first item", || (field.text()? == "one").then_some(()));
++
++        if elsewhere {
++            to("Finder");
++        }
++        press_with(CONTROL | OPTION, V);
++        until("the list", list);
++        // Clept puts the next item on the clipboard half a second after the first. Later than that the test would prove nothing.
++        assert_eq!(run.read(TEXT).as_deref(), Some(&b"one"[..]), "the list opened too late");
++        wait(20);
++        press(&[ESCAPE]);
++        until_closed();
++        if back {
++            to("TextEdit");
++            // Clept looks every few ms whether it may go on, and moves the items up when it gives up. So it did look after this.
++            wait(50);
++            assert_eq!(run.kept()[0].text, "one", "the way back took too long");
++        }
++
++        // Clept moves them up in their order when it is done, pasted or not.
++        on_top("two");
++        // It did get to the picture, and stopped there.
++        assert_eq!(run.read(TEXT).as_deref(), (!elsewhere).then_some(&b"two"[..]));
++        assert_eq!(run.read(PNG).is_some(), elsewhere);
++        if elsewhere && !back {
++            to("TextEdit");
++        }
++        field.expect(if elsewhere { "one" } else { "onetwo" });
++    }
++}
++
+ #[test]
+ #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+ fn delete_is_for_selected_search_text_first() {
