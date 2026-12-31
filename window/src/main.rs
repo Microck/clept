@@ -1298,25 +1298,30 @@ fn listen(window: AppHandle<History>) {
     let hosted = linux::List::start();
     let mut pipe = std::io::stdin().lock();
     let mut shown = Weak::new();
-    #[cfg(unix)]
     let mut first_size = Some(Settings::default().size);
     while let Ok(message) = ToWindow::receive(&mut pipe) {
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
-        #[cfg(unix)]
         if let Some(size) = &mut first_size {
             match message {
                 ToWindow::Settings(ref panel) => *size = panel.settings.size,
                 ToWindow::List(bytes, _) => {
-                    // Decode while Rune connects to the desktop. On macOS the launcher
-                    // panel already draws its first frame while hidden.
+                    // Decode and map first-page fonts while Rune connects to the desktop.
                     let index = Index::from_bytes(bytes);
                     #[cfg(target_os = "linux")]
                     linux::preload_text(font_sample(&index, size.1.into()));
                     #[cfg(target_os = "macos")]
                     prepare_fonts(font_sample(&index, size.1.into()));
+                    #[cfg(windows)]
+                    windows::preload_first_page(&index, size.1.into());
                     first_size = None;
-                    window.update(move |s, _| s.replace_list(index));
+                    window.update(move |s, tx| {
+                        s.replace_list(index);
+                        #[cfg(windows)]
+                        windows::prepare_emoji(s, tx);
+                        #[cfg(not(windows))]
+                        let _ = tx;
+                    });
                     continue;
                 }
                 _ => {}
@@ -1404,6 +1409,8 @@ pub(crate) const FONTS: &[&[u8]] = &[
 ];
 
 fn main() {
+    #[cfg(windows)]
+    let _timer = windows::high_res_timer();
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
         return objc2::rc::autoreleasepool(|_| clept::mac::run());

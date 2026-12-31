@@ -2,29 +2,101 @@
 
 use std::mem::size_of_val;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use clept::store::Index;
 use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
 use windows_sys::w;
 
+static EMOJI: OnceLock<Option<rune::text::FontBlob>> = OnceLock::new();
+static EMOJI_REGISTERED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps Windows' scheduler timer at 1 ms while the picker process is alive so DWM's wake-up
+/// timer does not round up to a 15.6 ms system tick. The picker exits after 15 s idle, so idle
+/// power and CPU stay untouched.
+pub struct TimerResolution(bool);
+
+pub fn high_res_timer() -> TimerResolution {
+    TimerResolution(unsafe { timeBeginPeriod(1) } == 0)
+}
+
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { timeEndPeriod(1) };
+        }
+    }
+}
+
+/// Maps the first page's fallback font files into Rune's process-wide blob cache on the pipe
+/// reader thread while Rune creates the native window on the main thread.
+pub fn preload_first_page(index: &Index, height: f32) {
+    let (mut emoji, mut kana, mut han, mut hangul) = (false, false, false, false);
+    for (at, _) in super::first_page(index, height) {
+        let preview = index.row(at).preview;
+        if preview.is_ascii() {
+            continue;
+        }
+        for ch in preview.chars() {
+            emoji |= is_pictographic(ch);
+            match ch {
+                '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => kana = true,
+                '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' => han = true,
+                '\u{AC00}'..='\u{D7AF}' => hangul = true,
+                _ => {}
+            }
+        }
+    }
+    let dir = windows_fast_path::fonts_dir();
+    if emoji {
+        let _ = EMOJI.get_or_init(|| blobs::load_blob(&dir.join("seguiemj.ttf")));
+    }
+    let load_first = |files: &[&str]| {
+        for file in files {
+            if blobs::load_blob(&dir.join(file)).is_some() {
+                break;
+            }
+        }
+    };
+    if kana {
+        load_first(&["YuGothR.ttc", "YuGothM.ttc", "meiryo.ttc"]);
+    } else if han {
+        load_first(&["msyh.ttc", "msyh.ttf"]);
+    }
+    if hangul {
+        load_first(&["malgun.ttf"]);
+    }
+}
+
 /// Rune normally discovers the Windows emoji face after the first frame. If the
 /// first page needs it, map the same system file before laying out those rows.
 pub fn prepare_emoji(history: &super::History, tx: &mut rune::Tx) {
-    static EMOJI: OnceLock<Option<rune::text::FontBlob>> = OnceLock::new();
-    if EMOJI.get().is_some() {
+    if EMOJI_REGISTERED.load(Ordering::Relaxed) {
         return;
     }
-    let mut page = super::first_page(&history.index, history.size.get().1);
-    let needs_emoji = page.any(|(at, _)| {
-        let preview = history.index.row(at).preview;
-        !preview.is_ascii() && preview.chars().any(is_pictographic)
-    });
-    if needs_emoji
-        && let Some(font) = EMOJI.get_or_init(|| blobs::load_blob(&windows_fast_path::fonts_dir().join("seguiemj.ttf")))
+    let font = if let Some(loaded) = EMOJI.get() {
+        loaded.as_ref()
+    } else {
+        let mut page = super::first_page(&history.index, history.size.get().1);
+        let needs_emoji = page.any(|(at, _)| {
+            let preview = history.index.row(at).preview;
+            !preview.is_ascii() && preview.chars().any(is_pictographic)
+        });
+        if !needs_emoji {
+            return;
+        }
+        EMOJI
+            .get_or_init(|| blobs::load_blob(&windows_fast_path::fonts_dir().join("seguiemj.ttf")))
+            .as_ref()
+    };
+    EMOJI_REGISTERED.store(true, Ordering::Relaxed);
+    if let Some(font) = font
         && let Some(family) = tx.add_static_font(font.as_ref()).first()
     {
         tx.set_emoji_family(Some(family));
