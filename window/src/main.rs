@@ -830,7 +830,7 @@ impl History {
             if let Some(clean) = slot.as_ref()
                 && (clean.dark != env.system_dark
                     || clean.scale_bits != env.scale.to_bits()
-                    || !scroll.is_none_or(|(_, y)| y == 0.0))
+                    || scroll.is_some_and(|(_, y)| y != 0.0))
             {
                 *slot = None;
                 drop(slot);
@@ -882,7 +882,13 @@ impl History {
             return None;
         }
         let ([x, y, width, height], size, scale) = plan_placement(spot, &self.panel.settings)?;
-        if clean.rect[2] != width || clean.rect[3] != height || clean.scale_bits != (scale as f32).to_bits() {
+        let current = windows::window_rect()?;
+        if current[2] != width
+            || current[3] != height
+            || clean.rect[2] != width
+            || clean.rect[3] != height
+            || clean.scale_bits != (scale as f32).to_bits()
+        {
             return None;
         }
         if !self.all_first_page_previews_ready(current_scale) {
@@ -891,7 +897,7 @@ impl History {
         if clean.ages != first_page_ages(&self.index, size.1, now_ms()) {
             return None;
         }
-        let moved = clean.rect[0] != x || clean.rect[1] != y;
+        let moved = current[0] != x || current[1] != y;
         Some((x, y, moved))
     }
 }
