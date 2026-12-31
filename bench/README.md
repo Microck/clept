@@ -1,8 +1,8 @@
 # The benchmark
 
-This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips. So far there is only a Windows part.
+This measures Clept and five other clipboard tools in the same way, on the same kind of machine, with the same clips.
 
-`windows/baseline.json.gz` holds the 500-clip GitHub Windows Server 2025 baseline for all five rivals. No laptop run (`windows/laptop.json.gz`) has been recorded yet.
+`windows/baseline.json.gz` holds the GitHub Windows Server 2025 trials for all five rivals with 500 and 9,000 clips. The processors covered at each length can differ. No laptop run (`windows/laptop.json.gz`) has been recorded yet.
 
 ## What these numbers do not say
 
@@ -27,10 +27,10 @@ The machines of GitHub have no graphics card, so Windows draws in software there
 One run is one tool with one number of clips. `windows/measure.ps1` does it:
 
 1. The timer tests itself three times. It must see a list of its own at once, must not count a panel before its text, which comes 200 ms late on purpose, and must see nothing on a screen that stands still.
-2. It measures the floor: a window that is ready and only has to be shown. No tool can be faster than this.
+2. It measures the floor, the median time over 21 presses to show a plain window that is ready. Tools can be faster than this.
 3. It installs the tool from its pinned file, writes the settings in `windows/tools.json` and starts it.
 4. It copies the clips, one every 300 ms, through the real clipboard. Every tenth is a picture, the others are texts.
-5. It restarts the tool and leaves it alone for 180 seconds. Then come the memory samples, the presses, the searches and the memory again.
+5. It restarts the tool and leaves it alone for 180 seconds. Then come the memory samples, the presses, the searches and the memory again. Windows records the program names in the installation folder as soon as the searches end, while a helper that draws the list may still be running. This check is part of the 20 seconds before the first memory sample.
 6. It searches for ten clips from the oldest to the newest, picks each one and reads the clipboard. All ten have to come back, or the run does not count.
 7. It stops the tool and checks that it is gone.
 
@@ -41,7 +41,7 @@ There are two lengths of history. 500 clips take 2.5 minutes to copy and are wha
 `windows/tools.json` pins the version, the official download and its SHA-256, and lists every setting that differs from the default and why. Each tool opens with its own default shortcut. Two rules apply to all:
 
 - The limit of a history is only ever raised, and only as far as the clips need.
-- The download is the project's main one for Windows: the installer where there is one.
+- On the disposable Windows machines each tool uses its main download, the installer where there is one. Clept runs its per-user Setup.exe and the installed size includes Uninstall.exe. The portable ZIP stays in the artifacts for the separate memory trace and laptop procedure.
 
 CopyQ needs two changes that the others do not. It has no shortcut until its user picks one, and it hides its window from every screen recorder. Its times are therefore the times of a CopyQ that is set up for this.
 
@@ -81,7 +81,7 @@ The tools record everything that is copied, and the driver replaces their settin
 
 ## Making the baseline
 
-1. Start the `bench` workflow on main with `rivals`. Each machine measures all five, one after another, so that a set always comes from one processor.
+1. Start the `bench` workflow with `rivals`. Each machine checks the baseline first. For a processor, Windows version, timer and length of history already covered by all five pinned rivals, it skips the run. Otherwise it measures all five, one after another, so that a set always comes from one processor.
 2. Download the runs: `gh run download <run> -p 'rivals-*' -D runs`.
 3. Look at `open.bmp` and `search.bmp` of each. They show what the timer saw.
 4. Run `python3 bench/gate.py baseline runs/*/*`. If a tool failed on one machine, leave out that machine's folder.
@@ -90,6 +90,48 @@ The tools record everything that is copied, and the driver replaces their settin
 
 New sets join the ones that are there. They replace an older set from the same kind of machine. Two machines of one kind in the same round both stay, and the gate takes the median of them. A set of an older timer, or with an older version of a rival, is removed.
 
-## Other systems
+## Windows memory diagnostics
 
-The clips, the judgement and the gate do not know Windows. Another system needs its own half of the timer next to `timer/src/windows_timer.rs`, and its own folder next to `windows/` with a driver that writes the same files.
+Use `desktop_mode=profile` with the `desktop_build` ID of a Windows bench package from the same branch. The job starts the packaged Clept on a disposable desktop, then records each process's private working set and committed bytes at startup, after copying, after restarting, and after closing the list. Finally it stops just the picker and measures how long the tray takes to bring it back on the next shortcut. This short trace never enters the rankings or the baseline.
+
+## Linux and macOS
+
+Set `desktop_build` to an Actions build run ID to check its three native packages. A manual Windows run with `verify` also builds those packages. Every job uses a fresh GitHub machine. The archives in `desktop/tools.json` come from the same releases as the Windows baseline. The driver checks their SHA-256 before extraction.
+
+The Linux jobs use the Ubuntu package of EcoPaste, the CopyQ AppImage, and the Linux archives of Ropy and ClipboardX. The x86_64 field runs on Ubuntu 26.04 because the CopyQ AppImage needs glibc 2.43. On macOS every tool uses its Apple Silicon disk image. The installed size counts the regular files in the extracted application, including helpers and bundled libraries. A symlink does not add another copy of its target.
+
+Ditto has no Linux or macOS build. CopyQ and ClipboardX have no Linux ARM64 build in the pinned releases. A package size says nothing about opening, search, memory or clipboard recall. A machine without permission to observe the screen and post key events cannot supply those timings.
+
+With `desktop_build`, `desktop_mode` selects a package inventory, a setup check or a measurement. The setup check verifies screen access, the timer, the shortcut, search and clipboard recall after a restart. It cannot produce rankings. For measurements use `counts` as on Windows. Set `rivals` for the first run on a new machine or after changing the desktop timer, driver or a pin. Each worker tests the entire native field on one machine. With a matching baseline it measures only Clept. The Windows baseline stays separate.
+
+Linux runs Clept after the other tools. On macOS, Ropy runs last because its request to control System Events can stay on screen after it quits and cover the next tool. The driver leaves that request unanswered.
+
+`desktop_targets` defaults to all three native packages. Pass a JSON list such as `["linux-x86_64","linux-aarch64"]` or `["macos-arm64"]` to run a platform independently. The workflow maps these names to standard hosted machines. The rival list for a platform stays the same.
+
+The desktop timer reads the X11 root window on Ubuntu under Openbox and the main display on macOS. Times end when a screen capture returns. The same pixel judge, self-tests, trial counts, 300 ms copy intervals and recall checks apply. The artifacts include the last open and search frames as grayscale PGM files. Linux sums the private clean and dirty resident pages of the tool and its children. macOS sums their physical footprints. Compare memory only within a platform.
+
+On both desktops the timer waits 300 ms from each successful clipboard write before starting the next one. A slow write never shortens the next interval. The trials include the shortest and longest measured gaps. After a shortcut, a still screen cannot end the observation early. The timer waits up to five seconds for a change and counts the whole delay.
+
+On macOS the timer requests a fresh display frame from `SCScreenshotManager` for every sample. Reusing the last frame of an `SCStream` can miss a lone change after the display has gone quiet. The capture time counts for every application.
+
+Before ranking a Linux or macOS run, the driver counts Clept's encrypted clip files in its disposable history. The ten recall checks can miss losses elsewhere in a long series of copies. A short count fails the job even if every requested clip came back. The artifact records only the count, never the history.
+
+The settings come from `windows/tools.json` with these changes for the native releases.
+
+| Tool | Linux | macOS |
+|---|---|---|
+| Clept | Super+V | Ctrl+Option+V |
+| CopyQ | Ctrl+Shift+F10 | Cmd+Shift+E, since Qt maps Ctrl to Cmd |
+| EcoPaste | Alt+C | Option+C |
+| Ropy | Ctrl+Shift+D | Ctrl+Shift+D |
+| ClipboardX | Alt+V | Cmd+Shift+V |
+
+Each tool gets a temporary home and, on macOS, a fresh unlocked login keychain. The Mac stays awake for the run. The driver starts each Mac app through Launch Services with `open -n -W`, passing its temporary home and settings. Running a bundle’s executable directly from the Actions shell can delay background polling past the 300 ms between copies.
+
+Clept reads its settings in `CLEPT_DIR` and encrypts the history. CopyQ reads its two files under `COPYQ_SETTINGS_PATH`. On macOS its usual 500 ms polling interval and 5,000 ms tolerance can skip several copies. The worker sets `COPYQ_CLIPBOARD_MONITOR_INTERVAL_MS=100` and `COPYQ_CLIPBOARD_MONITOR_TOLERANCE_MS=0` so it can observe copies 300 ms apart.
+
+On macOS the driver sets EcoPaste’s Copy command to Ctrl+Shift+C in its temporary settings. [EcoPaste gives Cmd+C to the search field](https://github.com/ayangweb/EcoPaste/blob/v2.3.0/internal/native/macos/table.go#L310-L318) and its Paste command needs Accessibility approval. The driver reads the clipboard and checks the full text after each pick, as it does for every tool.
+
+ClipboardX starts with `--silent`. On X11 it opens in the centre and hides on blur so that the docked strip does not take the next search out of the list. Its passive panel leaves keyboard focus in the previous app. Before typing the search prefix the timer clicks the search box at (740, 343) on the 1920 × 1080 desktop and clears it. After timing, Alt+V dismisses the panel. The timer checks that the original screen returns, just as it does with Escape for other tools.
+
+In a macOS search field Cmd+A selects the text. The timer checks which window would receive a click at the centre of the change, without clicking it. Only processes traced to the installed application during a trial count, including helpers that exit when the window closes. No job changes screen recording or accessibility permissions.

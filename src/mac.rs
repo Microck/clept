@@ -13,12 +13,12 @@ use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 
 use block2::RcBlock;
 use clept::palette::CLEPT;
-use clept::picker::ToTray;
+use clept::picker::{Page, ToTray};
 use clept::settings::{Hotkey, HotkeyKey, Program};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -29,15 +29,14 @@ use objc2_core_graphics::*;
 use objc2_foundation::*;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-use crate::tray::{self, PAUSED, SKIP_NEXT, settings};
+use crate::tray::{self, SKIP_NEXT, settings};
+use clipboard::Pause;
 
 /// A second `clept` asks the running one for the window with this notification.
 const SHOW: &str = "dev.micr.clept.show";
 
 /// The process of the program that was in front when the user pressed the hotkey, or 0.
 static CAME_FROM: AtomicI32 = AtomicI32::new(0);
-/// The window's process.
-static WINDOW: AtomicU32 = AtomicU32::new(0);
 
 /// What the user calls it.
 pub const COMPUTER: &str = "Mac";
@@ -45,7 +44,7 @@ pub const COMPUTER: &str = "Mac";
 // ---- the main thread -------------------------------------------------------------
 
 /// Does something on the main thread soon, also while a menu or a question is open there.
-fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
+pub fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
     let work = Cell::new(Some(work));
     let block = RcBlock::new(move || {
         let main = MainThreadMarker::new().expect("its run loop calls this");
@@ -107,10 +106,9 @@ pub fn run() {
     if lock.as_ref().is_ok_and(|lock| lock.try_lock().is_err()) {
         return show_running();
     }
-    let app = NSApplication::sharedApplication(main);
-    // No Dock icon. The bundle says so too, but Clept can also run without one.
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let tray = Tray::new(main);
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.setDelegate(Some(ProtocolObject::from_ref(&*tray)));
     app.run();
 }
@@ -125,22 +123,102 @@ fn show_running() {
 
 // ---- for tray.rs -----------------------------------------------------------------
 
+/// Keep App Nap from deferring a shortcut or the reads in a burst of copies.
+/// The Mac can still sleep, and the token ends when the user stops.
+struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl Activity {
+    fn begin(reason: &NSString) -> Activity {
+        let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
+        Activity(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, reason))
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        // This is the token returned by beginActivity, and each token ends once.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
+}
+
+/// A menu bar app stays at utility priority even while its nonactivating panel
+/// has the keyboard. Give the main thread interactive priority only for the list.
+pub struct Interaction {
+    _active: Activity,
+    previous: Option<(libc::qos_class_t, i32)>,
+}
+
+impl Interaction {
+    pub fn begin() -> Interaction {
+        use libc::qos_class_t::*;
+        let mut class = QOS_CLASS_UNSPECIFIED;
+        let mut priority = 0;
+        // Never change a priority that cannot be restored when the panel closes.
+        let raised = unsafe {
+            libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) == 0
+                && !matches!(class, QOS_CLASS_UNSPECIFIED | QOS_CLASS_USER_INTERACTIVE)
+                && libc::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0
+        };
+        Interaction {
+            _active: Activity::begin(ns_string!("Browse clipboard history")),
+            previous: raised.then_some((class, priority)),
+        }
+    }
+}
+
+impl Drop for Interaction {
+    fn drop(&mut self) {
+        if let Some((class, priority)) = self.previous {
+            unsafe { libc::pthread_set_qos_class_self_np(class, priority) };
+        }
+    }
+}
+
+/// AppKit looks for the graphics devices while it makes a program's first window, on the main thread and
+/// also when the CPU draws that window. The picker does it on another thread while AppKit starts.
+pub fn find_graphics() {
+    #[link(name = "Metal", kind = "framework")]
+    unsafe extern "C" {
+        /// Metal's header marks it NS_RETURNS_RETAINED: the caller owns the list.
+        fn MTLCopyAllDevices() -> *mut NSArray;
+    }
+    std::thread::spawn(|| {
+        objc2::rc::autoreleasepool(|_| {
+            // Releases the list at once. Metal keeps the devices themselves, so AppKit's own search stays short.
+            drop(unsafe { Retained::from_raw(MTLCopyAllDevices()) });
+        });
+    });
+}
+
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
-fn open_list() {
+pub fn open_list() {
+    let _opening = Activity::begin(ns_string!("Open clipboard history"));
     let front = front().filter(|front| !is_clept(front));
-    CAME_FROM.store(front.map_or(0, |front| front.processIdentifier()), Relaxed);
-    let caret = settings().at_cursor.then(caret::ask);
-    tray::show_list(|| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+    let into = front.map_or(0, |front| front.processIdentifier());
+    // Before the request for the list, which paste() can only see together with this.
+    CAME_FROM.store(into, Relaxed);
+    let caret = tray::at_cursor().then(caret::ask);
+    tray::show(|_| Page::List { spot: Some(caret.map_or_else(caret::pointer, caret::Asked::spot)), into });
     // After the list, as nothing may delay that.
     clipboard::look();
 }
 
+/// The menu process can keep whole pages from the index and image previews
+/// after the picker exits. Return unused pages between sessions.
+pub(crate) fn release_picker_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut libc::malloc_zone_t, goal: usize) -> usize;
+    }
+    // A null zone selects all allocators. A zero goal requests maximum relief.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
 /// Brings a message from the window to this thread.
-pub fn pass_on(message: ToTray) {
+pub fn pass_on(connection: u64, message: ToTray) {
     on_main(move |_| {
-        let before = settings().at_cursor;
-        tray::answer(message);
-        let after = settings().at_cursor;
+        let before = tray::at_cursor();
+        tray::answer(connection, message);
+        let after = tray::at_cursor();
         if before != after {
             if after { palette::enable() } else { palette::turn(false) }
         }
@@ -155,11 +233,6 @@ pub fn take_hotkey(hotkey: Hotkey) -> bool {
 /// The window hears every key itself once nobody has taken it.
 pub fn record_hotkey() {
     hotkey::release();
-}
-
-/// The window takes the keyboard by itself on macOS.
-pub fn hand_over_keyboard(process: u32) {
-    WINDOW.store(process, Relaxed);
 }
 
 pub fn open_file(file: &Path) {
@@ -177,7 +250,8 @@ fn front() -> Option<Retained<NSRunningApplication>> {
 }
 
 fn is_clept(program: &NSRunningApplication) -> bool {
-    program.processIdentifier() as u32 == WINDOW.load(Relaxed) || program.processIdentifier() as u32 == std::process::id()
+    program.processIdentifier() as u32 == std::process::id()
+        || program.bundleIdentifier().as_deref() == Some(ns_string!(CLEPT))
 }
 
 /// The bundle identifier of a process.
@@ -231,22 +305,17 @@ pub fn open_programs() -> BTreeSet<PathBuf> {
 
 // ---- the menu bar icon -----------------------------------------------------------
 
-struct Parts {
-    item: OnceCell<Retained<NSStatusItem>>,
-}
-
 define_class!(
     /// Hears the menu, and what macOS says to the program.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CleptTray"]
-    #[ivars = Parts]
+    #[ivars = OnceCell<Retained<NSStatusItem>>]
     struct Tray;
 
     unsafe impl NSObjectProtocol for Tray {}
 
     unsafe impl NSApplicationDelegate for Tray {
-        /// Not sooner, as macOS gives no keys to a question from a program that still starts.
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn started(&self, _note: &NSNotification) {
             if !self.start() {
@@ -254,7 +323,6 @@ define_class!(
             }
         }
 
-        /// The user opened Clept again.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _app: &NSApplication, _has_windows: bool) -> bool {
             open_list();
@@ -262,7 +330,8 @@ define_class!(
         }
 
         #[unsafe(method(applicationWillTerminate:))]
-        fn quits(&self, _note: &NSNotification) {
+        fn stopping(&self, _note: &NSNotification) {
+            tray::finish();
             palette::turn(false);
         }
     }
@@ -284,7 +353,10 @@ define_class!(
             }.to_string()));
             open.setKeyEquivalentModifierMask(held.iter().filter(|(on, _)| *on).map(|(_, flag)| *flag).collect());
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
-            self.add(menu, "Pause", sel!(pause:), PAUSED.load(Relaxed));
+            let pause = clipboard::pause();
+            // Copies still stay out then, and choosing it goes back to Pause.
+            let title = if pause == Pause::Ending { "Resuming…" } else { "Pause" };
+            self.add(menu, title, sel!(pause:), pause != Pause::Off);
             self.add(menu, "Ignore Next Copy", sel!(skip:), SKIP_NEXT.load(Relaxed));
             self.add(menu, "Clear History…", sel!(clear:), false);
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
@@ -302,7 +374,7 @@ define_class!(
 
         #[unsafe(method(pause:))]
         fn pause(&self, _sender: &NSObject) {
-            PAUSED.fetch_not(Relaxed);
+            clipboard::toggle_pause(NSPasteboard::generalPasteboard);
         }
 
         #[unsafe(method(skip:))]
@@ -346,7 +418,7 @@ define_class!(
 
 impl Tray {
     fn new(main: MainThreadMarker) -> Retained<Tray> {
-        unsafe { msg_send![super(Tray::alloc(main).set_ivars(Parts { item: OnceCell::new() })), init] }
+        unsafe { msg_send![super(Tray::alloc(main).set_ivars(OnceCell::new())), init] }
     }
 
     /// False when Clept cannot start, and the user has been told why.
@@ -354,20 +426,27 @@ impl Tray {
         // Where macOS wants a program's data.
         let data = std::env::home_dir().map(|home| home.join("Library/Application Support"));
         let Some(first_run) = tray::start(data) else { return false };
-        std::thread::spawn(clipboard::run);
-        hotkey::listen();
-        if !tray::load() {
-            return false;
-        }
-        self.show_icon();
+        // Know which app to ignore before the clipboard thread can see its first copy.
         self.watch();
+        hotkey::listen();
+        tray::set_hotkey();
+        if tray::store().opened_with_clips {
+            std::thread::spawn(tray::prepare_picker);
+        }
+        // A copy lasts only until the next one. Set the priority before starting:
+        // changing it on an already running Rust thread left it at the default.
+        // The block captures no state and runs entirely on the clipboard thread.
+        let worker = unsafe { NSThread::initWithBlock(NSThread::alloc(), &RcBlock::new(clipboard::run)) };
+        worker.setQualityOfService(NSQualityOfService::UserInitiated);
+        worker.start();
+        self.show_icon();
         if tray::hotkey_works() && first_run {
             // It names the hotkey, so the list would only say the same again.
             if !palette::offer() {
                 open_list();
             }
         } else {
-            palette::turn(settings().at_cursor);
+            palette::turn(tray::at_cursor());
         }
         true
     }
@@ -386,7 +465,7 @@ impl Tray {
         let menu = NSMenu::new(self.mtm());
         menu.setDelegate(Some(ProtocolObject::from_ref(self)));
         item.setMenu(Some(&menu));
-        self.ivars().item.get_or_init(|| item);
+        self.ivars().get_or_init(|| item);
     }
 
     fn add(&self, menu: &NSMenu, title: &str, action: objc2::runtime::Sel, on: bool) -> Retained<NSMenuItem> {

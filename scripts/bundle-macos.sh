@@ -13,16 +13,22 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # The oldest macOS that Clept is made for.
 export MACOSX_DEPLOYMENT_TARGET=14.0
-cargo build --release --locked --workspace
+# Build the standard library for size, as in package-windows.ps1.
+compiler=nightly-2026-12-26
+target=aarch64-apple-darwin
+rustup toolchain install "$compiler" --profile minimal -c rust-src --no-self-update
+cargo "+$compiler" build --release --locked --target "$target" -p clept-window -p clept-palette \
+    -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size \
+    --config 'target.aarch64-apple-darwin.rustflags=["-Cpanic=immediate-abort","-Zunstable-options","-Zlocation-detail=none"]'
 
 app=target/Clept.app
 # macOS finds an input method only in a bundle of its own. Clept copies it to ~/Library/Input Methods.
 palette="$app/Contents/Helpers/Clept Text Cursor.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$palette/Contents/"{MacOS,Resources}
-cp target/release/{clept,clept-window} "$app/Contents/MacOS"
+cp "target/$target/release/clept-window" "$app/Contents/MacOS/clept"
 cp assets/icon.icns LICENSE THIRD-PARTY-NOTICES.md "$app/Contents/Resources"
-cp target/release/clept-palette "$palette/Contents/MacOS"
+cp "target/$target/release/clept-palette" "$palette/Contents/MacOS"
 sips -s format tiff -z 16 16 assets/icon-1024.png --out "$palette/Contents/Resources/icon.tiff" > /dev/null
 
 # info <bundle> <program> <identifier> <name>, and the rest of the file on standard input.
@@ -109,7 +115,6 @@ fi
 options=(--force --options runtime --sign "$sign_as")
 [[ "$sign_as" == - ]] || options+=(--timestamp)
 codesign "${options[@]}" "$palette"
-codesign "${options[@]}" --identifier dev.micr.clept.window "$app/Contents/MacOS/clept-window"
 codesign "${options[@]}" "$app"
 codesign --verify --deep --strict "$app"
 

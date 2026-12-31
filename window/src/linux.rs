@@ -18,12 +18,12 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
 use clept::picker::{Page, Spot, ToWindow};
 use clept::settings::{SIZE_MIN, Settings};
-use rune::raw_window_handle::RawWindowHandle;
+use rune::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use rune::text::TextSystem;
 use rune::{App, AppSpec, CpuFirst, Cx, El, Env, Ime, Key, KeyEvent, PhysicalInput, ResizeEdge, RunOptions, Runtime, Tx, WindowHandle, WindowOptions, WindowSpec, col, row, text};
 use rune_dbus::{PollSource, TryRecv, WakeReceiver, WakeSender, poll_until, wake_channel};
@@ -34,6 +34,8 @@ use rune_host::platform::preferences;
 use rune_host::render::cpu_boot::{CpuPainter, Scene, Target};
 use rune_window::keyboard::PhysicalKey;
 use rune_window::platform::scancode::PhysicalKeyExtScancode;
+use rune_x11::XcbConn;
+use rune_x11::xproto::{AtomEnum, PropMode};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
@@ -74,7 +76,6 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
-use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 
 use crate::{History, PANEL, colours, place, view};
 
@@ -84,6 +85,42 @@ const POINTER: Duration = Duration::from_millis(40);
 const POPUP: Duration = Duration::from_millis(200);
 /// The left button of a mouse, as evdev numbers it.
 const BUTTON_LEFT: u32 = 0x110;
+
+// connect_to_env takes WAYLAND_SOCKET out of the environment. The list
+// and its idle timer must agree even after that connection is made.
+pub static WAYLAND: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty()) || std::env::var_os("WAYLAND_SOCKET").is_some()
+});
+
+/// Load the first page's dictionaries and fonts while Rune connects to the display.
+pub fn preload_text(sample: String) {
+    use rune::text::fonts::{fallback::is_pictographic, language, locale::Language};
+    use rune::text::fonts::system_fonts::{SYMBOL_FAMILIES, blobs, fontconfig, is_cjk};
+
+    let emoji = sample.chars().any(is_pictographic);
+    if !emoji && !sample.chars().any(is_cjk) { return }
+    std::thread::spawn(move || {
+        // Rune loads the system ICU library on the first complex word break.
+        drop(rune::text::segmenter::words(&sample));
+        if emoji {
+            blobs::preload_paths(fontconfig::family_files(SYMBOL_FAMILIES));
+            if let Some((_, paths)) = fontconfig::emoji() {
+                blobs::preload_paths(paths);
+            }
+        }
+        // Rune picks a fallback language for each label separately.
+        let chosen = language::chosen_tag().and_then(|tag| Language::parse(&tag).ok());
+        let mut chars = Vec::new();
+        for label in sample.lines() {
+            chars.clear();
+            chars.extend(label.chars().filter(|&ch| is_cjk(ch)));
+            if chars.is_empty() { continue }
+            let locale = language::of_text_non_ascii(label, chosen).map(|lang| lang.to_string());
+            blobs::preload_paths(fontconfig::fallback_family_files(&chars, locale.as_deref()));
+        }
+    });
+}
+
 /// Something the user did, for the list to hear in the next frame.
 type Input = Box<dyn FnOnce(&mut Runtime<History>)>;
 
@@ -99,6 +136,9 @@ pub struct List(WakeSender<Order>);
 impl List {
     /// None when this desktop has no such surface, or is no Wayland desktop.
     pub fn start() -> Option<List> {
+        if !*WAYLAND {
+            return None;
+        }
         let (orders, received) = wake_channel().ok()?;
         let (tell, ready) = mpsc::channel();
         std::thread::spawn(move || {
@@ -116,7 +156,7 @@ impl List {
     pub fn take(&self, message: ToWindow) -> Option<ToWindow> {
         let rest = match &message {
             ToWindow::Settings(_) => Some(message.clone()),
-            ToWindow::List(_) | ToWindow::Preview { .. } | ToWindow::Show(Page::List(_)) => None,
+            ToWindow::List(..) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List { .. }) => None,
             ToWindow::WinV | ToWindow::Show(Page::Settings) => return Some(message),
         };
         let opens = matches!(message, ToWindow::Show(_));
@@ -185,23 +225,24 @@ impl Shown {
     }
 }
 
-/// On X11 the window manager chooses the place of each window that opens, unless the window says that the user
-/// did. Rune does not say so when it places the list. Once is enough, as Rune changes nothing of this later.
+/// Ask the X11 window manager to honour the user's placement. Use Rune's own
+/// connection so the hint follows its size limits and precedes its first map.
 pub fn keep_place(list: &WindowHandle) {
-    let id = list.with_raw_handle(|handle| match handle.as_raw() {
-        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
-        RawWindowHandle::Xlib(handle) => Some(handle.window as u32),
-        _ => None,
+    let Ok(RawWindowHandle::Xcb(window)) = list.with_raw_handle(|h| h.as_raw()) else { return };
+    let id = window.window.get();
+    let placed = list.with_raw_display_handle(|handle| -> Result<(), Box<dyn std::error::Error>> {
+        let RawDisplayHandle::Xcb(display) = handle.as_raw() else { return Ok(()) };
+        // The display owns the connection for the duration of this callback.
+        let x = unsafe { XcbConn::borrow_raw(display.connection.ok_or("no X11 connection")?.as_ptr())? };
+        let (name, kind) = (AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS);
+        // ICCCM 4.1.2.3. Keep all 18 words of Rune's hints, setting just USPosition.
+        let reply = x.get_property(false, id, name, kind, 0, 18)?.reply()?;
+        let mut hints: Vec<_> = reply.value32().ok_or("no size hints")?.collect();
+        if hints.len() != 18 { return Err("invalid size hints".into()) }
+        hints[0] |= 1;
+        Ok(x.change_property32(PropMode::REPLACE, id, name, kind, &hints)?.check()?)
     });
-    let Ok(Some(id)) = id else { return };
-    let say = || -> Result<(), Box<dyn std::error::Error>> {
-        let (x, _) = x11rb::connect(None)?;
-        let mut hints = WmSizeHints::get_normal_hints(&x, id)?.reply()?.unwrap_or_default();
-        // Only that there is a place counts, not which one.
-        hints.position = Some((WmSizeHintsSpecification::UserSpecified, 0, 0));
-        Ok(hints.set_normal_hints(&x, id)?.check()?)
-    };
-    if let Err(why) = say() {
+    if let Ok(Err(why)) = placed {
         eprintln!("clept-window: the window manager chooses the place of the list: {why}");
     }
 }
@@ -467,6 +508,17 @@ impl Drop for Canvas {
     }
 }
 
+/// False when nothing on screen changed. A list that arrives while it is open gets its place at once, for
+/// the same reason as in `deliver`.
+pub(crate) fn hear(list: &mut Runtime<History>, message: ToWindow) -> bool {
+    let listed = matches!(message, ToWindow::List(..));
+    let changed = list.update_if(|s, tx| s.receive(message, tx));
+    if listed && list.state.open {
+        list.frame(0.0);
+    }
+    changed
+}
+
 struct Thread {
     queue: EventQueue<State>,
     state: State,
@@ -574,13 +626,20 @@ impl Thread {
                     Order::Hear(message) => (false, message),
                     Order::Open(message) => (true, message),
                 };
-                // Asked for again while it is open, the list stays, as its own text cursor is the one in use.
+                if matches!(message, ToWindow::Prepare) {
+                    // Load the fonts before the first key press without allocating a surface.
+                    self.list.frame(0.0);
+                    self.list.rest();
+                    continue;
+                }
+                // It was done to the rows on screen, before anyone could see this list. After it, Return would
+                // pick a clip that nobody saw. A list that is about to close drops it in the step.
+                if matches!(message, ToWindow::List(..)) && self.list.state.open && !self.state.close && !self.state.inputs.is_empty() {
+                    self.advance(Instant::now());
+                }
                 let settings = matches!(message, ToWindow::Settings(_));
-                let first = self.canvas.is_none() && matches!(message, ToWindow::List(_));
-                self.list.update(|list, tx| list.receive(message, tx));
-                if first {
-                    // For nobody to see. It loads the fonts, for which the first key press would wait 100 ms.
-                    self.draw();
+                if !hear(&mut self.list, message) {
+                    continue;
                 }
                 if settings {
                     self.be_method();
@@ -591,6 +650,14 @@ impl Thread {
                 }
             }
             self.step();
+            if self.state.shown.borrow().is_none() && self.canvas.take().is_some() {
+                // The compositor keeps its own reference until it finishes reading.
+                self.pixels = Vec::new();
+                let core = self.list.core_mut();
+                self.painter.0.give_back(true, &mut core.text.atlas.resident_caches);
+                core.drop_images();
+                core.rest();
+            }
             self.queue.flush()?;
             // None when events came meanwhile.
             let Some(reading) = self.queue.prepare_read() else { continue };
@@ -714,7 +781,16 @@ impl Thread {
         }
         let again = self.state.keys.again();
         self.state.hear(again);
+        self.advance(now);
+        // What was picked has closed it.
+        if self.changed && !self.state.drawing && self.state.shown.borrow().as_ref().is_some_and(|shown| shown.at.is_some()) {
+            self.draw();
+            self.follow();
+        }
+    }
 
+    /// Runs what the user did and the time since the last frame, in one frame.
+    fn advance(&mut self, now: Instant) {
         let inputs = std::mem::take(&mut self.state.inputs);
         let due = !self.state.drawing && self.wake.is_some_and(|wake| wake <= now);
         if !inputs.is_empty() || due {
@@ -731,11 +807,6 @@ impl Thread {
             // Nothing here may copy. What the user copies in the search field goes nowhere.
             self.list.take_copy_request();
         }
-        // What was picked has closed it.
-        if self.changed && !self.state.drawing && self.state.shown.borrow().as_ref().is_some_and(|shown| shown.at.is_some()) {
-            self.draw();
-            self.follow();
-        }
     }
 
     fn draw(&mut self) {
@@ -747,8 +818,10 @@ impl Thread {
             self.canvas = Canvas::new(&self.state.globals.shm, size, &handle);
             self.pixels = vec![0; (size.0 * size.1 * 4) as usize];
             self.painter.forget();
-            self.list.set_viewport(points, scale);
-            self.list.frame(0.0);
+            if self.list.window_viewport() != points || self.list.window_scale() != scale {
+                self.list.set_viewport(points, scale);
+                self.list.frame(0.0);
+            }
         }
         let Some(canvas) = &self.canvas else { return };
 

@@ -1,5 +1,5 @@
 # Builds and tests Clept on Windows, macOS and Linux for every push to main and every pull request.
-# bench.yml calls it with package_only: true for the Windows portable zip; release.yml calls it on
+# bench.yml calls it with package_only: true for both Windows packages; release.yml calls it on
 # v* tags with signing and notarisation secrets inherited for macOS.
 name: build
 
@@ -47,45 +47,28 @@ jobs:
           # clang and lld-link, which Blood calls.
           echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
       - run: scripts/build-core.sh
-      - run: cargo build --release --locked -p clept-window
-      - run: cargo build --release --locked
       - name: Installer and portable zip
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages.Where({ $_.name -eq 'clept' }).version
-          $prefix = "clept-$version-windows-x64"
-          $exe = (Resolve-Path target/release/clept.exe).Path
-          $win = (Resolve-Path target/release/clept-window.exe).Path
-          $license = (Resolve-Path LICENSE).Path
-          $notices = (Resolve-Path THIRD-PARTY-NOTICES.md).Path
-          $icon = (Resolve-Path assets/icon.ico).Path
-          New-Item -ItemType Directory -Force dist, portable | Out-Null
-          Copy-Item $exe, $win, $license, $notices portable/
-          $zip = "$PWD\dist\$prefix-portable.zip"
-          $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
-          if (-not $sevenZip -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) { $sevenZip = 'C:\Program Files\7-Zip\7z.exe' }
-          if ($sevenZip) {
-            Push-Location portable
-            & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zip clept.exe clept-window.exe LICENSE THIRD-PARTY-NOTICES.md | Out-Host
-            Pop-Location
-            if ($LASTEXITCODE) { throw "7z exited with $LASTEXITCODE" }
-          } else {
-            Compress-Archive portable/* $zip
-          }
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress }
-          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS"
-          makensis -V3 "-DVERSION=$version" "-DEXE=$exe" "-DWINDOW=$win" `
-            "-DLICENSE=$license" "-DNOTICES=$notices" "-DICON=$icon" `
-            "-DOUTPUT=$PWD\dist\$prefix-Setup.exe" packaging/windows/installer.nsi
-          if ($LASTEXITCODE) { throw "makensis exited with $LASTEXITCODE" }
+          $env:PATH += ";${env:ProgramFiles(x86)}\NSIS;C:\Program Files\7-Zip"
+          ./scripts/package-windows.ps1
+      - name: Compare the installed files with the portable package
+        shell: pwsh
+        run: |
+          $folder = "$env:RUNNER_TEMP\Clept 安装"
+          $setup = Get-Item dist/*-Setup.exe
+          $install = Start-Process $setup.FullName -ArgumentList "/S /D=$folder" -PassThru -Wait
+          if ($install.ExitCode) { throw "Setup failed ($($install.ExitCode))" }
+          Expand-Archive dist/*-portable.zip portable
+          foreach ($file in 'clept.exe', 'clept-window.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.md') {
+            if ((Get-FileHash "$folder\$file").Hash -ne (Get-FileHash "portable\$file").Hash) {
+              throw "Setup and the ZIP disagree on $file"
+            }
+          }
+          Get-ChildItem $folder | Select-Object Name, Length
+          "CLEPT_EXE=$folder\clept.exe" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: clept-windows-x64
-          path: dist/clept-*-windows-x64-portable.zip
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: ${{ !inputs.package_only }}
         with:
           name: release-windows-x64
           path: dist/*
@@ -145,6 +128,63 @@ jobs:
       - run: cargo test --release --locked --workspace
       - working-directory: core
         run: blood test
+      - name: Test rapid copies and keyboard search on the disposable Mac
+        if: ${{ github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          names=(
+            quick_copies_after_an_image_stay_in_order search_after_a_pause_picks_the_filtered_row
+            copies_are_kept_and_put_back a_history_in_memory_leaves_no_file
+            saved_clips_prepare_a_hidden_picker_that_exits_when_unused
+            the_prepared_picker_accepts_keys_on_first_open
+            the_shortcut_reopens_after_the_hidden_window_exits losing_the_picker_during_recording_restores_the_shortcut
+            a_picked_item_is_pasted each_of_several_items_is_pasted
+            the_window_ends_with_its_input a_quit_in_the_turn_of_a_pick_ends_the_window
+            big_and_mixed_items_are_put_back_whole
+            an_open_list_keeps_the_second_clip_when_a_new_one_arrives
+            an_open_list_keeps_the_second_clip_when_none_arrives
+            an_open_list_goes_from_the_first_clip_to_a_new_one
+            a_list_opened_elsewhere_ends_a_paste # Last, as it also fails when the list opens too late.
+          )
+          passed=0
+          out="$RUNNER_TEMP/clept-test.txt"
+          fail() { echo "::error::FAILED: $1"; exit 1; }
+          # They may need a moment to end. pgrep gives 1 for "none", and more when it could not look.
+          none_left() {
+            for _ in {1..20}; do
+              found=0
+              left=$(pgrep -d, -x 'clept|TextEdit') || found=$?
+              [ "$found" = 0 ] || return "$((found != 1))"
+              sleep 0.5
+            done
+            ps -o pid,ppid,command -p "$left" || true
+            return 1
+          }
+          chain="$RUNNER_TEMP/clept-tests.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$chain"
+          trap 'echo "$passed of ${#names[@]} passed"; security delete-keychain "$chain"' EXIT
+          # So that it stays open for the whole step.
+          security set-keychain-settings -lut 21600 "$chain"
+          security unlock-keychain -p "$password" "$chain"
+          security list-keychains -d user -s "$chain"
+          security default-keychain -d user -s "$chain"
+          list=$(cargo test --release --locked --test macos -- --list)
+          for name in "${names[@]}"; do
+            [ "$(grep -cx "$name: test" <<< "$list")" = 1 ] || fail "$name is not in the list once"
+          done
+          others=$(($(grep -c ': test$' <<< "$list") - 1))
+          none_left || fail "clept or TextEdit runs before the first test"
+          # One process each, and none after a failure: Cmd can stay held and spoil the next.
+          for name in "${names[@]}"; do
+            echo "Test $((passed + 1)) of ${#names[@]}: $name"
+            cargo test --release --locked --test macos -- --ignored --exact --nocapture --test-threads=1 "$name" | tee "$out" || fail "$name"
+            { [ "$(grep -c '^test ' "$out")" = 2 ] && grep -q "^test $name \.\.\. " "$out" &&
+              grep -q "^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; $others filtered out;" "$out"; } || fail "$name did not run as one test"
+            none_left || fail "clept or TextEdit still runs after $name"
+            passed=$((passed + 1))
+          done
 
   linux:
     if: ${{ !inputs.package_only }}
@@ -163,17 +203,22 @@ jobs:
     # Ubuntu 22.04 (glibc 2.35) covers Ubuntu 22.04+, Debian 12+ and other older distributions.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      CLEPT_BIN: ${{ github.workspace }}/target/${{ matrix.arch }}-unknown-linux-gnu/release
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Cargo also caches executables built for the host's glibc.
+        with:
+          key: ${{ matrix.runner }}
       - name: Packaging, Clang 18 (for Blood) and desktop test tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ca-certificates curl gnupg desktop-file-utils xvfb openbox dbus-x11 \
+            ca-certificates curl gnupg xz-utils desktop-file-utils xvfb openbox dbus-x11 \
             gnome-keyring libglib2.0-bin mousepad libxkbcommon0 libxkbcommon-x11-0
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" \
@@ -195,12 +240,16 @@ jobs:
           dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
       - run: scripts/build-core.sh
       - run: scripts/package-linux.sh
-      - name: Validate desktop file and glibc floor
+      - name: Install the package and validate its desktop file and glibc floor
         run: |
           tmp=$(mktemp -d)
-          tar xzf target/clept-*-linux-${{ matrix.arch }}.tar.gz -C "$tmp"
-          desktop-file-validate "$tmp"/clept-*/share/applications/io.github.microck.clept.desktop
-          for bin in "$tmp"/clept-*/bin/clept "$tmp"/clept-*/bin/clept-window; do
+          mkdir "$tmp/unpacked"
+          tar xf target/clept-*-linux-${{ matrix.arch }}.tar.xz --strip-components=1 -C "$tmp/unpacked"
+          "$tmp/unpacked/install.sh" "$tmp/installed"
+          desktop-file-validate "$tmp"/{unpacked,installed}/share/applications/io.github.microck.clept.desktop
+          for bin in "$tmp"/installed/bin/clept "$tmp"/installed/bin/clept-window; do
+            test -x "$bin"
+            cmp "$bin" "$CLEPT_BIN/$(basename "$bin")"
             max=$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n 1)
             echo "$(basename "$bin"): max $max"
             python3 -c 'import sys; got = tuple(map(int, sys.argv[1].split("_")[1].split("."))); assert got <= (2, 35), f"{sys.argv[2]} requires {sys.argv[1]} > GLIBC_2.35"' "$max" "$bin"
@@ -209,42 +258,46 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-linux-${{ matrix.arch }}
-          path: target/clept-*-linux-${{ matrix.arch }}.tar.gz
+          path: target/clept-*-linux-${{ matrix.arch }}.tar.xz
           if-no-files-found: error
           retention-days: 7
-      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --release --locked --workspace
+      - run: cargo clippy --config .cargo/linux.toml --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --config .cargo/linux.toml --release --locked --workspace
       - working-directory: core
         run: blood test
       - name: Tests on the desktop (X11)
         timeout-minutes: 15
         run: |
-          cargo test --release --locked --test linux --no-run
+          cargo test --config .cargo/linux.toml --release --locked --test linux --no-run
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          # D-Bus activates services with its own environment. Give it the same
+          # disposable home and keyring socket as the tests from the start.
+          home=$(mktemp -d)
+          trap 'rm -rf "$home"' EXIT
+          export HOME="$home"
+          export XDG_CONFIG_HOME="$home/.config"
+          export XDG_DATA_HOME="$home/.local/share"
+          export XDG_CACHE_HOME="$home/.cache"
+          export XDG_RUNTIME_DIR="$home/run"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
           cat <<'EOF' > "$RUNNER_TEMP/test-x11.sh"
           set -euo pipefail
-          home=$(mktemp -d)
           ring=""
           wm=""
           cleanup() {
             [ -n "$ring" ] && kill "$ring" 2>/dev/null || true
             [ -n "$wm" ] && kill "$wm" 2>/dev/null || true
-            rm -rf "$home"
           }
           trap cleanup EXIT
-          export HOME="$home"
-          export XDG_CONFIG_HOME="$home/.config"
-          export XDG_DATA_HOME="$home/.local/share"
-          export XDG_CACHE_HOME="$home/.cache"
-          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-          gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null 2>&1 &
+          gnome-keyring-daemon --foreground --unlock --components=secrets < <(printf trial) >/dev/null &
           ring=$!
           gdbus wait --session --timeout 30 org.freedesktop.secrets
           openbox >/dev/null 2>&1 &
           wm=$!
           sleep 1
-          cargo test --release --locked --test linux -- --ignored --test-threads=1
+          cargo test --config .cargo/linux.toml --release --locked --test linux -- --ignored --nocapture --test-threads=1
           EOF
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash "$RUNNER_TEMP/test-x11.sh"
 

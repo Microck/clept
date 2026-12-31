@@ -4,20 +4,18 @@
 //!
 //! The thread with the icon and the hotkey is called the tray's thread. Others keep it from waiting: one
 //! has the clipboard, so a program that is slow to hand over its copy never delays the hotkey, one hears
-//! the window, and one makes the small pictures for it.
+//! the window, one writes accepted copies in order, and one makes the small pictures for the window.
 
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clept::picker::{Page, Panel, Picker, Spot, ToTray, ToWindow};
+use clept::picker::{Page, Panel, Picker, PreviewRequest, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
-use clept::store::{Clip, Kind, Store};
+use clept::store::{Change, Clip, Error, Limits, Store};
 use clept::{files, key, preview};
 
 use crate::system::{self, COMPUTER, alert, ask, clipboard};
@@ -25,14 +23,20 @@ use crate::system::{self, COMPUTER, alert, ask, clipboard};
 /// Settings and history, both in here.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
-/// Another one takes its place when the user starts or stops saving to disk.
-static STORE: Mutex<Option<Arc<Store>>> = Mutex::new(None);
+static HISTORY: Mutex<History> = Mutex::new(History {
+    store: None, queue: VecDeque::new(), pending: 0, bytes: 0, closed: false,
+});
+static TO_WRITE: Condvar = Condvar::new();
+static WRITTEN: Condvar = Condvar::new();
 /// Whoever holds this may then wait for the store, and never the other way round.
 static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
-static PREVIEWS: OnceLock<Sender<(u64, (u32, u32))>> = OnceLock::new();
+static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new(), 0));
+static PREVIEW_READY: Condvar = Condvar::new();
 static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
-/// The settings wait for a new hotkey.
-static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Connection to the window recording a new hotkey, or zero. The previous window can exit after the next starts.
+static RECORDING: AtomicU64 = AtomicU64::new(0);
+/// macOS has a Pause of its own, in mac/clipboard.rs.
+#[cfg(not(target_os = "macos"))]
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 pub static SKIP_NEXT: AtomicBool = AtomicBool::new(false);
 /// The files of programs that copied something since Clept started.
@@ -49,12 +53,47 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn store() -> Arc<Store> {
-    lock(&STORE).clone().expect("start opens it first")
+struct History {
+    store: Option<Arc<Store>>,
+    queue: VecDeque<CopyToSave>,
+    /// Includes the writer and any copy waiting for space.
+    pending: usize,
+    bytes: usize,
+    closed: bool,
+}
+
+struct CopyToSave {
+    clip: Clip,
+    time: u64,
+    limits: Limits,
+    bytes: usize,
+}
+
+/// A read, clear or switch to another store must follow all earlier copies.
+fn written() -> MutexGuard<'static, History> {
+    WRITTEN.wait_while(lock(&HISTORY), |history| history.pending != 0).unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn store() -> Arc<Store> {
+    written().store.clone().expect("start opens it first")
+}
+
+pub fn finish() {
+    lock(&HISTORY).closed = true;
+    drop(written());
 }
 
 pub fn settings() -> Settings {
     lock(&SETTINGS).clone().expect("start loads them first")
+}
+
+fn limits() -> Limits {
+    lock(&SETTINGS).as_ref().expect("start loads them first").limits()
+}
+
+/// The hotkey needs one bit, without copying the list of ignored programs.
+pub fn at_cursor() -> bool {
+    lock(&SETTINGS).as_ref().expect("start loads them first").at_cursor
 }
 
 /// Clept's own. The settings and the history are in it.
@@ -101,20 +140,49 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
         alert(&format!("Clept cannot save its settings.\n\n{why}"));
         return None;
     }
-    *lock(&STORE) = Some(store.into());
+    lock(&HISTORY).store = Some(store.into());
     *lock(&SETTINGS) = Some(settings);
-    let (ask, asked) = channel();
-    PREVIEWS.get_or_init(|| ask);
-    std::thread::spawn(move || make_previews(asked));
+    std::thread::spawn(write_history);
+    std::thread::spawn(make_previews);
     Some(first_run)
+}
+
+#[cfg(target_os = "macos")]
+pub fn picker_process() -> Option<u32> {
+    lock(&PICKER).process()
+}
+
+/// See Picker::openings_if_closed().
+#[cfg(target_os = "macos")]
+pub fn openings_if_closed() -> Option<u64> {
+    Picker::openings_if_closed(&PICKER)
+}
+
+/// See Picker::unless_opened_since().
+#[cfg(target_os = "macos")]
+pub fn unless_opened_since(openings: u64, press: impl FnOnce() -> bool) -> Option<bool> {
+    Picker::unless_opened_since(&PICKER, openings, press)
+}
+
+/// Leave the picker alone if a shortcut already opened it.
+#[cfg(target_os = "macos")]
+pub fn prepare_picker() {
+    let mut picker = lock(&PICKER);
+    if picker.process().is_none() && let Err(why) = load_window(&mut picker) {
+        eprintln!("Clept could not prepare its window: {why}");
+    }
 }
 
 /// Takes the hotkey and loads the window. False when the window does not start, and the user has been
 /// told. Only from the tray's thread, like all below that say so: the hotkey belongs to it.
+#[cfg(not(target_os = "macos"))]
 pub fn load() -> bool {
     // Before the window's process starts, as that one gets to know whether it worked.
     set_hotkey();
-    let loaded = load_window(&mut lock(&PICKER));
+    let loaded = {
+        let mut picker = lock(&PICKER);
+        load_window(&mut picker).and_then(|_| picker.send(ToWindow::Prepare))
+    };
     if let Err(why) = &loaded {
         alert(&format!("Clept cannot start its window.\n\n{why}"));
     }
@@ -161,35 +229,57 @@ fn open_store(memory_only: bool) -> Option<Store> {
 // ---- the window ------------------------------------------------------------------
 
 /// Runs on the thread that hears the window.
-fn from_window(message: ToTray) {
+fn from_window(connection: u64, message: ToTray) {
     match message {
-        ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
+        ToTray::Idle(shows) => {
+            let retired = lock(&PICKER).retire(connection, shows);
+            if let Some(mut child) = retired {
+                // wait closes stdin. The tray can already start the next window.
+                child.wait().ok();
+                #[cfg(target_os = "macos")]
+                system::release_picker_memory();
+            }
+        }
+        ToTray::Closed(shows) => lock(&PICKER).closed(connection, shows),
+        ToTray::Pick { hashes, plain, into } => clipboard::put_back(Picked { hashes, plain, into }),
         ToTray::Change { hashes, change } => {
             // A clip that is already gone is what a delete wanted, and the list shows the truth next.
-            hashes.into_iter().for_each(|hash| _ = store().change(hash, change));
-            refresh_list();
+            let _ = store().change(&hashes, change);
+            let removed = if change == Change::Remove { hashes.len() } else { 0 };
+            lock(&PICKER).answer_change(connection, removed, &store());
         }
-        ToTray::Preview { hash, fit } => _ = PREVIEWS.get().expect("start makes it first").send((hash, fit)),
+        ToTray::Preview(request) => {
+            if let Some(mut previews) = previews_for(connection) {
+                previews.ask(request);
+                PREVIEW_READY.notify_one();
+            }
+        }
+        ToTray::CancelPreviews(hashes) => {
+            if let Some(mut previews) = previews_for(connection) {
+                previews.cancel(&hashes);
+            }
+        }
         ToTray::OpenSettings => show_settings(),
         ToTray::OpenSettingsFile => system::open_file(&settings_file()),
-        for_tray => system::pass_on(for_tray),
+        for_tray => system::pass_on(connection, for_tray),
     }
 }
 
 /// What system::pass_on() brought to the tray's thread.
-pub fn answer(message: ToTray) {
+pub fn answer(connection: u64, message: ToTray) {
     match message {
         ToTray::Settings(new) => change_settings(new),
         // The old hotkey has to reach the window too.
-        ToTray::Recording(true) => {
-            RECORDING.store(true, Relaxed);
+        ToTray::Recording(true) if lock(&PICKER).connection() == Some(connection) => {
+            RECORDING.store(connection, Relaxed);
             system::record_hotkey();
         }
-        ToTray::Recording(false) => {
-            RECORDING.store(false, Relaxed);
+        ToTray::Recording(false) if RECORDING.load(Relaxed) == connection => {
+            RECORDING.store(0, Relaxed);
             set_hotkey();
             tell(&mut lock(&PICKER), panel);
         }
+        ToTray::Recording(_) => {}
         ToTray::DeleteFromDisk => delete_from_disk(),
         _ => unreachable!("from_window does the others itself"),
     }
@@ -198,20 +288,28 @@ pub fn answer(message: ToTray) {
 /// Makes the message while nobody else can send, so an older one cannot arrive after it. When the
 /// window's process has just ended, the next show() starts another and tells it everything.
 fn tell(picker: &mut Picker, message: fn() -> ToWindow) {
-    picker.send(&message()).ok();
-}
-
-/// A list that cannot be read shows as empty rather than out of date.
-fn list() -> ToWindow {
-    ToWindow::List(store().list().unwrap_or_default())
+    picker.send(message()).ok();
 }
 
 pub fn refresh_list() {
-    tell(&mut lock(&PICKER), list);
+    lock(&PICKER).refresh_list(&store());
+}
+
+#[cfg(target_os = "macos")]
+pub fn update_list() {
+    lock(&PICKER).update_list(&store()).ok();
+}
+
+fn preferences() -> Panel {
+    #[cfg(target_os = "linux")]
+    let hotkey_by_desktop = !system::sets_hotkey();
+    #[cfg(not(target_os = "linux"))]
+    let hotkey_by_desktop = false;
+    Panel { settings: settings(), hotkey_taken: HOTKEY_TAKEN.load(Relaxed), hotkey_by_desktop, ..Panel::default() }
 }
 
 fn panel() -> ToWindow {
-    let settings = settings();
+    let mut panel = preferences();
     let mut paths = lock(&COPIED_FROM).clone();
     paths.extend(system::open_programs());
     let mut programs = BTreeMap::<String, Program>::new();
@@ -226,94 +324,153 @@ fn panel() -> ToWindow {
         }
     }
     // Last, as their names may be old.
-    for program in &settings.ignored {
+    for program in &panel.settings.ignored {
         programs.entry(program.file.to_lowercase()).or_insert(program.clone());
     }
-    let mut programs: Vec<Program> = programs.into_values().collect();
-    programs.sort_by_key(|program| program.name.to_lowercase());
-    let left_on_disk = if settings.memory_only { files::count_in(&history()) } else { 0 };
-    #[cfg(target_os = "linux")]
-    let hotkey_by_desktop = !system::sets_hotkey();
-    #[cfg(not(target_os = "linux"))]
-    let hotkey_by_desktop = false;
-    ToWindow::Settings(Panel { settings, programs, left_on_disk, hotkey_taken: HOTKEY_TAKEN.load(Relaxed), hotkey_by_desktop })
+    panel.programs = programs.into_values().collect();
+    panel.programs.sort_by_cached_key(|program| program.name.to_lowercase());
+    if panel.settings.memory_only {
+        panel.left_on_disk = files::count_in(&history());
+    }
+    ToWindow::Settings(panel)
 }
 
 /// Answers the id of the window's process.
 fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     let (process, is_new) = picker.load()?;
     if is_new {
-        tell(picker, panel);
-        // Also gets the window's memory ready, so the first key press waits no longer than others.
-        tell(picker, list);
+        // Looking up every open program's name and counting files is only needed for settings.
+        picker.send(ToWindow::Settings(preferences()))?;
     }
+    // Load the list while the new window is hidden. Later presses need only check for changes.
+    picker.update_list(&store())?;
     Ok(process)
 }
 
-/// Asks for the `spot` while the list is on its way to the window. None when nobody can say where the
-/// user is.
-pub fn show_list(spot: impl FnOnce() -> Option<Spot>) {
-    show(|| Page::List(spot()));
-}
-
 pub fn show_settings() {
-    tell(&mut lock(&PICKER), panel);
-    show(|| Page::Settings);
+    show(|_| Page::Settings);
 }
 
-fn show(page: impl FnOnce() -> Page) {
+/// Asks for the page while the list is on its way to the window, whose process it tells.
+pub fn show(page: impl FnOnce(u32) -> Page) {
     let try_show = || {
         let mut picker = lock(&PICKER);
-        let process = load_window(&mut picker)?;
-        tell(&mut picker, list);
-        let page = page();
+        let (process, is_new) = picker.load()?;
+        if is_new {
+            // Looking up every open program's name and counting files is only needed for settings.
+            picker.send(ToWindow::Settings(preferences()))?;
+            picker.update_list(&store())?;
+        }
+        let page = page(process);
+        if page == Page::Settings {
+            if !is_new {
+                picker.update_list(&store())?;
+            }
+            picker.send(panel())?;
+        }
+        // When the running picker already matches this process's latest store generation, send
+        // Show first so warm opens avoid disk lock/stat latency before revealing, then check for
+        // external on-disk changes right after.
+        let defer_refresh = !is_new && matches!(page, Page::List { .. }) && picker.list_matches(&store());
+        if !is_new && !defer_refresh && page != Page::Settings {
+            picker.update_list(&store())?;
+        }
+        #[cfg(not(target_os = "macos"))]
         system::hand_over_keyboard(process);
-        picker.send(&ToWindow::Show(page))
+        picker.send(ToWindow::Show(page))?;
+        if defer_refresh {
+            picker.update_list(&store())?;
+        }
+        Ok::<(), std::io::Error>(())
     };
     if let Err(why) = try_show() {
         alert(&format!("Clept cannot open its window.\n\n{why}"));
     }
 }
 
-/// The newest wish first, as it is for a row the user is looking at now.
-fn make_previews(asked: Receiver<(u64, (u32, u32))>) {
-    let mut waiting = Vec::new();
-    while let Some((hash, fit)) = waiting.pop().or_else(|| asked.recv().ok()) {
-        let clip = store().read(hash).ok().filter(|clip| clip.kind == Kind::Image);
-        let preview = clip.and_then(|clip| clip.formats.first().and_then(|(_, bytes)| preview::preview(bytes, fit)));
-        lock(&PICKER).send(&ToWindow::Preview { hash, preview }).ok();
-        // An older wish for the same clip was for another size, and would come last and stay.
-        waiting.retain(|&(other, _)| other != hash);
-        waiting.extend(asked.try_iter());
+/// At most one request per cached picture, including the one being decoded, and the connection to the window that
+/// asked.
+struct Previews(Vec<PreviewRequest>, u64);
+
+/// The requests, for a message from this window. None when a newer one has asked: what the old one said last can
+/// come later, and both show the same pictures. Nobody waits for the requests of the old one any more. It answers
+/// the lock itself, or the next window could ask between this look and the change.
+fn previews_for(connection: u64) -> Option<MutexGuard<'static, Previews>> {
+    let mut previews = lock(&PREVIEWS);
+    if connection > previews.1 {
+        *previews = Previews(Vec::new(), connection);
+    }
+    (connection == previews.1).then_some(previews)
+}
+
+impl Previews {
+    fn ask(&mut self, request: PreviewRequest) {
+        self.cancel(&[request.hash]);
+        self.0.push(request);
+    }
+
+    fn cancel(&mut self, hashes: &[u64]) {
+        self.0.retain(|other| !hashes.contains(&other.hash));
+    }
+
+    fn finish(&mut self, request: PreviewRequest) -> bool {
+        let Some(at) = self.0.iter().position(|&pending| pending == request) else { return false };
+        self.0.remove(at);
+        true
+    }
+}
+
+fn make_previews() {
+    loop {
+        // Take the newest request first. The reader can cancel it while the PNG decodes.
+        let request = {
+            let waiting = PREVIEW_READY.wait_while(lock(&PREVIEWS), |jobs| jobs.0.is_empty()).unwrap_or_else(PoisonError::into_inner);
+            *waiting.0.last().unwrap()
+        };
+        let mut cancelled = false;
+        let preview = store().with_image(request.hash, request.time, request.pinned, |png| {
+            preview::preview(png, request.fit, || {
+                cancelled = !lock(&PREVIEWS).0.contains(&request);
+                cancelled
+            })
+        }).ok().flatten();
+        // An identical request may have arrived after we stopped decoding the old one.
+        if !cancelled && lock(&PREVIEWS).finish(request) {
+            lock(&PICKER).send(ToWindow::Preview { request, preview }).ok();
+        }
     }
 }
 
 // ---- settings --------------------------------------------------------------------
 
-fn change_settings(new: Settings) {
+pub fn change_settings(new: Settings) {
     let old = settings();
     let moves = new.memory_only != old.memory_only;
-    let store = if moves { open_store(new.memory_only) } else { None };
-    if !moves || store.is_some() {
-        match new.save(&settings_file()) {
-            Ok(()) => {
-                *lock(&SETTINGS) = Some(new);
-                if let Some(store) = store {
-                    *lock(&STORE) = Some(store.into());
-                }
-                if !RECORDING.load(Relaxed) {
-                    set_hotkey();
-                }
-            }
-            Err(why) => alert(&format!("Clept could not save its settings.\n\n{why}")),
+    let replacement = if moves { open_store(new.memory_only) } else { None };
+    if !moves || replacement.is_some() {
+        if let Err(why) = save_settings(new, replacement) {
+            alert(&format!("Clept could not save its settings.\n\n{why}"));
+        } else if RECORDING.load(Relaxed) == 0 {
+            set_hotkey();
         }
     }
     // Also when nothing changed, as the window already shows what the user wanted.
     let mut picker = lock(&PICKER);
     tell(&mut picker, panel);
     if moves {
-        tell(&mut picker, list);
+        picker.refresh_list(&store());
     }
+}
+
+fn save_settings(new: Settings, replacement: Option<Store>) -> std::io::Result<()> {
+    // Keep copies on their original side of a switch to or from memory-only mode.
+    let switch = replacement.map(|store| (written(), store));
+    new.save(&settings_file())?;
+    *lock(&SETTINGS) = Some(new);
+    if let Some((mut history, store)) = switch {
+        history.store = Some(store.into());
+    }
+    Ok(())
 }
 
 /// On the same thread as change_settings(), so it never meets a history that is in use again.
@@ -333,7 +490,7 @@ pub fn set_hotkey() {
 /// On macOS the window hears it itself, once nobody has the hotkey.
 #[cfg(not(target_os = "macos"))]
 pub fn records_hotkey() -> bool {
-    let recording = RECORDING.load(Relaxed);
+    let recording = RECORDING.load(Relaxed) != 0;
     if recording {
         tell(&mut lock(&PICKER), || ToWindow::WinV);
     }
@@ -356,6 +513,7 @@ pub struct Picked {
     hashes: Vec<u64>,
     /// Without HTML and RTF.
     plain: bool,
+    into: i32,
 }
 
 /// Whether the user wants to keep what these programs copied. More than one when it is not sure which of
@@ -370,46 +528,87 @@ pub fn wants_from(programs: impl IntoIterator<Item = PathBuf>) -> bool {
     true
 }
 
-pub fn save(clip: &Clip) {
-    thread_local! {
-        static FAILED: Cell<bool> = const { Cell::new(false) };
-    }
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+/// The clipboard can change again while a slow disk or another process holds the
+/// history lock. Queue only copies that have already passed the privacy checks.
+pub fn save(clip: Clip) {
     if clip.formats.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > ITEM_MAX {
         return;
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let result = store().save(clip, now, settings().limits());
+    let bytes = clip.text.capacity() + clip.formats.iter().map(|(_, bytes)| bytes.capacity()).sum::<usize>();
+    let mut history = lock(&HISTORY);
+    if history.closed {
+        return;
+    }
+    let copy = CopyToSave { clip, time: now(), limits: limits(), bytes };
+    history.pending += 1;
+    // Bound a burst of tiny items as well as images. A single large copy
+    // can reserve more space than it uses, so always admit the first.
+    let full = |h: &mut History| h.queue.len() >= 32 || (h.bytes != 0 && h.bytes + bytes > ITEM_MAX);
+    let mut history = WRITTEN.wait_while(history, full).unwrap_or_else(PoisonError::into_inner);
+    history.bytes += bytes;
+    history.queue.push_back(copy);
+    TO_WRITE.notify_one();
+}
+
+fn write_history() {
+    loop {
+        let (store, copy) = {
+            let mut history = TO_WRITE.wait_while(lock(&HISTORY), |h| h.queue.is_empty()).unwrap_or_else(PoisonError::into_inner);
+            (history.store.clone().unwrap(), history.queue.pop_front().unwrap())
+        };
+        let result = store.save(copy.clip, copy.time, copy.limits);
+        let mut history = lock(&HISTORY);
+        history.bytes -= copy.bytes;
+        history.pending -= 1;
+        WRITTEN.notify_all();
+        drop(history);
+        report_write(result);
+    }
+}
+
+fn report_write(result: Result<(), Error>) {
     // A full disk would fail every copy, and one message about it is enough.
-    if FAILED.replace(result.is_err()) {
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    if FAILED.swap(result.is_err(), Relaxed) {
         return;
     }
     if let Err(why) = result {
-        alert(&format!("Clept could not save what you copied.\n\n{why:?}"));
+        // The main thread can be waiting for the next write while the alert is open.
+        std::thread::spawn(move || alert(&format!("Clept could not save what you copied.\n\n{why:?}")));
     }
 }
 
 /// Puts clips on the clipboard, pastes them, and moves them to the top of the history. When it cannot
-/// paste, the first stays on the clipboard for the user to paste.
-pub fn restore(
-    Picked { hashes, plain }: Picked, put: impl Fn(&Clip, bool) -> Result<(), &'static str>, paste: impl Fn(&Clip) -> bool,
+/// paste, the first stays on the clipboard for the user to paste. `put` gets each clip to keep, as a picture
+/// may be big, and answers what `paste` needs of it.
+pub fn restore<T>(
+    Picked { hashes, plain, into }: Picked, put: impl Fn(Clip, bool) -> Result<T, &'static str>,
+    paste: impl Fn(T, i32) -> bool,
 ) {
     let clips = match hashes.iter().map(|&hash| store().read(hash)).collect() {
         Ok(clips) => Clip::joined(clips),
         Err(why) => return alert(&format!("Clept could not read this item.\n\n{why:?}")),
     };
-    for (at, clip) in clips.iter().enumerate() {
+    for (at, clip) in clips.into_iter().enumerate() {
         if at > 0 {
             std::thread::sleep(BETWEEN);
         }
-        if let Err(why) = put(clip, plain) {
-            return alert(why);
-        }
-        if !settings().paste || !paste(clip) {
+        let needed = match put(clip, plain) {
+            Ok(needed) => needed,
+            Err(why) => return alert(why),
+        };
+        if !settings().paste || !paste(needed, into) {
             break;
         }
     }
-    // Read again, as these are the clips before they were joined. The user has theirs by now.
-    hashes.iter().filter_map(|&hash| store().read(hash).ok()).for_each(|clip| save(&clip));
+    // Move the original items, preserving their formats even when the paste joined them.
+    for hash in hashes {
+        report_write(store().promote(hash, now(), limits()));
+    }
 }
 
 /// Whether it became true in time.
@@ -424,4 +623,44 @@ pub fn within(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn only_the_latest_size_of_a_cached_picture_is_sent() {
+    let mut jobs = Previews(Vec::new(), 0);
+    let first = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
+    let second = PreviewRequest { hash: 8, ..first };
+    let resized = PreviewRequest { fit: (240, 56), ..first };
+    jobs.ask(first);
+    jobs.ask(second);
+    jobs.ask(resized);
+    assert_eq!(jobs.0, [second, resized]);
+    assert!(!jobs.finish(first));
+    assert!(jobs.finish(resized));
+    jobs.ask(first);
+    jobs.cancel(&[7, 8]);
+    assert!(jobs.0.is_empty());
+    assert!(!jobs.finish(second));
+}
+
+/// Only this test uses PREVIEWS, and nothing decodes here.
+#[test]
+fn an_older_window_leaves_the_previews_of_the_next_one_alone() {
+    let waiting = || lock(&PREVIEWS).0.clone();
+    let old = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
+    let new = PreviewRequest { fit: (240, 56), ..old };
+    let other = PreviewRequest { hash: 8, ..new };
+    from_window(1, ToTray::Preview(old));
+    from_window(2, ToTray::Preview(new));
+    // Still in the pipe of the first.
+    from_window(1, ToTray::CancelPreviews(vec![7]));
+    assert_eq!(waiting(), [new]);
+    from_window(1, ToTray::Preview(old));
+    assert_eq!(waiting(), [new]);
+    from_window(2, ToTray::Preview(other));
+    from_window(2, ToTray::CancelPreviews(vec![7]));
+    assert_eq!(waiting(), [other]);
+    // Nobody waits for that one any more.
+    from_window(3, ToTray::Preview(new));
+    assert_eq!(waiting(), [new]);
 }

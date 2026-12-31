@@ -3,7 +3,7 @@
 Measures one tool with one length of history. bench/README.md says what is measured and why.
 
   measure.ps1 -Tool ditto -Count 500 -Timer <folder> -Output <new folder>
-  measure.ps1 -Tool clept -Count 500 -Timer <folder> -Output <new folder> -Package clept.zip -Commit <sha>
+  measure.ps1 -Tool clept -Count 500 -Timer <folder> -Output <new folder> -Package Setup.exe -Commit <sha>
 
 The timer folder holds clept-bench.exe and timer.json. It runs in two places only: on a machine that
 GitHub throws away afterwards, and in the account of laptop.md.
@@ -158,6 +158,9 @@ if ($one.url) {
     $Package = Join-Path ([IO.Path]::GetTempPath()) ([Uri]$one.url).Segments[-1]
     Invoke-WebRequest $one.url -OutFile $Package
     if ((Get-FileHash $Package).Hash -ne $one.sha256) { throw "$Package is not the pinned file" }
+} elseif ($place -eq 'github') {
+    # The build supplies Clept's installer here. The laptop uses the portable ZIP.
+    $one.install = '/S /D={folder}'
 }
 $packed = Get-Item $Package
 
@@ -204,9 +207,11 @@ try {
     Measure-Memory 'idle' $plan.idle
     Invoke-Timer 'open' 'open', $one.keys, $plan.opens, (Join-Path $Output 'open.bmp')
     Invoke-Timer 'search' 'search', $one.keys, $one.focus, $plan.searches, $Count, (Join-Path $Output 'search.bmp')
-    Start-Sleep 20
-    Measure-Memory 'used' $plan.used
+    # A helper that just drew the list may exit before the memory samples.
+    $rest = [Diagnostics.Stopwatch]::StartNew()
     $processes = @(Get-ToolProcess | ForEach-Object { Split-Path $_.Path -Leaf } | Sort-Object -Unique)
+    Start-Sleep -Duration ([TimeSpan]::FromSeconds(20) - $rest.Elapsed)
+    Measure-Memory 'used' $plan.used
     Invoke-Timer 'recall' 'recall', $one.keys, $one.focus, $one.pick, $Count
 } catch {
     Get-Process | Select-Object Id, ProcessName, Path, MainWindowTitle | ConvertTo-Json |

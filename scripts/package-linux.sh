@@ -1,5 +1,5 @@
 #!/bin/bash
-# Packs Clept for Linux: target/clept-<version>-linux-<processor>.tar.gz. Run scripts/build-core.sh first.
+# Packs Clept for Linux: target/clept-<version>-linux-<processor>.tar.xz. Run scripts/build-core.sh first.
 #
 # The user unpacks it anywhere and runs install.sh, which is in it.
 set -euo pipefail
@@ -9,14 +9,20 @@ cd "$(dirname "$0")/.."
 id=io.github.microck.clept
 extension=clept@microck.github.io
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-name=clept-$version-linux-$(uname -m)
+arch=$(uname -m)
+name=clept-$version-linux-$arch
 
-cargo build --release --locked --workspace
+compiler=nightly-2026-12-26
+target=$arch-unknown-linux-gnu
+rustup toolchain install "$compiler" --profile minimal -c rust-src --no-self-update
+cargo "+$compiler" build --config .cargo/linux.toml --release --locked --target "$target" -p clept -p clept-window \
+    -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size \
+    --config "target.$target.rustflags=[\"-Cpanic=immediate-abort\",\"-Zunstable-options\",\"-Zlocation-detail=none\",\"-Cforce-unwind-tables=no\"]"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/$name
-install -Dm755 -t "$root/bin" target/release/clept target/release/clept-window
+install -Dm755 -t "$root/bin" "target/$target/release/clept" "target/$target/release/clept-window"
 install -Dm644 assets/icon.svg "$root/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 -t "$root/share/gnome-shell/extensions/$extension" gnome/metadata.json gnome/extension.js
 install -Dm644 -t "$root/share/doc/clept" LICENSE THIRD-PARTY-NOTICES.md
@@ -79,6 +85,10 @@ echo "Installed. Start Clept from your list of programs, or with $to/bin/clept"
 END
 chmod 755 "$root/install.sh"
 
-# The same files always make the same archive.
-tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" | gzip -9n > "target/$name.tar.gz"
-echo "ok: target/$name.tar.gz"
+# Keep one stream so matching code in the two binaries compresses together.
+# Ubuntu 22.04's xz knows the x86 branch filter, but not the newer ARM64 filter.
+filters=()
+if [[ $arch == x86_64 ]]; then filters+=(--x86); fi
+tar -C "$work" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$name" |
+    xz -T1 "${filters[@]}" --lzma2=preset=9e,dict=32MiB > "target/$name.tar.xz"
+echo "ok: target/$name.tar.xz"

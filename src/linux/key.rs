@@ -89,8 +89,7 @@ impl Store {
         let label = HashMap::from([("org.freedesktop.Secret.Collection.Label", Value::from("Login"))]);
         let (made, prompt): (ObjectPath, ObjectPath) = self.call(PATH, "Service", "CreateCollection", &(label, "default"))?;
         match self.answer(&prompt)? {
-            Some(Value::ObjectPath(made)) => Ok(made),
-            Some(_) => Err(Error::other("the keyring gave no place for the key")),
+            Some(reply) => ObjectPath::try_from(reply).map_err(|_| Error::other("the keyring gave no place for the key")),
             None => Ok(made),
         }
     }
@@ -111,7 +110,7 @@ impl Store {
         self.call::<()>(prompt.as_str(), "Prompt", "Prompt", &("",))?;
         let answer = self.bus.wait_signal(answer, Some(ANSWER), None).and_then(|answer| answer.decode_body::<(bool, Value)>());
         match answer {
-            Ok((false, result)) => Ok(Some(result.into_unwrapped())),
+            Ok((false, result)) => Ok(Some(result)),
             _ => Err(Error::other("the keyring stayed locked")),
         }
     }

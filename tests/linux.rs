@@ -76,6 +76,7 @@ struct Running {
     clept: Child,
     desktop: Desktop,
     dir: PathBuf,
+    key: clept::files::Secret,
 }
 
 impl Drop for Running {
@@ -90,10 +91,6 @@ impl Drop for Running {
 fn clept() -> Command {
     let folder = std::env::var_os("CLEPT_BIN").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release"), PathBuf::from);
     Command::new(folder.join("clept"))
-}
-
-fn key() -> clept::files::Secret {
-    clept::key::load().unwrap().unwrap_or_else(|| clept::key::create().unwrap())
 }
 
 fn wait(ms: u64) {
@@ -119,7 +116,9 @@ impl Running {
     /// Without settings it is the first run.
     fn start(settings: Option<Settings>) -> Running {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        key();
+        // Use the same key for the whole run. Polling the history every 5 ms
+        // must not open a new Secret Service session each time.
+        let key = clept::key::load().unwrap().unwrap_or_else(|| clept::key::create().unwrap());
         let dir = std::env::temp_dir().join(format!("clept test {}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
@@ -132,7 +131,7 @@ impl Running {
         until("the window's process", || window_process().then_some(()));
         // The hotkey comes before that process, and what was on the clipboard counts as old until now.
         wait(500);
-        Running { _turn: turn, clept, desktop: Desktop::new(), dir }
+        Running { _turn: turn, clept, desktop: Desktop::new(), dir, key }
     }
 
     fn copy_text(&self, text: &str) {
@@ -144,7 +143,7 @@ impl Running {
     }
 
     fn history(&self) -> (Store, Index) {
-        let store = Store::open(&self.dir.join("history"), &key()).unwrap();
+        let store = Store::open(&self.dir.join("history"), &self.key).unwrap();
         let index = Index::from_bytes(store.list().unwrap());
         (store, index)
     }
@@ -211,18 +210,7 @@ fn copy(types: &[(&str, &[u8])]) {
                     } else if let Some((kind, bytes)) = found {
                         x.change_property8(PropMode::REPLACE, to, property, *kind, bytes).unwrap();
                     }
-                    let given = request.target == atoms.TARGETS || found.is_some();
-                    let answer = SelectionNotifyEvent {
-                        response_type: SELECTION_NOTIFY_EVENT,
-                        sequence: 0,
-                        time: request.time,
-                        requestor: to,
-                        selection: request.selection,
-                        target: request.target,
-                        property: if given { property } else { NONE },
-                    };
-                    x.send_event(false, to, EventMask::NO_EVENT, answer).unwrap();
-                    x.flush().unwrap();
+                    answer(&x, request, request.target == atoms.TARGETS || found.is_some());
                 }
                 Event::SelectionClear(_) => return,
                 _ => {}
@@ -230,6 +218,20 @@ fn copy(types: &[(&str, &[u8])]) {
         }
     });
     has_it.recv().unwrap();
+}
+
+fn answer(x: &RustConnection, request: SelectionRequestEvent, given: bool) {
+    let answer = SelectionNotifyEvent {
+        response_type: SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: request.time,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property: if given { request.property } else { NONE },
+    };
+    x.send_event(false, request.requestor, EventMask::NO_EVENT, answer).unwrap();
+    x.flush().unwrap();
 }
 
 fn hidden_window(x: &RustConnection, screen: usize) -> Window {
@@ -424,13 +426,52 @@ impl Drop for Field<'_> {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn settings_keep_the_picker_alive_until_both_windows_close() {
+    let run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
+    run.copy_text("first");
+    run.newest(1);
+    let before = run.desktop.hotkey();
+    run.desktop.open_settings();
+    wait(16_000);
+    assert!(run.desktop.settings_open());
+    run.desktop.close_settings();
+    wait(3_000);
+    until("the idle window to exit", || (!window_process()).then_some(()));
+
+    run.copy_text("second");
+    run.newest(2);
+    assert_eq!(run.desktop.hotkey(), before);
+    run.desktop.press(&[DOWN, ENTER]);
+    run.desktop.until_closed();
+    run.until_text("first");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn copies_stay_in_order_while_the_history_is_locked() {
+    let run = Running::start(Some(Settings::default()));
+    let lock = std::fs::File::options().read(true).write(true).open(run.dir.join("history/lock")).unwrap();
+    lock.lock().unwrap();
+    for text in ["first", "second", "third", "fourth"] {
+        run.copy_text(text);
+        wait(300);
+    }
+    drop(lock);
+    run.copy_text("last");
+    until("the last copy", || (run.kept().first()?.text == "last").then_some(()));
+    let texts = run.kept().into_iter().map(|clip| clip.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["last", "fourth", "third", "second", "first"]);
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn copies_are_kept_and_put_back() {
     let run = Running::start(Some(Settings { paste: false, ..Settings::default() }));
     let text = "Mañana, 👩‍👩‍👧";
     let (html, rtf) = (b"<b>hi</b>", br"{\rtf1 {\b hi}}");
 
-    // Text, with its formatting.
-    copy(&[(TEXT, text.as_bytes()), (HTML, html), (RTF, rtf)]);
+    // Text and formatting among types Clept does not read.
+    copy(&[("application/x-editor", b"style"), (RTF, rtf), (TEXT, text.as_bytes()), (HTML, html)]);
     let kept = run.newest(1);
     assert_eq!((kept.kind, kept.text.as_str()), (Kind::Text, text));
     let formats = [("text", text.as_bytes()), (HTML, html), (RTF, rtf)];
@@ -480,11 +521,34 @@ fn copies_are_kept_and_put_back() {
     assert_eq!(run.newest(3).kind, Kind::Files);
 }
 
-/// A red and a blue pixel.
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn a_new_copy_has_its_own_privacy_hint() {
+    let run = Running::start(Some(Settings::default()));
+    let Desktop { x, window, atoms, .. } = &run.desktop;
+    x.set_selection_owner(*window, atoms.CLIPBOARD, CURRENT_TIME).unwrap().check().unwrap();
+    let request = until("Clept to ask for the first copy's types", || match x.poll_for_event().unwrap()? {
+        Event::SelectionRequest(request) if request.target == atoms.TARGETS => Some(request),
+        _ => None,
+    });
+
+    // The second owner takes over before the first owner answers. Reading
+    // its text with the first owner's types would miss the password hint.
+    copy(&[(TEXT, b"private"), (PRIVATE, b"secret")]);
+    let text = x.intern_atom(false, TEXT.as_bytes()).unwrap().reply().unwrap().atom;
+    x.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[text]).unwrap();
+    answer(x, request, true);
+    wait(400);
+    run.copy_text("public");
+    assert_eq!(run.newest(1).text, "public");
+}
+
+/// A red and a blue pixel, with metadata that must survive a paste.
 fn png() -> Vec<u8> {
     let mut file = Vec::new();
     let mut encoder = png::Encoder::new(&mut file, 2, 1);
     encoder.set_color(png::ColorType::Rgb);
+    encoder.add_itxt_chunk("Description".into(), "赤と青".into()).unwrap();
     encoder.write_header().unwrap().write_image_data(&[255, 0, 0, 0, 0, 255]).unwrap();
     file
 }
@@ -542,6 +606,26 @@ fn a_picked_item_is_pasted() {
 
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn deleting_marked_clips_keeps_the_filtered_selection() {
+    let run = Running::start(Some(Settings { ask_delete: false, ..Settings::default() }));
+    let desktop = &run.desktop;
+    for (count, text) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        run.copy_text(text);
+        run.newest(count + 1);
+    }
+    let field = Field::new(&run);
+    desktop.hotkey();
+    // Mark four and two, then narrow the search to one before deleting the marks.
+    desktop.press(&[TAB, DOWN, TAB, O, N, DELETE]);
+    until("both marked clips to go", || (run.count() == 2).then_some(()));
+    assert_eq!(run.kept().iter().map(|clip| clip.text.as_str()).collect::<Vec<_>>(), ["three", "one"]);
+    desktop.press(&[ENTER]);
+    desktop.until_closed();
+    field.expect("one");
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn delete_is_for_selected_search_text_first() {
     let run = Running::start(Some(Settings { ask_delete: false, ..Settings::default() }));
     let desktop = &run.desktop;
@@ -573,11 +657,17 @@ fn delete_is_for_selected_search_text_first() {
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn the_list_opens_at_the_pointer_or_near_the_top() {
+    use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+
     let open = |at_cursor: bool| {
         // Small, so that it fits below the pointer on a small screen too.
         let run = Running::start(Some(Settings { size: SIZE_MIN, at_cursor, ..Settings::default() }));
         run.desktop.point_at(200, 100);
         let area = run.desktop.hotkey();
+        let window = run.desktop.windows(run.desktop.atoms._NET_ACTIVE_WINDOW)[0];
+        let hints = WmSizeHints::get_normal_hints(&run.desktop.x, window).unwrap().reply().unwrap().unwrap();
+        assert!(matches!(hints.position, Some((WmSizeHintsSpecification::UserSpecified, ..))));
+        assert_eq!(hints.min_size, Some((area[2], area[3])));
         run.desktop.press(&[ESCAPE]);
         run.desktop.until_closed();
         let screen = run.desktop.x.get_geometry(run.desktop.root).unwrap().reply().unwrap();

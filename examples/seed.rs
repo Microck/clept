@@ -36,12 +36,11 @@ fn main() {
         } else {
             Clip { kind: Kind::Text, size: (0, 0), text: text.clone(), formats: vec![("text".into(), text.into())] }
         };
-        store.save(&clip, now - (count - i) * 1000, limits).unwrap();
+        store.save(clip, now - (count - i) * 1000, limits).unwrap();
     }
     let index = Index::from_bytes(store.list().unwrap());
-    for at in index.search("").into_iter().skip(2).take(2) {
-        store.change(index.row(at).hash, Change::Pin).unwrap();
-    }
+    let pins: Vec<_> = index.matches().iter().skip(2).take(2).map(|&at| index.hash(at)).collect();
+    store.change(&pins, Change::Pin).unwrap();
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

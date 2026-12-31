@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import gate
+from desktop import report
 
 TRIALS = gate.load(Path(__file__).parent / "test-trials.json.gz")
 COMMIT = "0" * 40
@@ -67,6 +68,27 @@ class GateTest(unittest.TestCase):
         after = gate.measure(self.own)
         self.assertEqual((after["open_first_ms"], after["open_ms"]), (9000.0, before["open_ms"]))
 
+    def test_native_ranking_requires_spaced_writes_and_complete_history(self):
+        run = self.own
+        count = run["count"]
+        run.update(tool="clept", saved=count)
+        for row in run["trials"]["floor"]:
+            row["top"] = "clept-bench"
+        fill, = run["trials"]["fill"]
+        fill.update(shortest_ms=300, longest_ms=614)
+
+        def measure():
+            return report.measured(run, "clept", run["environment"], count)
+
+        self.assertEqual(list(measure()), list(gate.METRICS))
+        fill["shortest_ms"] = 299
+        with self.assertRaisesRegex(ValueError, "too close together"):
+            measure()
+        fill["shortest_ms"] = 300
+        run["saved"] -= 1
+        with self.assertRaisesRegex(ValueError, f"kept {count - 1} of {count}"):
+            measure()
+
     def test_compares_only_with_the_rivals_of_the_same_processor(self):
         faster = self.rivals_on("Another")
         for run in faster:
@@ -95,6 +117,18 @@ class GateTest(unittest.TestCase):
                 self.assertFalse(report["passed"])
                 self.assertFalse(any("best" in row for row in report["rows"]))
                 self.assertIn("**NOT COMPARED.", gate.as_markdown(report))
+
+    def test_only_skip_a_complete_current_set_before_installing_rivals(self):
+        machine = gate.machine_of(self.own)
+        parts = (self.own["count"], machine["processor"], machine["Windows"], machine["timer"])
+        self.assertTrue(gate.covered(self.baseline, self.roster, *parts))
+        for i, other in enumerate([9001, "Other", "Windows 11", "other timer"]):
+            self.assertFalse(gate.covered(self.baseline, self.roster, *parts[:i], other, *parts[i + 1:]))
+        rival = self.baseline["runs"][0]
+        rival["version"] = "previous"
+        self.assertFalse(gate.covered(self.baseline, self.roster, *parts))
+        self.baseline["runs"].pop(0)
+        self.assertFalse(gate.covered(self.baseline, self.roster, *parts))
 
     def test_an_update_of_windows_is_reported_and_still_compared(self):
         before = self.own["environment"]["os"]["revision"]

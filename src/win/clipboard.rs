@@ -73,7 +73,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wide: WPARAM, long
         WM_TIMER if wide == LOOK => capture(hwnd),
         PUT_BACK => {
             let picked = *unsafe { Box::from_raw(long as *mut Picked) };
-            restore(picked, |clip, plain| put(hwnd, clip, plain), |_| paste());
+            restore(picked, |clip, plain| put(hwnd, clip, plain), |_, into| paste(into));
         }
         _ => return unsafe { DefWindowProcW(hwnd, message, wide, long) },
     }
@@ -107,12 +107,16 @@ fn capture(hwnd: HWND) {
     if SKIP_NEXT.swap(false, Relaxed) {
         return;
     }
-    save(&clip);
+    save(clip);
 }
 
-fn put(hwnd: HWND, clip: &Clip, plain: bool) -> Result<(), &'static str> {
-    // Made before the clipboard is open, as unpacking a picture takes a while.
-    let formats = for_windows(clip, plain);
+fn put(hwnd: HWND, clip: Clip, plain: bool) -> Result<(), &'static str> {
+    const NOT_PUT: &str = "Clept could not put this item on the clipboard.";
+    // Made before the clipboard is open, as unpacking a picture takes a while. And when there is no memory for it,
+    // what the user copied last has to stay there.
+    let formats = for_windows(&clip, plain).map_err(|_| NOT_PUT)?;
+    // Big for a picture, and not needed while this waits for the clipboard.
+    drop(clip);
     // Others hold it for a few milliseconds at most, and the user is waiting for this one.
     let clipboard = (0..RETRIES)
         .find_map(|_| {
@@ -122,17 +126,18 @@ fn put(hwnd: HWND, clip: &Clip, plain: bool) -> Result<(), &'static str> {
             })
         })
         .ok_or("Another program is using the clipboard. Try again.")?;
-    if clipboard.replace(&formats) { Ok(()) } else { Err("Clept could not put this item on the clipboard.") }
+    if clipboard.replace(formats) { Ok(()) } else { Err(NOT_PUT) }
 }
 
 /// Presses Ctrl+V in the window the user came from. Not when another window is in front, which would
-/// get the item instead, and not while a key is held that would make it another key press.
-fn paste() -> bool {
+/// get the item instead, not when the list has opened over another window or from the menu since, and not
+/// while a key is held that would make it another key press.
+fn paste(into: i32) -> bool {
     let came_from = CAME_FROM.load(Relaxed) as HWND;
     let in_front = || !came_from.is_null() && unsafe { GetForegroundWindow() } == came_from;
     let held = |key: &u16| unsafe { GetAsyncKeyState(*key as i32) } < 0;
     let released = || ![VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_RETURN].iter().any(held);
-    if !(within(FRONT, in_front) && within(RELEASE, released) && in_front()) {
+    if came_from as i32 != into || !(within(FRONT, in_front) && within(RELEASE, released) && in_front()) {
         return false;
     }
     let v = b'V' as u16;

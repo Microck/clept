@@ -110,6 +110,10 @@ impl History {
         if self.settings_window.as_ref().is_some_and(|window| !window.is_closed()) {
             return tx.focus_window(WINDOW);
         }
+        // Number 1 in assets.rc, for the title bar and the taskbar. The list has neither, and set any
+        // earlier it would decode the icon before its first frame.
+        #[cfg(windows)]
+        rune::set_app_icon_resource(1);
         let window = SharedWindowSpec::new(WINDOW, "Clept settings", (WIDTH, 480.0), view)
             // macOS puts a program without a Dock icon in front only when it likes to, and the window would open
             // behind others. A panel gets the keys without that. Level 0 is that of ordinary windows.
@@ -119,7 +123,11 @@ impl History {
             // Before the controls get a key, as they would take Space, and a new hotkey can be any.
             .on_key_capture(|s: &mut History, press, tx| s.settings_key(press, tx))
             .on_focus(|s: &mut History, focused, _| if !focused { s.let_go() })
-            .on_close(|s: &mut History, _| s.let_go());
+            .on_close(|s: &mut History, _| {
+                s.let_go();
+                s.settings_window = None;
+                s.rest();
+            });
         self.settings_window = Some(tx.open_shared_window(window));
     }
 

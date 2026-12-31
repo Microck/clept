@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use clept::palette::{Answer, Request, ask as ask_palette};
 use clept::picker::Spot;
+use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
+use objc2::rc::autoreleasepool;
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGDisplayBounds, CGEvent, CGMainDisplayID, CGRectContainsPoint};
 
@@ -27,9 +29,13 @@ pub struct Asked {
 
 /// Has to happen before Clept takes the keyboard, as the text cursor is gone then.
 pub fn ask() -> Asked {
+    let since = Instant::now();
     let (say, answer) = channel();
-    std::thread::spawn(move || say.send(find()));
-    Asked { since: Instant::now(), answer }
+    let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive));
+    queue.exec_async(move || {
+        let _ = say.send(autoreleasepool(|_| find()));
+    });
+    Asked { since, answer }
 }
 
 impl Asked {

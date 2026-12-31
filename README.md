@@ -33,7 +33,7 @@ brew install --cask Microck/tap/clept
 | --- | --- | --- |
 | windows 10 and 11 (x64) | per-user installer (`-Setup.exe`) or portable `.zip` | `Win+V` |
 | macos 14+ (apple silicon) | `.dmg` (drag `Clept.app` to Applications) | `Ctrl+Option+V` |
-| linux (x86-64 and arm64) | `.tar.gz` with `install.sh` (glibc 2.35+) | `Super+V` |
+| linux (x86-64 and arm64) | `.tar.xz` with `install.sh` (glibc 2.35+) | `Super+V` |
 
 - **macos.** on first start, clept asks you to allow its small input method so the list can open where you type. single-line text pastes without extra permissions; allow clept in Accessibility to paste multi-line text, pictures and files.
 - **linux.** unpack the archive and run `./install.sh` (installs into `~/.local`, or a folder you pass). on GNOME, turn on the bundled Clept extension in the Extensions app. on compositors that let no program take a global shortcut (such as niri and COSMIC), bind `Super+V` to run `clept` in desktop settings.
@@ -67,7 +67,9 @@ from the key press until the list is drawn, half of the presses were faster than
 | ryzen 5 5600x, windows 10 | 33 ms | 46 ms | 14.7 MB |
 | core i7-1355u laptop, windows 11 | 33 ms | 47 ms | 14.2 MB |
 
-the tray program loads no ui framework. the window is a second process that stays loaded and hidden, draws on the processor instead of the graphics card, and is ready as soon as you press the shortcut.
+a second process draws the windows on the cpu. it stays ready for 15 seconds after startup or after both windows close, then exits to free memory. if you snoozed delete prompts it stays until the snooze ends. on wayland it stays connected between uses. on macos, clept prepares the hidden list at startup only if you have saved clips. with an empty history, the process starts when a window opens.
+
+on X11, clept lets Xlib reuse the system's Compose key table between opens in your session's runtime directory. custom Compose files and cache settings keep working as configured.
 
 ## keys
 

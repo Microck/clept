@@ -2,21 +2,30 @@
 //! core/src/clip.blood the bytes of a clip.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use crate::files::{Files, Secret};
+use crate::files::{Files, Revision, Secret};
+
+/// Bumped on every in-process store creation or mutation so a running picker can tell in one
+/// atomic load whether its last delivered list is already up to date with this process.
+static STORE_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 unsafe extern "C" {
     // `files` is a pointer to a Files, which the core passes on to the functions in files.rs.
     fn clept_open(files: u64) -> i64;
-    fn clept_save(files: u64, clip: *const u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
-    fn clept_list(files: u64, out: *mut u8, out_len: usize) -> i64;
-    fn clept_read(files: u64, hash: u64, out: *mut u8, out_len: usize) -> i64;
-    fn clept_change(files: u64, hash: u64, what: u32) -> i64;
+    fn clept_save(files: u64, clip: *mut u8, clip_len: usize, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
+    fn clept_promote(files: u64, hash: u64, time: u64, items: u64, bytes: u64, age_ms: u64) -> i64;
+    fn clept_repair(files: u64, index: *const u8, len: usize, out: u64) -> i64;
+    fn clept_read(files: u64, hash: u64, out: u64) -> i64;
+    fn clept_read_at(files: u64, time: u64, pinned: u32, out: u64) -> i64;
+    fn clept_image(bytes: *const u8, len: usize, hash: u64, bounds: *mut u64, count: usize) -> i64;
+    fn clept_change(files: u64, hashes: *const u64, count: usize, what: u32) -> i64;
     fn clept_clear(files: u64) -> i64;
+    fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
     fn clept_search(
         index: *const u8, index_len: usize, query: *const u8, query_len: usize,
-        out: *mut u32, out_len: usize,
+        out: *mut u32, out_len: usize, starts: *mut u16, starts_len: usize, known: u64,
     ) -> i64;
     /// Why the last call on this thread stopped, or 0. A stopped call answers 0 too.
     fn blood_last_trap_code() -> i32;
@@ -114,12 +123,22 @@ impl Clip {
         out
     }
 
-    fn to_bytes(&self) -> Option<Vec<u8>> {
+    fn into_bytes(self) -> Option<Vec<u8>> {
         let format_count = u16::try_from(self.formats.len()).ok()?;
         let text = &self.text[..self.text.floor_char_boundary(Self::TEXT_MAX)];
-        let mut out = Vec::with_capacity(
-            20 + text.len() + self.formats.iter().map(|(n, d)| 10 + n.len() + d.len()).sum::<usize>(),
-        );
+        // Build only the part before the largest payload separately, then prepend it
+        // to that buffer. Screenshots usually need just a few extra bytes.
+        let mut total = 20 + text.len();
+        let mut prefix = total;
+        let (mut largest, mut longest) = (0, 0);
+        for (i, (name, data)) in self.formats.iter().enumerate() {
+            total += 10 + name.len();
+            if i == 0 || data.len() > longest {
+                (largest, longest, prefix) = (i, data.len(), total);
+            }
+            total += data.len();
+        }
+        let mut out = Vec::with_capacity(prefix);
         out.extend(b"CLP1");
         out.extend([self.kind as u8, 0]);
         out.extend(format_count.to_le_bytes());
@@ -127,44 +146,54 @@ impl Clip {
         out.extend(self.size.1.to_le_bytes());
         out.extend((text.len() as u32).to_le_bytes());
         out.extend(text.as_bytes());
-        for (name, data) in &self.formats {
+        for (i, (name, mut data)) in self.formats.into_iter().enumerate() {
             let name_len = u16::try_from(name.len()).ok()?;
             out.extend(name_len.to_le_bytes());
             out.extend((data.len() as u64).to_le_bytes());
             out.extend(name.as_bytes());
-            out.extend(data);
+            if i == largest {
+                data.reserve_exact(total - longest);
+                data.splice(..0, out);
+                out = data;
+            } else {
+                out.extend_from_slice(&data);
+            }
         }
         Some(out)
     }
 
     /// The core checked these bytes when it saved them. A file damaged since then is `None`.
-    fn from_bytes(bytes: &[u8]) -> Option<Clip> {
-        let mut at = 0usize;
-        let mut take = |len: usize| {
-            let part = bytes.get(at..at.checked_add(len)?)?;
-            at += len;
-            Some(part)
-        };
-        let head = take(20)?;
+    fn from_bytes(mut bytes: Vec<u8>) -> Option<Clip> {
+        let mut rest = bytes.as_slice();
+        let head = rest.split_off(..20)?;
         if &head[0..4] != b"CLP1" {
             return None;
         }
         let kind = kind_of(head[4])?;
-        let formats = u16::from_le_bytes([head[6], head[7]]);
-        if formats == 0 {
-            return None;
-        }
-        let text = String::from_utf8_lossy(take(u32_at(head, 16) as usize)?).into_owned();
+        let count = u16::from_le_bytes([head[6], head[7]]);
+        let text = rest.split_off(..u32_at(head, 16) as usize)?;
         let size = (u32_at(head, 8), u32_at(head, 12));
-        let formats = (0..formats)
-            .map(|_| {
-                let lens = take(10)?;
-                let name = take(u16::from_le_bytes([lens[0], lens[1]]) as usize)?;
-                let data = take(usize::try_from(u64_at(lens, 2)).ok()?)?;
-                Some((String::from_utf8_lossy(name).into_owned(), data.to_vec()))
-            })
-            .collect::<Option<_>>()?;
-        (at == bytes.len()).then_some(Clip { kind, size, text, formats })
+        let mut parts = Vec::new();
+        for _ in 0..count {
+            let lens = rest.split_off(..10)?;
+            let name = rest.split_off(..u16::from_le_bytes([lens[0], lens[1]]) as usize)?;
+            let start = bytes.len() - rest.len();
+            let payload = rest.split_off(..usize::try_from(u64_at(lens, 2)).ok()?)?;
+            parts.push((String::from_utf8_lossy(name).into_owned(), start..start + payload.len()));
+        }
+        if !rest.is_empty() { return None }
+
+        // A clip has at least one format. Keep the largest in the file buffer so a paste
+        // does not need a second allocation the size of a screenshot.
+        let largest = parts.iter().enumerate().max_by_key(|(_, (_, range))| range.len())?.0;
+        let text = String::from_utf8_lossy(text).into_owned();
+        let keep = std::mem::take(&mut parts[largest].1);
+        let mut formats: Vec<_> = parts.into_iter().map(|(name, range)| (name, bytes[range].to_vec())).collect();
+        bytes.truncate(keep.end);
+        bytes.drain(..keep.start);
+        bytes.shrink_to_fit();
+        formats[largest].1 = bytes;
+        Some(Clip { kind, size, text, formats })
     }
 }
 
@@ -194,11 +223,16 @@ pub enum Change {
     Unpin = 2,
 }
 
-/// The list as the core wrote it. Rows are read where they lie, so 10,000 of them cost one buffer.
+/// The list as the core wrote it, and four bytes per row to find it again without parsing it.
 /// The default is an empty list.
 #[derive(Default)]
 pub struct Index {
     bytes: Vec<u8>,
+    offsets: Vec<u32>,
+    query: String,
+    filtered: Vec<u32>,
+    /// Where the final word first matched in each filtered row, in bytes.
+    starts: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,43 +248,112 @@ pub struct Row<'a> {
     pub preview: &'a str,
 }
 
+const ROW: usize = 40;
+
 impl Index {
     /// What Store::list answered, here or in another process.
     pub fn from_bytes(bytes: Vec<u8>) -> Index {
-        Index { bytes }
+        const INDEX_HEAD: usize = 16;
+        if bytes.len() < INDEX_HEAD || bytes.len() > u32::MAX as usize {
+            return Index::default();
+        }
+        let count = u32_at(&bytes, 4) as usize;
+        if count == 0 || count > (bytes.len() - INDEX_HEAD) / ROW {
+            return Index::default();
+        }
+        let mut offsets = vec![0; count];
+        let checked = unsafe { clept_rows(bytes.as_ptr(), bytes.len(), offsets.as_mut_ptr(), count) };
+        if checked == count as i64 { Index { bytes, offsets, ..Index::default() } } else { Index::default() }
     }
 
     /// Where the rows that hold every word of the query start, newest first. All of them when
     /// the query is empty.
     pub fn search(&self, query: &str) -> Vec<u32> {
-        const INDEX_HEAD: usize = 16;
-        const ROW_MIN: usize = 44;
-        if self.bytes.len() < INDEX_HEAD || &self.bytes[0..4] != b"CLX1" {
-            return Vec::new();
+        let mut found = self.offsets.clone();
+        Self::filter_rows(&self.bytes, query, &mut found, &mut Vec::new(), 0);
+        found
+    }
+
+    fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>, starts: &mut Vec<u16>, known: usize) {
+        if query.is_empty() || found.is_empty() {
+            return;
         }
-        let max_rows = (self.bytes.len() - INDEX_HEAD) / ROW_MIN;
-        let count = (u32_at(&self.bytes, 4) as usize).min(max_rows);
-        let mut found = vec![0; count];
+        starts.resize(found.len(), 0);
         let count = unsafe {
             clept_search(
-                self.bytes.as_ptr(), self.bytes.len(), query.as_ptr(), query.len(),
-                found.as_mut_ptr(), found.len(),
+                bytes.as_ptr(), bytes.len(), query.as_ptr(), query.len(),
+                found.as_mut_ptr(), found.len(), starts.as_mut_ptr(), starts.len(), known as u64,
             )
         };
         found.truncate(count.max(0) as usize);
-        found
+    }
+
+    /// Appending to an ASCII query can only exclude rows. For other edits start
+    /// from the whole list, since lowercasing can depend on the following letter.
+    /// Returns whether the ordered set of matches may have changed.
+    pub fn filter(&mut self, query: &str) -> bool {
+        let before = self.matches().len();
+        let narrows = self.query.is_ascii() && query.starts_with(&self.query);
+        if !query.is_empty() {
+            let mut terms = query;
+            let mut known = 0;
+            if self.query.is_empty() || !narrows {
+                self.filtered.clone_from(&self.offsets);
+                self.starts.clear();
+            } else if self.query.ends_with(' ') || query[self.query.len()..].starts_with(' ') {
+                terms = query[self.query.len()..].trim_start_matches(' ');
+                self.starts.clear();
+            } else {
+                let start = self.query.rfind(' ').map_or(0, |space| space + 1);
+                terms = &query[start..];
+                // Removing a row discards the positions, even if the query stays the same.
+                if !self.starts.is_empty() {
+                    known = self.query.len() - start;
+                }
+            }
+            Self::filter_rows(&self.bytes, terms, &mut self.filtered, &mut self.starts, known);
+        } else {
+            self.filtered.clear();
+        }
+        query.clone_into(&mut self.query);
+        !narrows || self.matches().len() != before
+    }
+
+    pub fn matches(&self) -> &[u32] {
+        if self.query.is_empty() { &self.offsets } else { &self.filtered }
+    }
+
+    /// Keep a deletion visible even if the user edits the search before the new list arrives.
+    pub fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+        let keep_row = |&at: &u32| keep(u64_at(&self.bytes, at as usize + 8));
+        self.offsets.retain(keep_row);
+        self.filtered.retain(keep_row);
+        self.starts.clear();
+    }
+
+    pub fn kind(&self, at: u32) -> Kind {
+        kind_of(self.bytes[at as usize + 24]).unwrap_or(Kind::Text)
+    }
+
+    pub fn hash(&self, at: u32) -> u64 {
+        u64_at(&self.bytes, at as usize + 8)
+    }
+
+    pub fn time(&self, at: u32) -> u64 {
+        u64_at(&self.bytes, at as usize)
     }
 
     pub fn row(&self, at: u32) -> Row<'_> {
         let row = &self.bytes[at as usize..];
+        let preview = u16::from_le_bytes([row[26], row[27]]) as usize;
         Row {
-            time: u64_at(row, 0),
-            hash: u64_at(row, 8),
+            time: self.time(at),
+            hash: self.hash(at),
             bytes: u64_at(row, 16),
-            kind: kind_of(row[24]).unwrap_or(Kind::Text),
+            kind: self.kind(at),
             pinned: row[25] == 1,
             size: (u32_at(row, 28), u32_at(row, 32)),
-            preview: std::str::from_utf8(&row[44..44 + u32_at(row, 36) as usize]).unwrap_or(""),
+            preview: std::str::from_utf8(&row[ROW..ROW + preview]).unwrap_or(""),
         }
     }
 }
@@ -258,6 +361,47 @@ impl Index {
 /// The clips, in a folder or in memory. Any number of threads and processes may use the same folder.
 pub struct Store {
     files: Mutex<Files>,
+    /// What startup found, before the clipboard thread can save a new copy.
+    pub(crate) opened_with_clips: bool,
+}
+
+/// One per window. A replacement window always gets a complete list.
+#[derive(Default)]
+pub struct ListCursor {
+    revision: Option<Revision>,
+    generation: u64,
+}
+
+impl ListCursor {
+    pub(crate) const fn new() -> Self {
+        Self { revision: None, generation: 0 }
+    }
+
+    /// True when this cursor has already synced with `store` and no in-process mutation has
+    /// occurred since. Callers may still run `refresh` afterward to observe external disk edits.
+    pub fn matches_generation(&self, _store: &Store) -> bool {
+        self.revision.is_some() && self.generation == STORE_GENERATION.load(Ordering::Acquire)
+    }
+
+    /// None means the previous list still applies. Take the stamp and read the index under
+    /// the same lock so that a concurrent save cannot make a newer list look delivered.
+    pub fn refresh(&mut self, store: &Store) -> Result<Option<Vec<u8>>, Error> {
+        let previous = self.revision.take();
+        self.generation = 0;
+        store.locked(|files| {
+            let generation = STORE_GENERATION.load(Ordering::Acquire);
+            if previous.is_some() && files.revision() == previous {
+                self.revision = previous;
+                self.generation = generation;
+                return Ok(None);
+            }
+            let list = list(files)?;
+            // A read may have repaired a damaged index.
+            self.revision = files.revision();
+            self.generation = STORE_GENERATION.load(Ordering::Acquire);
+            Ok(Some(list))
+        })
+    }
 }
 
 impl Store {
@@ -272,55 +416,89 @@ impl Store {
     }
 
     fn with(files: Files) -> Result<Store, Error> {
-        let store = Store { files: Mutex::new(files) };
-        store.call(|files| check(unsafe { clept_open(files) }))?;
+        let mut store = Store { files: Mutex::new(files), opened_with_clips: false };
+        store.opened_with_clips = store.call(|files| check(unsafe { clept_open(files) }))? != 0;
+        STORE_GENERATION.fetch_add(1, Ordering::AcqRel);
         Ok(store)
     }
 
     /// One call at a time, here and in other processes.
-    fn call<T>(&self, call: impl FnOnce(u64) -> Result<T, Error>) -> Result<T, Error> {
+    fn locked<T>(&self, call: impl FnOnce(&mut Files) -> Result<T, Error>) -> Result<T, Error> {
         let mut files = self.files.lock().unwrap_or_else(PoisonError::into_inner);
         let _held = files.hold().map_err(|_| Error::Io)?;
-        call(&raw mut *files as u64)
+        call(&mut files)
     }
 
-    pub fn save(&self, clip: &Clip, time: u64, limits: Limits) -> Result<(), Error> {
-        let bytes = clip.to_bytes().ok_or(Error::BadClip)?;
-        let save = |files| unsafe {
-            clept_save(files, bytes.as_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
-        };
-        self.call(|files| check(save(files))).map(drop)
+    fn call<T>(&self, call: impl FnOnce(u64) -> Result<T, Error>) -> Result<T, Error> {
+        self.locked(|files| call(&raw mut *files as u64))
+    }
+
+    fn mutate(&self, call: impl FnOnce(u64) -> Result<usize, Error>) -> Result<(), Error> {
+        self.locked(|files| {
+            let result = call(&raw mut *files as u64);
+            STORE_GENERATION.fetch_add(1, Ordering::AcqRel);
+            result.map(drop)
+        })
+    }
+
+    pub fn save(&self, clip: Clip, time: u64, limits: Limits) -> Result<(), Error> {
+        let mut bytes = clip.into_bytes().ok_or(Error::BadClip)?;
+        self.mutate(|files| check(unsafe {
+            clept_save(files, bytes.as_mut_ptr(), bytes.len(), time, limits.items, limits.bytes, limits.age_ms)
+        }))
+    }
+
+    /// Move a pasted item to the front without reading or rewriting its contents.
+    pub fn promote(&self, hash: u64, time: u64, limits: Limits) -> Result<(), Error> {
+        self.mutate(|files| check(unsafe { clept_promote(files, hash, time, limits.items, limits.bytes, limits.age_ms) }))
     }
 
     /// The bytes of an Index.
     pub fn list(&self) -> Result<Vec<u8>, Error> {
-        self.call(|files| filled(256 * 1024, |out, len| unsafe { clept_list(files, out, len) }))
+        self.locked(list)
     }
 
     pub fn read(&self, hash: u64) -> Result<Clip, Error> {
-        let bytes = self.call(|files| filled(64 * 1024, |out, len| unsafe { clept_read(files, hash, out, len) }))?;
-        Clip::from_bytes(&bytes).ok_or(Error::BadClip)
+        let bytes = self.call(|files| filled(|out| unsafe { clept_read(files, hash, out) }))?;
+        Clip::from_bytes(bytes).ok_or(Error::BadClip)
     }
 
-    pub fn change(&self, hash: u64, what: Change) -> Result<(), Error> {
-        self.call(|files| check(unsafe { clept_change(files, hash, what as u32) })).map(drop)
+    /// Borrow the PNG from the decrypted clip so decoding needs no second copy or folder lock.
+    pub fn with_image<T>(&self, hash: u64, time: u64, pinned: bool, decode: impl FnOnce(&[u8]) -> T) -> Result<T, Error> {
+        let bytes = self.call(|files| filled(|out| unsafe { clept_read_at(files, time, pinned.into(), out) }))?;
+        let mut bounds = [0; 2];
+        check(unsafe { clept_image(bytes.as_ptr(), bytes.len(), hash, bounds.as_mut_ptr(), bounds.len()) })?;
+        Ok(decode(&bytes[bounds[0] as usize..bounds[1] as usize]))
+    }
+
+    /// Applies all selected changes before reporting a missing or inaccessible clip.
+    pub fn change(&self, hashes: &[u64], what: Change) -> Result<(), Error> {
+        self.mutate(|files| check(unsafe { clept_change(files, hashes.as_ptr(), hashes.len(), what as u32) }))
     }
 
     /// Removes everything that is not pinned.
     pub fn clear(&self) -> Result<(), Error> {
-        self.call(|files| check(unsafe { clept_clear(files) })).map(drop)
+        self.mutate(|files| check(unsafe { clept_clear(files) }))
     }
 }
 
-/// Asks again with a bigger buffer when the answer does not fit.
-fn filled(guess: usize, call: impl Fn(*mut u8, usize) -> i64) -> Result<Vec<u8>, Error> {
-    let mut out = vec![0; guess];
-    loop {
-        let len = check(call(out.as_mut_ptr(), out.len()))?;
-        let fits = len <= out.len();
-        out.resize(len, 0);
-        if fits {
-            return Ok(out);
-        }
+fn list(files: &mut Files) -> Result<Vec<u8>, Error> {
+    let index = files.load("index").unwrap_or_default();
+    let repaired = filled(|out| unsafe { clept_repair(&raw mut *files as u64, index.as_ptr(), index.len(), out) })?;
+    // Even an empty history has a header, so no reply means the index was intact.
+    Ok(if repaired.is_empty() { index } else { repaired })
+}
+
+fn filled(call: impl FnOnce(u64) -> i64) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    check(call(&raw mut out as u64))?;
+    Ok(out)
+}
+
+/// Blood returns this pointer to the vector in filled() while the bytes are still live.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn clept_answer(out: &mut Vec<u8>, bytes: *const u8, len: usize) {
+    if len != 0 {
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
     }
 }

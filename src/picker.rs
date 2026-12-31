@@ -1,21 +1,24 @@
-//! The window process and how the tray talks to it. Each message is a line of words, and those that
-//! carry more give its length in the line and send it right after. Both programs use this file, so the
-//! two ends cannot drift apart.
+//! The tray and picker exchange messages through a pipe. Each starts with a line of words,
+//! followed by the number of bytes named in the line.
 
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, TryLockError};
 
 use crate::preview::Preview;
 use crate::settings::{Program, Settings};
-use crate::store::Change;
+use crate::store::{Change, ListCursor, Store};
 
 /// From the tray to the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToWindow {
-    /// The bytes of an Index.
-    List(Vec<u8>),
+    /// The bytes of an Index, and how many clips the window asked to remove that this list answers, in the
+    /// order it asked. The window leaves out the others until then.
+    List(Vec<u8>, usize),
+    /// The tray has finished loading its initial history and no shortcut is waiting.
+    Prepare,
     /// The answer to ToTray::Preview. None when the clip has none.
-    Preview { hash: u64, preview: Option<Preview> },
+    Preview { request: PreviewRequest, preview: Option<Preview> },
     Settings(Panel),
     /// The user pressed Win+V as the new hotkey. Windows tells no window about that.
     WinV,
@@ -25,8 +28,14 @@ pub enum ToWindow {
 /// One of the two windows of its process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// Where the user types, or else the mouse pointer. None when nobody knows.
-    List(Option<Spot>),
+    List {
+        /// Where the user types, or else the mouse pointer. None when nobody knows.
+        spot: Option<Spot>,
+        /// Stands for what is below the list: an HWND on Windows, a number of the tray's own on Linux, and
+        /// a process on macOS. The window returns it with a pick, as the list may open elsewhere before all
+        /// of that is pasted.
+        into: i32,
+    },
     Settings,
 }
 
@@ -53,14 +62,37 @@ pub struct Panel {
     pub hotkey_by_desktop: bool,
 }
 
+/// A reply belongs to one clip in the list and one preview size. A later request
+/// can supersede it while the tray is still decoding the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewRequest {
+    pub hash: u64,
+    pub time: u64,
+    pub pinned: bool,
+    pub fit: (u32, u32),
+}
+
+impl std::fmt::Display for PreviewRequest {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{:x} {} {} {} {}", self.hash, self.time, self.pinned, self.fit.0, self.fit.1)
+    }
+}
+
 /// From the window to the tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToTray {
-    /// The clips the user picked, in order. `plain` leaves out their HTML and RTF.
-    Pick { hashes: Vec<u64>, plain: bool },
+    /// Both windows have been closed since this many Show messages.
+    Idle(u64),
+    /// The list is off the screen, and has been since this many Show messages. Only on macOS, where the program
+    /// below stays in front while the list has the keyboard, so nothing else tells the tray.
+    Closed(u64),
+    /// The clips the user picked, in order. `plain` leaves out their HTML and RTF. `into` came with the
+    /// list they were picked from.
+    Pick { hashes: Vec<u64>, plain: bool, into: i32 },
     Change { hashes: Vec<u64>, change: Change },
-    /// Asks for a small picture of a clip, no larger than `fit` pixels.
-    Preview { hash: u64, fit: (u32, u32) },
+    Preview(PreviewRequest),
+    /// The window no longer has these rows in its preview cache.
+    CancelPreviews(Vec<u64>),
     /// Asks for ToWindow::Show(Page::Settings), with a new Panel before it.
     OpenSettings,
     Settings(Settings),
@@ -101,6 +133,12 @@ impl Words<'_> {
         self.0.next().and_then(|word| u64::from_str_radix(word, 16).ok()).ok_or(ErrorKind::InvalidData.into())
     }
 
+    fn preview_request(&mut self) -> Result<PreviewRequest, Error> {
+        Ok(PreviewRequest {
+            hash: self.hash()?, time: self.number()?, pinned: self.number()?, fit: (self.number()?, self.number()?),
+        })
+    }
+
     /// All that are left.
     fn hashes(self) -> Result<Vec<u64>, Error> {
         self.0.map(|word| u64::from_str_radix(word, 16).map_err(|_| ErrorKind::InvalidData.into())).collect()
@@ -138,10 +176,11 @@ pub(crate) fn line(input: &mut impl BufRead) -> Result<String, Error> {
 impl ToWindow {
     pub fn send(&self, out: &mut impl Write) -> Result<(), Error> {
         match self {
-            ToWindow::List(index) => send(out, format!("list {}", index.len()), index),
-            ToWindow::Preview { hash, preview: None } => send(out, format!("no-preview {hash:x}"), &[]),
-            ToWindow::Preview { hash, preview: Some(Preview { size, rgba }) } => {
-                send(out, format!("preview {hash:x} {} {}", size.0, size.1), rgba)
+            ToWindow::List(index, removed) => send(out, format!("list {removed} {}", index.len()), index),
+            ToWindow::Prepare => send(out, "prepare".into(), &[]),
+            ToWindow::Preview { request, preview: None } => send(out, format!("no-preview {request}"), &[]),
+            ToWindow::Preview { request, preview: Some(Preview { size, rgba }) } => {
+                send(out, format!("preview {request} {} {}", size.0, size.1), rgba)
             }
             ToWindow::Settings(panel) => {
                 let settings = panel.settings.to_string();
@@ -152,8 +191,10 @@ impl ToWindow {
                 send(out, line, (settings + &programs).as_bytes())
             }
             ToWindow::WinV => send(out, "win-v".into(), &[]),
-            ToWindow::Show(Page::List(None)) => send(out, "show-list".into(), &[]),
-            ToWindow::Show(Page::List(Some(Spot { x, top, bottom }))) => send(out, format!("show-list-at {x} {top} {bottom}"), &[]),
+            ToWindow::Show(Page::List { spot: None, into }) => send(out, format!("show-list {into}"), &[]),
+            ToWindow::Show(Page::List { spot: Some(Spot { x, top, bottom }), into }) => {
+                send(out, format!("show-list-at {x} {top} {bottom} {into}"), &[])
+            }
             ToWindow::Show(Page::Settings) => send(out, "show-settings".into(), &[]),
         }
     }
@@ -162,16 +203,21 @@ impl ToWindow {
         let line = line(input)?;
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
-            Some("list") => ToWindow::List(words.rest(input)?),
-            Some("no-preview") => ToWindow::Preview { hash: words.hash()?, preview: None },
+            Some("list") => {
+                let removed = words.number()?;
+                ToWindow::List(words.rest(input)?, removed)
+            }
+            Some("prepare") => ToWindow::Prepare,
+            Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
-                let (hash, size) = (words.hash()?, (words.number::<u32>()?, words.number::<u32>()?));
+                let request = words.preview_request()?;
+                let size = (words.number::<u32>()?, words.number::<u32>()?);
                 let length = usize::try_from(size.0)
                     .ok()
                     .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
                     .ok_or(ErrorKind::InvalidData)?;
                 let rgba = read(input, length)?;
-                ToWindow::Preview { hash, preview: Some(Preview { size, rgba }) }
+                ToWindow::Preview { request, preview: Some(Preview { size, rgba }) }
             }
             Some("settings") => {
                 let left_on_disk = words.number()?;
@@ -185,10 +231,10 @@ impl ToWindow {
                 })
             }
             Some("win-v") => ToWindow::WinV,
-            Some("show-list") => ToWindow::Show(Page::List(None)),
+            Some("show-list") => ToWindow::Show(Page::List { spot: None, into: words.number()? }),
             Some("show-list-at") => {
                 let spot = Spot { x: words.number()?, top: words.number()?, bottom: words.number()? };
-                ToWindow::Show(Page::List(Some(spot)))
+                ToWindow::Show(Page::List { spot: Some(spot), into: words.number()? })
             }
             Some("show-settings") => ToWindow::Show(Page::Settings),
             _ => return Err(ErrorKind::InvalidData.into()),
@@ -202,8 +248,10 @@ impl ToTray {
             what.to_owned() + &hashes.iter().map(|hash| format!(" {hash:x}")).collect::<String>()
         };
         match self {
-            ToTray::Pick { hashes, plain } => {
-                send(out, about(if *plain { "pick-plain" } else { "pick" }, hashes), &[])
+            ToTray::Idle(shows) => send(out, format!("idle {shows}"), &[]),
+            ToTray::Closed(shows) => send(out, format!("closed {shows}"), &[]),
+            ToTray::Pick { hashes, plain, into } => {
+                send(out, about(&format!("{} {into}", if *plain { "pick-plain" } else { "pick" }), hashes), &[])
             }
             ToTray::Change { hashes, change } => {
                 let change = match change {
@@ -213,7 +261,8 @@ impl ToTray {
                 };
                 send(out, about(change, hashes), &[])
             }
-            ToTray::Preview { hash, fit } => send(out, format!("preview {hash:x} {} {}", fit.0, fit.1), &[]),
+            ToTray::Preview(request) => send(out, format!("preview {request}"), &[]),
+            ToTray::CancelPreviews(hashes) => send(out, about("cancel-previews", hashes), &[]),
             ToTray::OpenSettings => send(out, "open-settings".into(), &[]),
             ToTray::Settings(settings) => {
                 let settings = settings.to_string();
@@ -230,12 +279,15 @@ impl ToTray {
         let line = line(input)?;
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
-            Some("pick") => ToTray::Pick { hashes: words.hashes()?, plain: false },
-            Some("pick-plain") => ToTray::Pick { hashes: words.hashes()?, plain: true },
+            Some("idle") => ToTray::Idle(words.number()?),
+            Some("closed") => ToTray::Closed(words.number()?),
+            Some("pick") => ToTray::Pick { into: words.number()?, hashes: words.hashes()?, plain: false },
+            Some("pick-plain") => ToTray::Pick { into: words.number()?, hashes: words.hashes()?, plain: true },
             Some("remove") => ToTray::Change { hashes: words.hashes()?, change: Change::Remove },
             Some("pin") => ToTray::Change { hashes: words.hashes()?, change: Change::Pin },
             Some("unpin") => ToTray::Change { hashes: words.hashes()?, change: Change::Unpin },
-            Some("preview") => ToTray::Preview { hash: words.hash()?, fit: (words.number()?, words.number()?) },
+            Some("preview") => ToTray::Preview(words.preview_request()?),
+            Some("cancel-previews") => ToTray::CancelPreviews(words.hashes()?),
             Some("open-settings") => ToTray::OpenSettings,
             Some("settings") => ToTray::Settings(words.settings(input)?),
             Some("recording") => ToTray::Recording(true),
@@ -247,16 +299,62 @@ impl ToTray {
     }
 }
 
+/// macOS ships the menu and picker in one executable.
+#[cfg(target_os = "macos")]
+pub const PICKER_ARGUMENT: &str = "picker";
+
+/// Xlib otherwise parses the whole Compose table each time the picker starts.
+/// Leave custom tables alone since their included files can change independently.
+#[cfg(target_os = "linux")]
+fn compose_cache() -> Option<std::path::PathBuf> {
+    use std::env::var_os;
+    use std::os::unix::fs::DirBuilderExt;
+
+    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XCOMPOSECACHE", "XCOMPOSEFILE"].iter().any(|key| var_os(key).is_some())
+        || std::env::home_dir()?.join(".XCompose").try_exists().ok()?
+    {
+        return None;
+    }
+    let runtime = std::path::PathBuf::from(var_os("XDG_RUNTIME_DIR")?);
+    // Xlib interprets an '=' as the start of a cache name override.
+    if !runtime.is_absolute() || runtime.as_os_str().as_encoded_bytes().contains(&b'=') {
+        return None;
+    }
+    let cache = runtime.join("clept-compose");
+    if !cache.is_dir() {
+        std::fs::DirBuilder::new().mode(0o700).create(&cache).ok()?;
+    }
+    Some(cache)
+}
+
 /// The tray's end.
 pub struct Picker {
-    on_message: fn(ToTray),
+    on_message: fn(u64, ToTray),
     child: Option<Child>,
+    /// How many windows were started. The connection to the last one goes by this number, so none is ever 0. The
+    /// system can give a new process the number of an old one while messages of that one are still on their way.
+    connections: u64,
+    shows: u64,
+    /// What `shows` was once the list was last asked for, until the window says that it is closed.
+    open: Option<u64>,
+    /// How often the list was asked for, of all processes. Never set back, so two openings never look the same.
+    openings: u64,
+    list: ListCursor,
 }
 
 impl Picker {
-    /// `on_message` runs on a thread of its own.
-    pub const fn new(on_message: fn(ToTray)) -> Picker {
-        Picker { on_message, child: None }
+    /// `on_message` runs on a thread of its own. It gets the number of the connection, see connection().
+    pub const fn new(on_message: fn(u64, ToTray)) -> Picker {
+        Picker { on_message, child: None, connections: 0, shows: 0, open: None, openings: 0, list: ListCursor::new() }
+    }
+
+    pub fn process(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    /// Which window there is now, to compare with where a message came from. Only process() is for the system.
+    pub fn connection(&self) -> Option<u64> {
+        self.child.as_ref().map(|_| self.connections)
     }
 
     /// Starts the window's process, hidden, unless it is running already. Answers its process id, and
@@ -267,30 +365,482 @@ impl Picker {
         {
             return Ok((child.id(), false));
         }
-        let program = std::env::current_exe()?.with_file_name(format!("clept-window{}", std::env::consts::EXE_SUFFIX));
-        let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
-        let on_message = self.on_message;
-        // Ends when the window's process does.
-        std::thread::spawn(move || {
-            while let Ok(message) = ToTray::receive(&mut messages) {
-                on_message(message);
-            }
-        });
-        let id = child.id();
-        self.child = Some(child);
-        Ok((id, true))
+        let program = std::env::current_exe()?;
+        #[cfg(not(target_os = "macos"))]
+        let program = program.with_file_name(format!("clept-window{}", std::env::consts::EXE_SUFFIX));
+        let mut picker = Command::new(program);
+        #[cfg(target_os = "macos")]
+        picker.arg(PICKER_ARGUMENT);
+        #[cfg(target_os = "linux")]
+        if let Some(cache) = compose_cache() {
+            picker.env("XCOMPOSECACHE", cache);
+        }
+        Ok((self.start(&mut picker)?, true))
     }
 
-    /// Does nothing when the window's process is not running.
-    pub fn send(&mut self, message: &ToWindow) -> Result<(), Error> {
-        self.child.as_mut().map_or(Ok(()), |child| message.send(child.stdin.as_mut().expect("stdin is piped")))
+    /// Starts this program as the next window, and the thread that hears it. Answers its process id.
+    fn start(&mut self, program: &mut Command) -> Result<u32, Error> {
+        let mut child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut messages = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let on_message = self.on_message;
+        let id = child.id();
+        self.connections += 1;
+        let connection = self.connections;
+        // Ends when the window's process does.
+        std::thread::spawn(move || {
+            let mut recording = false;
+            while let Ok(message) = ToTray::receive(&mut messages) {
+                if let ToTray::Recording(active) = message {
+                    recording = active;
+                }
+                on_message(connection, message);
+            }
+            // A crash in settings must not leave the shortcut unregistered.
+            if recording {
+                on_message(connection, ToTray::Recording(false));
+            }
+        });
+        self.child = Some(child);
+        self.shows = 0;
+        self.open = None;
+        self.list = ListCursor::default();
+        Ok(id)
+    }
+
+    /// The window said ToTray::Closed. An older window has no say, and neither has a message that crossed a
+    /// newer request for the list in the pipes. The settings also count as a Show, so the number can be higher.
+    pub fn closed(&mut self, connection: u64, shows: u64) {
+        if self.connection() == Some(connection) && self.open.is_some_and(|open| open <= shows) {
+            self.open = None;
+        }
+    }
+
+    /// How often the list was asked for, or None while it is open or on its way. From the request on, as the list
+    /// can have the keyboard before macOS says that it is on the screen. A process that has ended has no list, but
+    /// an error does not say that it has.
+    fn openings_when_closed(&mut self) -> Option<u64> {
+        let runs = |child: &mut Child| !matches!(child.try_wait(), Ok(Some(_)));
+        if self.open.is_some() && self.child.as_mut().is_some_and(runs) { None } else { Some(self.openings) }
+    }
+
+    /// Runs this unless another thread has the lock, for which it does not wait. The tray can hold it for long,
+    /// as when it looks up all open programs for the settings.
+    fn if_free<T>(picker: &Mutex<Picker>, run: impl FnOnce(&mut Picker) -> Option<T>) -> Option<T> {
+        let mut picker = match picker.try_lock() {
+            Ok(picker) => picker,
+            Err(TryLockError::Poisoned(picker)) => picker.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        run(&mut picker)
+    }
+
+    /// How often the list was asked for. None while it is open or on its way, or the lock is taken: look again.
+    pub fn openings_if_closed(picker: &Mutex<Picker>) -> Option<u64> {
+        Picker::if_free(picker, Picker::openings_when_closed)
+    }
+
+    /// Runs `press` if the list is closed and was not asked for since there were so many openings. None when it did
+    /// not: look again. Nobody can ask for the list meanwhile, as that takes the same lock. So `press` may not wait
+    /// for a thread that can be waiting for the lock.
+    pub fn unless_opened_since<T>(picker: &Mutex<Picker>, openings: u64, press: impl FnOnce() -> T) -> Option<T> {
+        Picker::if_free(picker, |picker| (picker.openings_when_closed() == Some(openings)).then(press))
+    }
+
+    /// A shortcut may have crossed the idle message in the pipe. Detach the
+    /// child under the same lock as Show so a new press always has a window.
+    pub fn retire(&mut self, connection: u64, shows: u64) -> Option<Child> {
+        if self.connection() != Some(connection) || self.shows != shows {
+            return None;
+        }
+        self.child.take()
+    }
+
+    /// True when the running picker already holds the latest in-process store generation.
+    pub fn list_matches(&self, store: &Store) -> bool {
+        self.list.matches_generation(store)
+    }
+
+    /// Send only changes on the hotkey. A failed read must clear the old list, and a failed
+    /// send must never cause the next update to be skipped.
+    pub fn update_list(&mut self, store: &Store) -> Result<(), Error> {
+        self.send_list(store, 0)
+    }
+
+    fn send_list(&mut self, store: &Store, removed: usize) -> Result<(), Error> {
+        let bytes = match self.list.refresh(store) {
+            Ok(None) => return Ok(()),
+            Ok(Some(bytes)) => bytes,
+            Err(_) => Vec::new(),
+        };
+        self.send(ToWindow::List(bytes, removed)).inspect_err(|_| self.list = ListCursor::default())
+    }
+
+    pub fn refresh_list(&mut self, store: &Store) {
+        self.list = ListCursor::default();
+        self.update_list(store).ok();
+    }
+
+    /// The list after a change that this window asked for. A window removes its rows before the tray tries to, so it
+    /// has to hear of each try, also of one that failed. Another window may have taken its place, and that one
+    /// waits for none of these.
+    pub fn answer_change(&mut self, connection: u64, removed: usize, store: &Store) {
+        self.list = ListCursor::default();
+        let removed = if self.connection() == Some(connection) { removed } else { 0 };
+        self.send_list(store, removed).ok();
+    }
+
+    /// Does nothing while the picker is disconnected.
+    pub fn send(&mut self, message: ToWindow) -> Result<(), Error> {
+        let Some(child) = &mut self.child else { return Ok(()) };
+        message.send(child.stdin.as_mut().expect("stdin is piped"))?;
+        if let ToWindow::Show(page) = message {
+            self.shows += 1;
+            if matches!(page, Page::List { .. }) {
+                self.open = Some(self.shows);
+                self.openings += 1;
+            }
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_idle_message_cannot_close_a_reopened_picker() {
+        let launch = |connection| {
+            let mut picker = Picker::new(|_, _| {});
+            picker.child = Some(Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+            picker.connections = connection;
+            picker
+        };
+        let show = ToWindow::Show(Page::List { spot: None, into: 0 });
+        let mut picker = launch(1);
+        picker.load().unwrap();
+        picker.send(show.clone()).unwrap();
+        let retired = picker.retire(1, 1).unwrap();
+        picker.send(ToWindow::List(vec![], 0)).unwrap();
+        let output = retired.wait_with_output().unwrap();
+        let mut bytes = &output.stdout[..];
+        assert_eq!(ToWindow::receive(&mut bytes).unwrap(), show);
+        assert!(bytes.is_empty());
+
+        let mut picker = launch(2);
+        let process = picker.load().unwrap().0;
+        picker.send(show.clone()).unwrap();
+        assert!(picker.retire(1, 1).is_none());
+        picker.send(show.clone()).unwrap();
+        assert!(picker.retire(2, 1).is_none());
+        assert_eq!(picker.load().unwrap(), (process, false));
+        let output = picker.retire(2, 2).unwrap().wait_with_output().unwrap();
+        let mut bytes = &output.stdout[..];
+        assert_eq!(ToWindow::receive(&mut bytes).unwrap(), show);
+        assert_eq!(ToWindow::receive(&mut bytes).unwrap(), show);
+        assert!(bytes.is_empty());
+    }
+
+    /// Its window is `cat`, which keeps what it was sent and never answers.
+    #[cfg(unix)]
+    fn with_a_window() -> (Picker, u64) {
+        let mut picker = Picker::new(|_, _| {});
+        picker.child = Some(Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        picker.connections = 1;
+        (picker, 1)
+    }
+
+    #[cfg(unix)]
+    fn end(mut picker: Picker) {
+        picker.child.take().unwrap().wait_with_output().unwrap();
+    }
+
+    #[cfg(unix)]
+    const LIST: ToWindow = ToWindow::Show(Page::List { spot: None, into: 7 });
+
+    #[cfg(unix)]
+    #[test]
+    fn the_list_is_open_from_the_request_until_that_window_closed_it() {
+        let (mut picker, connection) = with_a_window();
+        assert_eq!(picker.openings_when_closed(), Some(0));
+        picker.send(LIST).unwrap();
+        assert_eq!(picker.openings_when_closed(), None);
+        // Another window, such as the one before it.
+        picker.closed(connection + 1, 1);
+        assert_eq!(picker.openings_when_closed(), None);
+        picker.closed(connection, 1);
+        assert_eq!(picker.openings_when_closed(), Some(1));
+        // Opened and closed since then, which a paste that is waiting has to see.
+        picker.send(LIST).unwrap();
+        picker.closed(connection, 2);
+        assert_eq!(picker.openings_when_closed(), Some(2));
+        end(picker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_close_that_crossed_a_new_request_does_not_count() {
+        let (mut picker, connection) = with_a_window();
+        picker.send(LIST).unwrap();
+        // Pressed again while it was closing, or while it was open.
+        picker.send(LIST).unwrap();
+        picker.closed(connection, 1);
+        assert_eq!(picker.openings_when_closed(), None);
+        picker.closed(connection, 2);
+        assert_eq!(picker.openings_when_closed(), Some(2));
+        // The same once more, as when it closes and then loses the keyboard.
+        picker.closed(connection, 2);
+        assert_eq!(picker.openings_when_closed(), Some(2));
+        end(picker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_do_not_open_the_list_but_count_as_a_show() {
+        let (mut picker, connection) = with_a_window();
+        picker.send(ToWindow::Show(Page::Settings)).unwrap();
+        assert_eq!(picker.openings_when_closed(), Some(0));
+        picker.send(LIST).unwrap();
+        // From before the list.
+        picker.closed(connection, 1);
+        assert_eq!(picker.openings_when_closed(), None);
+        picker.send(ToWindow::Show(Page::Settings)).unwrap();
+        assert_eq!(picker.openings_when_closed(), None);
+        picker.closed(connection, 3);
+        assert_eq!(picker.openings_when_closed(), Some(1));
+        end(picker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_window_that_ended_has_no_list_and_a_new_one_starts_again() {
+        let (mut picker, first) = with_a_window();
+        picker.send(LIST).unwrap();
+        assert_eq!(picker.openings_when_closed(), None);
+        let child = picker.child.as_mut().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(picker.openings_when_closed(), Some(1));
+
+        // What load() does for a new process. The test cannot start the real one.
+        let second = first + 1;
+        (picker.child, picker.connections, picker.shows, picker.open) = (with_a_window().0.child, second, 0, None);
+        picker.send(LIST).unwrap();
+        // Still in the pipe of the first.
+        picker.closed(first, 1);
+        assert!(picker.retire(first, 1).is_none());
+        assert_eq!(picker.openings_when_closed(), None);
+        picker.closed(second, 1);
+        assert_eq!(picker.openings_when_closed(), Some(2));
+        end(picker);
+    }
+
+    /// Through start(), so with the numbers that the tray gets. Its `cat` is told what a window would say.
+    #[cfg(unix)]
+    #[test]
+    fn a_window_keeps_its_number_after_the_next_one_started() {
+        use std::sync::{OnceLock, mpsc};
+
+        static HEARD: OnceLock<mpsc::Sender<(u64, ToTray)>> = OnceLock::new();
+        let (tell, heard) = mpsc::channel();
+        HEARD.set(tell).unwrap();
+        let hear = || heard.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let mut picker = Picker::new(|connection, message| HEARD.get().unwrap().send((connection, message)).unwrap());
+        assert_eq!(picker.connection(), None);
+        let process = picker.start(&mut Command::new("cat")).unwrap();
+        assert_eq!((picker.process(), picker.connection()), (Some(process), Some(1)));
+        let mut first = picker.child.take().unwrap();
+        assert_eq!(picker.connection(), None);
+        ToTray::Recording(true).send(first.stdin.as_mut().unwrap()).unwrap();
+        assert_eq!(hear(), (1, ToTray::Recording(true)));
+
+        let process = picker.start(&mut Command::new("cat")).unwrap();
+        // One that cannot start takes nobody's place.
+        picker.start(&mut Command::new("/")).unwrap_err();
+        assert_eq!((picker.process(), picker.connection()), (Some(process), Some(2)));
+        // The first ends only now, and start() says for it that it does not record any more.
+        first.wait().unwrap();
+        assert_eq!(hear(), (1, ToTray::Recording(false)));
+        ToTray::Idle(0).send(picker.child.as_mut().unwrap().stdin.as_mut().unwrap()).unwrap();
+        assert_eq!(hear(), (2, ToTray::Idle(0)));
+        // Both were shown as often.
+        assert!(picker.retire(1, 0).is_none());
+        picker.retire(2, 0).unwrap().wait().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_request_that_was_not_sent_opens_nothing() {
+        // Alone in a process of its own, as each one that another test starts has a copy of this pipe for a moment.
+        if std::env::var_os("CLEPT_TEST_ALONE").is_none() {
+            let test = "picker::tests::a_request_that_was_not_sent_opens_nothing";
+            let program = std::env::current_exe().unwrap();
+            let ran = Command::new(program).args(["--exact", test]).env("CLEPT_TEST_ALONE", "1").output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("test result: ok. 1 passed;"), "{ran:?}");
+            return;
+        }
+        let mut picker = Picker::new(|_, _| {});
+        picker.send(LIST).unwrap();
+        assert_eq!(picker.openings_when_closed(), Some(0));
+        let (mut picker, _) = with_a_window();
+        let child = picker.child.as_mut().unwrap();
+        // wait() would close it, and then there is nothing to write to.
+        let stdin = child.stdin.take();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        child.stdin = stdin;
+        assert_eq!(picker.send(LIST).unwrap_err().kind(), ErrorKind::BrokenPipe);
+        // The next line alone says the same for any `open`, as the process has ended.
+        assert_eq!((picker.shows, picker.open, picker.openings), (0, None, 0));
+        assert_eq!(picker.openings_when_closed(), Some(0));
+    }
+
+    /// Without waiting: this would only come back once the other thread lets go.
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_lock_is_not_waited_for_and_nothing_is_pressed() {
+        let picker = Mutex::new(Picker::new(|_, _| {}));
+        let (answer, answers) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            // When this fails, the lock goes first, and the thread can end.
+            let taken = picker.lock().unwrap();
+            threads.spawn(|| {
+                let looked = Picker::openings_if_closed(&picker);
+                let pressed = Picker::unless_opened_since(&picker, 0, || panic!("pressed without the lock"));
+                answer.send((looked, pressed)).unwrap();
+            });
+            let limit = std::time::Duration::from_secs(10);
+            assert_eq!(answers.recv_timeout(limit).expect("it waited for the lock"), (None, None::<()>));
+            drop(taken);
+        });
+        assert_eq!(Picker::openings_if_closed(&picker), Some(0));
+        assert_eq!(Picker::unless_opened_since(&picker, 0, || "pressed"), Some("pressed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_can_ask_for_the_list_while_the_keys_are_pressed() {
+        let picker = Mutex::new(Picker::new(|_, _| {}));
+        let taken = || std::thread::scope(|threads| {
+            threads.spawn(|| matches!(picker.try_lock(), Err(TryLockError::WouldBlock))).join().unwrap()
+        });
+        assert_eq!(Picker::unless_opened_since(&picker, 0, taken), Some(true));
+        assert!(!taken());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_since_then_needs_another_look() {
+        let (picker, connection) = with_a_window();
+        let picker = Mutex::new(picker);
+        let press = |openings| Picker::unless_opened_since(&picker, openings, || ());
+        assert_eq!(press(0), Some(()));
+        picker.lock().unwrap().send(LIST).unwrap();
+        assert_eq!((Picker::openings_if_closed(&picker), press(0), press(1)), (None, None, None));
+        // Closed again, the old look is no good, and a new one is.
+        picker.lock().unwrap().closed(connection, 1);
+        assert_eq!((press(0), Picker::openings_if_closed(&picker), press(1)), (None, Some(1), Some(())));
+        end(picker.into_inner().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_panic_elsewhere_does_not_end_pasting() {
+        let picker = Mutex::new(Picker::new(|_, _| {}));
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let _taken = picker.lock().unwrap();
+                panic!("on purpose");
+            }).join().unwrap_err();
+        });
+        assert!(picker.is_poisoned());
+        assert_eq!(Picker::unless_opened_since(&picker, 0, || ()), Some(()));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_error_does_not_close_the_list() {
+        let (mut picker, _) = with_a_window();
+        let process = picker.process().unwrap();
+        picker.send(LIST).unwrap();
+        // Somebody else learns that the process has ended, so Child gets an error instead of an answer.
+        let child = picker.child.as_mut().unwrap();
+        child.kill().unwrap();
+        assert_eq!(unsafe { libc::waitpid(process as i32, std::ptr::null_mut(), 0) }, process as i32);
+        child.try_wait().unwrap_err();
+        assert_eq!(picker.openings_when_closed(), None);
+    }
+
+    /// The window hides after it has sent the pick, so the pick comes first and its paste has to wait.
+    #[cfg(unix)]
+    #[test]
+    fn a_pick_comes_while_its_list_is_still_open() {
+        let (mut picker, connection) = with_a_window();
+        picker.send(LIST).unwrap();
+        let mut pipe = Vec::new();
+        ToTray::Pick { hashes: vec![1], plain: false, into: 7 }.send(&mut pipe).unwrap();
+        ToTray::Closed(1).send(&mut pipe).unwrap();
+        let mut pipe = &pipe[..];
+        assert!(matches!(ToTray::receive(&mut pipe).unwrap(), ToTray::Pick { into: 7, .. }));
+        assert_eq!(picker.openings_when_closed(), None);
+        let ToTray::Closed(shows) = ToTray::receive(&mut pipe).unwrap() else { panic!("not closed") };
+        picker.closed(connection, shows);
+        assert_eq!(picker.openings_when_closed(), Some(1));
+        end(picker);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_answers_only_the_window_that_asked() {
+        let mut picker = Picker::new(|_, _| {});
+        let store = Store::memory();
+        // Without a window there is nobody to tell.
+        picker.answer_change(1, 2, &store);
+        picker.child = Some(Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        picker.connections = 1;
+        picker.answer_change(1, 2, &store);
+        picker.answer_change(2, 2, &store);
+        picker.refresh_list(&store);
+        let output = picker.child.take().unwrap().wait_with_output().unwrap();
+        let mut bytes = &output.stdout[..];
+        for removed in [2, 0, 0] {
+            assert_eq!(ToWindow::receive(&mut bytes).unwrap(), ToWindow::List(store.list().unwrap(), removed));
+        }
+        assert!(bytes.is_empty());
+    }
+
+    /// It asked, and its process ended before the tray had the answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_late_change_is_not_answered_to_the_next_window() {
+        use std::sync::{OnceLock, mpsc};
+
+        static HEARD: OnceLock<mpsc::Sender<(u64, ToTray)>> = OnceLock::new();
+        let (tell, heard) = mpsc::channel();
+        HEARD.set(tell).unwrap();
+        let mut picker = Picker::new(|connection, message| HEARD.get().unwrap().send((connection, message)).unwrap());
+        let store = Store::memory();
+        picker.start(&mut Command::new("cat")).unwrap();
+        let mut first = picker.child.take().unwrap();
+        ToTray::Change { hashes: vec![1, 5], change: Change::Remove }.send(first.stdin.as_mut().unwrap()).unwrap();
+        let (asked, message) = heard.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let ToTray::Change { hashes, change: Change::Remove } = message else { panic!("not a delete") };
+        first.wait().unwrap();
+
+        // Like start(), but nobody else reads what this one is sent.
+        let next = with_a_window().0.child;
+        (picker.child, picker.connections) = (next, picker.connections + 1);
+        picker.answer_change(asked, hashes.len(), &store);
+        picker.answer_change(asked + 1, 1, &store);
+        let output = picker.child.take().unwrap().wait_with_output().unwrap();
+        let mut bytes = &output.stdout[..];
+        for removed in [0, 1] {
+            assert_eq!(ToWindow::receive(&mut bytes).unwrap(), ToWindow::List(store.list().unwrap(), removed));
+        }
+        assert!(bytes.is_empty());
+    }
 
     #[test]
     fn messages_survive_the_pipe() {
@@ -301,16 +851,18 @@ mod tests {
             hotkey_taken: true,
             hotkey_by_desktop: false,
         };
+        let request = PreviewRequest { hash: u64::MAX, time: 1 << 49, pinned: true, fit: (240, 84) };
         let to_window = [
-            ToWindow::List(b"rows\nand rows".to_vec()),
-            ToWindow::List(vec![7; 100_000]),
-            ToWindow::Preview { hash: 0xab, preview: None },
-            ToWindow::Preview { hash: u64::MAX, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
+            ToWindow::List(b"rows\nand rows".to_vec(), 0),
+            ToWindow::List(vec![7; 100_000], 3),
+            ToWindow::Prepare,
+            ToWindow::Preview { request, preview: None },
+            ToWindow::Preview { request, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
             ToWindow::Settings(panel),
             ToWindow::Settings(Panel { hotkey_by_desktop: true, ..Panel::default() }),
             ToWindow::WinV,
-            ToWindow::Show(Page::List(None)),
-            ToWindow::Show(Page::List(Some(Spot { x: -1080, top: 24, bottom: 44 }))),
+            ToWindow::Show(Page::List { spot: None, into: 0 }),
+            ToWindow::Show(Page::List { spot: Some(Spot { x: -1080, top: 24, bottom: 44 }), into: i32::MIN }),
             ToWindow::Show(Page::Settings),
         ];
         let mut pipe = Vec::new();
@@ -320,12 +872,15 @@ mod tests {
         assert_eq!(ToWindow::receive(&mut pipe).unwrap_err().kind(), ErrorKind::UnexpectedEof);
 
         let to_tray = [
-            ToTray::Pick { hashes: vec![0xab, u64::MAX], plain: false },
-            ToTray::Pick { hashes: vec![1], plain: true },
+            ToTray::Idle(4),
+            ToTray::Closed(u64::MAX),
+            ToTray::Pick { hashes: vec![0xab, u64::MAX], plain: false, into: i32::MIN },
+            ToTray::Pick { hashes: vec![1], plain: true, into: 0 },
             ToTray::Change { hashes: vec![1, 5], change: Change::Remove },
             ToTray::Change { hashes: vec![2], change: Change::Pin },
             ToTray::Change { hashes: vec![3], change: Change::Unpin },
-            ToTray::Preview { hash: 4, fit: (240, 84) },
+            ToTray::Preview(request),
+            ToTray::CancelPreviews(vec![request.hash, 7]),
             ToTray::OpenSettings,
             ToTray::Settings(Settings::default()),
             ToTray::Recording(true),
@@ -341,15 +896,16 @@ mod tests {
 
     #[test]
     fn nonsense_is_an_error() {
-        for line in ["", "\n", "pick xyz\n", "remove xyz\n", "settings 3\nabc", "settings 99\nabc", "preview 1 2\n"] {
+        for line in ["", "\n", "closed\n", "closed x\n", "pick 0 xyz\n", "pick xyz\n", "remove xyz\n", "settings 3\nabc", "settings 99\nabc", "preview 1 2\n"] {
             assert!(ToTray::receive(&mut line.as_bytes()).is_err(), "{line}");
         }
         for line in [
-            "list 4\nabc",
-            "list 9999999999999\n",
-            "preview 1 99999999 99999999\n",
-            "preview 0 4294967295 4294967295\n",
-            "preview 0 1073741824 4\n",
+            "list 0 4\nabc",
+            "list 4\n",
+            "list 0 9999999999999\n",
+            "preview 1 1000 false 240 84 99999999 99999999\n",
+            "preview 0 1000 true 240 84 4294967295 4294967295\n",
+            "preview 0 1000 false 240 84 1073741824 4\n",
         ] {
             assert!(ToWindow::receive(&mut line.as_bytes()).is_err(), "{line}");
         }

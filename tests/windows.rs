@@ -11,6 +11,7 @@
 
 #![cfg(windows)]
 
+use std::os::windows::io::AsRawHandle;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -21,6 +22,7 @@ use clept::store::{Clip, Index, Kind, Store};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::*;
+use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows_sys::Win32::System::StationsAndDesktops::*;
@@ -225,9 +227,13 @@ fn hotkey() {
 }
 
 fn open_with(keys: &[u16]) {
+    focus_list(keys);
+    wait(200);
+}
+
+fn focus_list(keys: &[u16]) {
     chord(keys);
     until("the list in front", || (history_window()? == unsafe { GetForegroundWindow() }).then_some(()));
-    wait(200);
 }
 
 fn settings_window() -> Option<HWND> {
@@ -344,6 +350,7 @@ impl Field {
     }
 
     /// Waits for this text, sees that nothing follows it, and empties the field.
+    #[track_caller]
     fn expect(&self, text: &str) {
         let start = Instant::now();
         while self.text() != text {
@@ -375,6 +382,30 @@ fn history_window() -> Option<HWND> {
     let mut found: HWND = null_mut();
     unsafe { EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()), Some(look), &raw mut found as LPARAM) };
     (!found.is_null()).then_some(found)
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn the_shortcut_reopens_after_the_hidden_window_exits() {
+    let run = Running::start(Some(Settings { paste: false, at_cursor: false, size: (512, 360), ..Settings::default() }));
+    run.copy(&[(CF_TEXT16, bytes16("first"))]);
+    run.newest(1);
+    hotkey();
+    let window = history_window().unwrap();
+    let before = place(window);
+    close_list();
+    wait(3_000);
+    until("the idle window to exit", || (unsafe { IsWindow(window) } == 0).then_some(()));
+
+    run.copy(&[(CF_TEXT16, bytes16("second"))]);
+    run.newest(2);
+    // The first key can arrive as soon as the relaunched picker takes focus.
+    focus_list(&[VK_LWIN, b'V' as u16]);
+    chord(&[VK_DOWN]);
+    let after = place(history_window().unwrap());
+    assert_eq!((after.left, after.top, after.right, after.bottom), (before.left, before.top, before.right, before.bottom));
+    chord(&[VK_RETURN]);
+    until("the earlier clip", || (read(run.owner, CF_TEXT16)? == bytes16("first")).then_some(()));
 }
 
 #[test]
@@ -458,6 +489,120 @@ fn copies_are_kept_and_put_back() {
     assert_eq!(run.newest(3).kind, Kind::Files);
 }
 
+/// How much memory Clept's tray may have. Above it Windows says no by itself, as on a PC that has none left.
+struct MemoryLimit(HANDLE);
+
+impl MemoryLimit {
+    fn new(run: &Running) -> MemoryLimit {
+        unsafe {
+            let job = CreateJobObjectW(null(), null());
+            assert!(!job.is_null());
+            assert_ne!(AssignProcessToJobObject(job, run.clept.as_raw_handle()), 0);
+            MemoryLimit(job)
+        }
+    }
+
+    /// In bytes, or None for no limit.
+    fn set(&self, bytes: Option<usize>) {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        if let Some(bytes) = bytes {
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            limits.ProcessMemoryLimit = bytes;
+        }
+        let size = size_of_val(&limits) as u32;
+        let kind = JobObjectExtendedLimitInformation;
+        assert_ne!(unsafe { SetInformationJobObject(self.0, kind, (&raw const limits).cast(), size) }, 0);
+    }
+}
+
+impl Drop for MemoryLimit {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// A warning of Clept, whatever it says.
+fn warning() -> Option<HWND> {
+    // The class of every message box.
+    Some(unsafe { FindWindowW(w!("#32770"), w!("Clept")) }).filter(|window| !window.is_null())
+}
+
+fn says(window: HWND, what: &str) -> bool {
+    let mut part = null_mut();
+    loop {
+        // The icon and the text.
+        part = unsafe { FindWindowExW(window, part, w!("Static"), null()) };
+        if part.is_null() {
+            return false;
+        }
+        let mut text = [0u16; 200];
+        // Unlike GetWindowTextW this also asks another program.
+        unsafe { SendMessageW(part, WM_GETTEXT, text.len(), text.as_mut_ptr() as LPARAM) };
+        if text.starts_with(&utf16(what)) {
+            return true;
+        }
+    }
+}
+
+#[test]
+#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+fn an_item_without_memory_leaves_the_clipboard_as_it_was() {
+    let mut run = Running::start(Some(Settings::default()));
+    // 100 million pixels in one color, the most that Clept keeps. The file is small, and only the bitmap is big:
+    // 200 MB as gray and alpha, which then grow to 400 MB.
+    let mut picture = Vec::new();
+    let mut encoder = png::Encoder::new(&mut picture, 10_000, 10_000);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::One);
+    encoder.write_header().unwrap().write_image_data(&vec![0; 1_250 * 10_000]).unwrap();
+    run.copy(&[(format("PNG"), picture)]);
+    assert_eq!(run.newest(1).kind, Kind::Image);
+    run.copy(&[(CF_TEXT16, bytes16("before"))]);
+    assert_eq!(run.newest(2).kind, Kind::Text);
+    let field = Field::new(50);
+    let limit = MemoryLimit::new(&run);
+
+    // Too little for the first block, and then enough for that one but not for its growth.
+    for most in [150_000_000, 300_000_000] {
+        field.to_front();
+        hotkey();
+        // The picture, and after it the text, which may not be pasted either.
+        for key in [VK_DOWN, VK_TAB, VK_UP, VK_TAB] {
+            chord(&[key]);
+        }
+        // For the small picture in the list.
+        wait(1_000);
+        let changes = unsafe { GetClipboardSequenceNumber() };
+        limit.set(Some(most));
+        chord(&[VK_RETURN]);
+        let window = until("the warning", || {
+            warning().filter(|&window| says(window, "Clept could not put this item on the clipboard."))
+        });
+        limit.set(None);
+        unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+        until("the warning to close", || (unsafe { IsWindow(window) } == 0).then_some(()));
+        // Longer than the pause between two items.
+        wait(1_500);
+        assert!(warning().is_none(), "it says so once");
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, changes, "nothing touched the clipboard");
+        assert_eq!(read(run.owner, CF_TEXT16).unwrap(), bytes16("before"));
+        assert_eq!(field.text(), "");
+        assert_eq!(run.newest(2).kind, Kind::Text, "nothing moved up");
+        assert!(run.clept.try_wait().unwrap().is_none(), "Clept still runs");
+    }
+
+    // So it was the limit: without one the same picture goes on the clipboard.
+    field.to_front();
+    hotkey();
+    chord(&[VK_DOWN]);
+    chord(&[VK_RETURN]);
+    until("the bitmap", || {
+        let size = clipboard(run.owner, || unsafe { GlobalSize(GetClipboardData(CF_DIB)) });
+        (size >= size_of::<BITMAPINFOHEADER>() + 400_000_000).then_some(())
+    });
+    until("the picture to move up", || (run.newest(2).kind == Kind::Image).then_some(()));
+}
+
 #[test]
 #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
 fn a_picked_item_is_pasted() {
@@ -470,9 +615,15 @@ fn a_picked_item_is_pasted() {
     let field = Field::new(50);
     field.to_front();
 
-    hotkey();
-    chord(&[VK_RETURN]);
-    field.expect("one");
+    // The second shortcut can arrive before the display draws the Down arrow.
+    // Repeat across frame boundaries. Every paste must go to the original field.
+    for _ in 0..24 {
+        hotkey();
+        chord(&[VK_DOWN]);
+        hotkey();
+        chord(&[VK_RETURN]);
+        field.expect("one");
+    }
 
     // Several, in the order they were marked: one is on top, then two and three.
     hotkey();
@@ -638,8 +789,17 @@ fn the_list_opens_where_the_user_types() {
     let _run = Running::start(Some(Settings { at_cursor: false, ..Settings::default() }));
     let field = Field::new(50);
     field.to_front();
-    let list = open();
+    hotkey();
+    let window = history_window().unwrap();
+    let list = place(window);
+    close_list();
     assert!((list.left + list.right - work.left - work.right).abs() <= 2, "not in the middle: {} to {}", list.left, list.right);
+    // A window manager can move the hidden list without changing the saved size.
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    assert_eq!(rect(open()), rect(list));
+    assert_ne!(unsafe { SetWindowPos(window, null_mut(), 10, 10, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) }, 0);
+    assert_ne!(rect(place(window)), rect(list));
+    assert_eq!(rect(open()), rect(list));
 }
 
 #[test]
@@ -686,9 +846,13 @@ fn win_v_can_be_the_hotkey_or_not() {
     let field = Field::new(50);
     field.to_front();
     open_with(&[VK_MENU, b'V' as u16]);
+    let style = |window| unsafe { GetWindowLongW(window, GWL_EXSTYLE) as u32 };
+    assert_eq!(style(history_window().unwrap()) & (WS_EX_TOOLWINDOW | WS_EX_APPWINDOW), WS_EX_TOOLWINDOW);
+    assert_ne!(style(history_window().unwrap()) & WS_EX_LAYERED, 0);
 
     // The settings hear Win+V, though Windows keeps it from every window.
     open_settings();
+    assert_eq!(style(settings_window().unwrap()) & WS_EX_TOOLWINDOW, 0);
     chord(&[VK_DOWN]);
     chord(&[VK_RETURN]);
     // The tray lets go of the old hotkey right before it takes Win+V.

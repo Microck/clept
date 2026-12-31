@@ -11,47 +11,58 @@ clept = { path = ".." }
 
 [dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"
-rev = "ef7675f5d7"
+rev = "b82a53b080"
 default-features = false
 features = ["accessibility", "cpu-boot", "icons", "text-edit", "text-full", "virtual-list"]
 
 # For its scroll bar.
 [dependencies.rune-kit-core]
 git = "https://github.com/anomalyco/rune.git"
-rev = "ef7675f5d7"
+rev = "b82a53b080"
 default-features = false
 
 [build-dependencies]
 embed-resource = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media", "Win32_System_Memory", "Win32_System_Threading",
+    "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "b82a53b080", default-features = false }
+
 # macOS (sbix) and Linux (CBDT) system emoji fonts hold PNG strikes; Windows Segoe UI Emoji uses COLR vectors.
 [target.'cfg(not(windows))'.dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"
-rev = "ef7675f5d7"
+rev = "b82a53b080"
 default-features = false
 features = ["png"]
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"
-rev = "ef7675f5d7"
+rev = "b82a53b080"
 default-features = false
 features = ["x11"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 
 # Apple's fonts join emoji such as a family with tables of their own.
 [target.'cfg(target_os = "macos")'.dependencies.rune]
 git = "https://github.com/anomalyco/rune.git"
-rev = "ef7675f5d7"
+rev = "b82a53b080"
 default-features = false
 features = ["aat"]
 
 # To draw the list into surfaces that Rune's windows are not (window/src/linux.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7" }
-rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
-rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "ef7675f5d7", default-features = false }
+rune-dbus = { git = "https://github.com/anomalyco/rune.git", rev = "b82a53b080" }
+rune-window = { git = "https://github.com/anomalyco/rune.git", rev = "b82a53b080", default-features = false }
+rune-x11 = { git = "https://github.com/anomalyco/rune.git", rev = "b82a53b080" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-x11rb = { version = "0.14", default-features = false }

@@ -1,0 +1,58 @@
+{
+  "linux-x86_64": {
+    "copyq": {
+      "version": "17.0.0",
+      "url": "https://github.com/hluk/CopyQ/releases/download/v17.0.0/CopyQ-17.0.0-x86_64.AppImage",
+      "sha256": "b63fb78eed3300af61ce2db7bf537bf12160ef86c7122147fc1c3cceb826c0d1"
+    },
+    "ecopaste": {
+      "version": "2.3.0",
+      "url": "https://github.com/ayangweb/EcoPaste/releases/download/v2.3.0/ecopaste-2.3.0-linux-x64.deb",
+      "sha256": "fb2cd3ca73350ded4e1fccf47e71c8c45af81abd3e60ce085600c2169ac76eb1"
+    },
+    "ropy": {
+      "version": "0.8.1",
+      "url": "https://github.com/weihyo/ropy/releases/download/v0.8.1/ropy-x86_64-unknown-linux-gnu.tar.xz",
+      "sha256": "e57b1fb4fb78aaf9abe692fff73dea15aa797ff1e3acb440a6369cd9fd291302"
+    },
+    "clipboardx": {
+      "version": "0.8.24",
+      "url": "https://github.com/GXSZone/ClipboardX/releases/download/v0.8.24/clipboardx-linux-x86_64.tar.gz",
+      "sha256": "5db1f451ef34cb1136012655b35dbb55f1a68ea55317c4e84a6508f3fc8dddbc"
+    }
+  },
+  "linux-aarch64": {
+    "ecopaste": {
+      "version": "2.3.0",
+      "url": "https://github.com/ayangweb/EcoPaste/releases/download/v2.3.0/ecopaste-2.3.0-linux-arm64.deb",
+      "sha256": "f776486a87237c71edb2b15fd543fae5c6232cbfdca3cfef296a173afdcd8228"
+    },
+    "ropy": {
+      "version": "0.8.1",
+      "url": "https://github.com/weihyo/ropy/releases/download/v0.8.1/ropy-aarch64-unknown-linux-gnu.tar.xz",
+      "sha256": "20ccce7abfc5942ceeaa46da8a0b236314bc1e2720d03625f02156ac43cce1f0"
+    }
+  },
+  "macos-arm64": {
+    "copyq": {
+      "version": "17.0.0",
+      "url": "https://github.com/hluk/CopyQ/releases/download/v17.0.0/CopyQ-17.0.0-macos-13-m1.dmg",
+      "sha256": "d14ceb215821be1d127a4153f27b914b41d542749d92beb21e9446896db89346"
+    },
+    "ecopaste": {
+      "version": "2.3.0",
+      "url": "https://github.com/ayangweb/EcoPaste/releases/download/v2.3.0/ecopaste-2.3.0-macos-arm64.dmg",
+      "sha256": "47b590e1dc818a8b59ff81d0c2ec7b3fbce5c124b9090b2669402495f9a480f0"
+    },
+    "ropy": {
+      "version": "0.8.1",
+      "url": "https://github.com/weihyo/ropy/releases/download/v0.8.1/ropy-aarch64-apple-darwin.dmg",
+      "sha256": "1387631462ac81ea41c483778e52956d08798f05ae144b752632c400ba21afd8"
+    },
+    "clipboardx": {
+      "version": "0.8.24",
+      "url": "https://github.com/GXSZone/ClipboardX/releases/download/v0.8.24/clipboardx-macos-aarch64.dmg",
+      "sha256": "e77c157d2d64fc51f4c98d296c200c9531e1719db435328ef0ff3f50a2c0839a"
+    }
+  }
+}

@@ -1,7 +1,4 @@
-; Per-user installer for Clept (no admin rights), built by the release workflow:
-;   makensis -DVERSION=<x.y.z> -DEXE=<clept.exe> -DWINDOW=<clept-window.exe> \
-;     -DLICENSE=<LICENSE> -DNOTICES=<THIRD-PARTY-NOTICES.md> -DICON=<icon.ico> \
-;     -DOUTPUT=<Setup.exe> packaging/windows/installer.nsi
+; Per-user installer for Clept (no admin rights), built by scripts/package-windows.ps1.
 ; The portable zip holds the same files; settings and encrypted history live in
 ; %LOCALAPPDATA%\Clept either way and are kept on uninstall.
 Unicode true
@@ -13,8 +10,7 @@ Name "Clept"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Clept"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+SetCompressor lzma
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -39,6 +35,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Microck"
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+  SectionSetSize 0 ${INSTALLED_KB}
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "Clept requires 64-bit Windows."
     Abort
@@ -61,12 +58,28 @@ FunctionEnd
 Section "Clept"
   SetShellVarContext current
   SetRegView 64
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "/oname=7zdec.exe" "${DECODER}"
+  SetCompress off
+  File "/oname=app.7z" "${PAYLOAD}"
+  SetCompress auto
+  ; The decoder takes a narrow archive name. Keep it relative even in a Unicode profile.
+  SetOutPath "$PLUGINSDIR\files"
+  nsExec::ExecToLog '"$PLUGINSDIR\7zdec.exe" e ..\app.7z'
+  Pop $0
+  ${If} $0 != 0
+    SetErrorLevel 1
+    Abort "Could not unpack Clept ($0)."
+  ${EndIf}
   !insertmacro StopClept
   SetOutPath "$INSTDIR"
-  File "/oname=clept.exe" "${EXE}"
-  File "/oname=clept-window.exe" "${WINDOW}"
-  File "/oname=LICENSE" "${LICENSE}"
-  File "/oname=THIRD-PARTY-NOTICES.md" "${NOTICES}"
+  ClearErrors
+  CopyFiles /SILENT "$PLUGINSDIR\files\*.*" "$INSTDIR"
+  ${If} ${Errors}
+    SetErrorLevel 1
+    Abort "Could not copy Clept into $INSTDIR."
+  ${EndIf}
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Clept.lnk" "$INSTDIR\clept.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Clept"

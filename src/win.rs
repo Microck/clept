@@ -12,7 +12,7 @@ use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
-use clept::picker::ToTray;
+use clept::picker::{Page, ToTray};
 use clept::settings::{Hotkey, Program};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -153,21 +153,11 @@ fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
 unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long: LPARAM) -> LRESULT {
     match (message, long as u32) {
         (WM_HOTKEY, _) if tray::records_hotkey() => {}
-        (WM_HOTKEY, _) => {
-            let front = unsafe { GetForegroundWindow() };
-            // Pressed again while the list is open, it still belongs to the window before.
-            if program_of(front).is_none_or(|path| file_name(&path) != "clept-window") {
-                CAME_FROM.store(front as isize, Relaxed);
-            }
-            open_list(front);
-        }
+        (WM_HOTKEY, _) => open_list(unsafe { GetForegroundWindow() }),
         // Then nobody can say where the user was, so a picked item is only put on the clipboard.
-        (SHOW, _) | (TRAY, WM_LBUTTONUP) => {
-            CAME_FROM.store(0, Relaxed);
-            open_list(null_mut());
-        }
+        (SHOW, _) | (TRAY, WM_LBUTTONUP) => open_list(null_mut()),
         (TRAY, WM_RBUTTONUP) => menu(hwnd),
-        (FROM_WINDOW, _) => tray::answer(*unsafe { Box::from_raw(long as *mut ToTray) }),
+        (FROM_WINDOW, _) => tray::answer(wide as u64, *unsafe { Box::from_raw(long as *mut ToTray) }),
         // The scaling may have changed. Windows says that itself only to windows the user can see.
         (WM_DISPLAYCHANGE, _) => icon(hwnd, NIM_MODIFY),
         (other, _) if Some(&other) == TASKBAR_CREATED.get() => icon(hwnd, NIM_ADD),
@@ -181,14 +171,25 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, wide: WPARAM, long
 /// `front` is the window the user types in, or null when nobody knows.
 fn open_list(front: HWND) {
     // It can answer while the list is on its way to the window, so the user hardly waits for it.
-    let caret = settings().at_cursor.then(|| caret::ask(front));
-    tray::show_list(|| Some(caret.map_or_else(caret::pointer, caret::Asked::spot)));
+    let caret = (!front.is_null() && tray::at_cursor()).then(|| caret::ask(front));
+    tray::show(|picker| {
+        // A second hotkey in the picker still belongs to the original window.
+        let mut process = 0;
+        if !front.is_null() {
+            unsafe { GetWindowThreadProcessId(front, &mut process) };
+        }
+        if process != picker {
+            CAME_FROM.store(front as isize, Relaxed);
+        }
+        // Of an HWND only 32 bits count, in 64-bit programs too.
+        Page::List { spot: Some(caret.map_or_else(caret::pointer, caret::Asked::spot)), into: CAME_FROM.load(Relaxed) as i32 }
+    });
 }
 
 /// Brings a message from the window to this thread, which hands it to tray::answer().
-pub fn pass_on(message: ToTray) {
+pub fn pass_on(connection: u64, message: ToTray) {
     let message = Box::into_raw(Box::new(message));
-    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, 0, message as LPARAM) } == 0 {
+    if unsafe { PostMessageW(tray_window(), FROM_WINDOW, connection as WPARAM, message as LPARAM) } == 0 {
         drop(unsafe { Box::from_raw(message) });
     }
 }

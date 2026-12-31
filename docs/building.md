@@ -39,7 +39,7 @@ cargo build --release
 ```
 
 1. The first command builds the Blood core into `core/out/x86_64-pc-windows-msvc/clept_core.lib`. The other two need it.
-2. The second builds the window, which takes the longest, as it compiles the [Rune](https://github.com/anomalyco/rune) toolkit.
+2. The second builds the window, which takes the longest, as it compiles the [Rune](https://github.com/anomalyco/rune) toolkit. Clept draws both windows with the CPU, so the Windows build leaves out Rune's DirectX 12 backend and shaders.
 3. The third builds the tray program.
 
 Clept is the two files `clept.exe` and `clept-window.exe` in `target/release`. Keep them in one folder and start `clept.exe`. They need no other file.
@@ -76,7 +76,9 @@ target/release/clept.exe
 
 ## Packaging
 
-The release workflow packages Windows as both a per-user NSIS installer (`packaging/windows/installer.nsi`) and a portable zip. The Windows binaries are not signed yet, so Windows may warn about them the first time.
+After building the Blood core, run `pwsh -File scripts/package-windows.ps1` from the project root with PowerShell 7.4 or newer, 7-Zip and NSIS on your path. It writes the per-user installer and portable ZIP to `dist`. Both packages contain the same programs, licence and notices. Windows may warn about these unsigned programs on first use.
+
+The script installs a pinned Rust nightly with `rust-src` to compile the Windows standard library for size. A panic ends a packaged program immediately, without formatting a panic report. The regular development build still uses the stable compiler above. Setup uses the [7-Zip SDK](https://github.com/ip7z/7zip/releases/tag/26.06) to unpack its contents, so users do not need to install 7-Zip.
 
 ## macOS
 
@@ -107,6 +109,8 @@ scripts/build-core.sh
 scripts/bundle-macos.sh
 ```
 
+The bundle script installs the same pinned Rust nightly and `rust-src` as the Windows package script. It builds the standard library for size and stops immediately on panic. Development and tests still use stable Rust.
+
 The second command makes `target/Clept.app`, plus `target/clept-<version>-macos-arm64.dmg` if `dmgbuild` is installed (or a `.zip` otherwise). Move `Clept.app` to Applications before you start it, as macOS remembers what you allowed by where the program is.
 
 The bundle is signed ad hoc, which is enough for the Mac that built it. Every build then has another signature, so macOS asks for your password before the new one may read the key to the history, and forgets that you allowed Clept in Accessibility. With a certificate of your own in the keychain, name it in `CLEPT_SIGN_AS` and neither happens.
@@ -115,7 +119,7 @@ The tests are the same as on Windows, except that `tests/macos.rs` takes the pla
 
 ## Linux
 
-These steps build Clept on a computer with Linux. On a Debian or an Ubuntu, `sudo apt install build-essential curl git` brings the C compiler, which only links. The build needs no other library and no `-dev` package.
+These steps build Clept on a computer with Linux. On a Debian or an Ubuntu, `sudo apt install build-essential curl git xz-utils` installs the build and packaging tools. The build needs no other library and no `-dev` package.
 
 | Tool | Version | Where from |
 |---|---|---|
@@ -142,9 +146,11 @@ scripts/build-core.sh
 scripts/package-linux.sh
 ```
 
-The second command makes `target/clept-<version>-linux-<processor>.tar.gz`. The last step of the window takes up to 6 GB of memory. With less, put `CARGO_PROFILE_RELEASE_LTO=thin` before the command: the program is then a little larger.
+The second command makes `target/clept-<version>-linux-<processor>.tar.xz`. As on Windows and macOS, the packaging script installs a pinned Rust nightly and `rust-src` to build a smaller standard library. The packaged programs exit immediately on panic, so the Linux build omits Rust’s unwind tables. This can shorten stack traces in a debugger. Development and tests use stable Rust with its usual unwind settings.
 
-To install the package, unpack it anywhere and run `install.sh`, which is in it. It copies Clept into `~/.local`, or into the folder you name. On KDE, Clept cannot paste without it, as KDE goes by the full path in the desktop file.
+The last step of the window takes up to 6 GB of memory. With less, put `CARGO_PROFILE_RELEASE_LTO=thin` before the command. The program is then a little larger.
+
+Unpack the Linux archive with `tar xf` and run `./install.sh` in the extracted folder. It copies Clept into `~/.local`, or into the folder you name. On KDE, Clept cannot paste without it, as KDE goes by the full path in the desktop file.
 
 What you build runs on distributions whose glibc is as new as yours, or newer. The window also loads `libxkbcommon`, which every desktop has, and on X11 `libxkbcommon-x11` (`sudo apt install libxkbcommon-x11-0`).
 

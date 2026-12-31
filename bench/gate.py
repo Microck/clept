@@ -6,6 +6,7 @@
   gate.py check <folder> --commit <sha> [--report <file>]   Clept against the rivals on the same kind of machine
   gate.py laptop <folder>...                                stores the numbers of the laptop, apart from all others
   gate.py timer <folder>                                    which timer this is, for timer.json
+  gate.py covered <machine.json>                            whether a rival run is needed on this worker
 
 Every number comes from the trials, here and each time. No stored median is ever read.
 """
@@ -114,13 +115,13 @@ def memory(run, name, count):
     return statistics.median(positive(row["mib"], name) for row in rows)
 
 
-def measure(run):
+def measure(run, *, floor_program="clept-bench.exe"):
     """Checks the evidence of one run and works out its metrics."""
     require(run["schema"] == 1, "another schema")
     plan = run["plan"]
     require(plan == PLAN, f"another plan: {plan}")
     require(all(row["passed"] for row in rows_of(run, "selftest", SELFTESTS)), "the timer failed its own test")
-    times(run, "floor", plan["opens"], {"clept-bench.exe"})
+    times(run, "floor", plan["opens"], {floor_program})
     fill, = run["trials"]["fill"]
     require(fill["copied"] == run["count"] and fill["gap_ms"] == plan["gap_ms"], "the clips were not all copied")
     require(run["items"] >= run["count"], "the limit of the tool is below the number of clips")
@@ -193,6 +194,19 @@ def rivals_of(baseline, roster):
     return {key: measure_set(runs, "github", rivals, roster) for key, runs in sets_of(baseline["runs"]).items()}
 
 
+def covered(baseline, roster, count, processor, windows, timer):
+    """Skip a costly install only for a complete set. Comparisons still require the full machine identity."""
+    rivals = set(roster["tools"]) - {roster["own"]}
+    for (key, clips), runs in sets_of(baseline["runs"]).items():
+        machine = json.loads(key)
+        if (clips, machine["processor"], machine["Windows"], machine["timer"]) != (count, processor, windows, timer):
+            continue
+        if {run["tool"] for run in runs} == rivals and all(is_pinned(run, roster) for run in runs):
+            measure_set(runs, "github", rivals, roster)
+            return True
+    return False
+
+
 def merge(baseline, runs, roster):
     """New sets replace those of the same kind of machine. Sets of an old timer or an old rival go."""
     timers = {machine_of(run)["timer"] for run in runs}
@@ -223,6 +237,17 @@ def why_not_compared(machine, count, keys):
     return f"The rivals were measured on this kind of machine, but not with {count:,} clips. {measure_them} with that too."
 
 
+def rank(metrics, rivals, roster):
+    rows = []
+    for metric, value in metrics.items():
+        row = {"metric": metric, "value": value}
+        if rivals:
+            best, name = min((measured[metric], name) for name, measured in rivals.items())
+            row |= {"best": best, "rival": roster["tools"][name]["name"], "passed": value < best}
+        rows.append(row)
+    return rows
+
+
 def check(run, baseline, roster, commit):
     """One row for each metric. Clept passes one only when it beats the best rival on the same kind of machine."""
     require(run["tool"] == roster["own"], f"{run['tool']} is not {roster['own']}")
@@ -233,13 +258,7 @@ def check(run, baseline, roster, commit):
     machine, count = machine_of(run), run["count"]
     key = (json.dumps(machine), count)
     rivals = sets.get(key)
-    rows = []
-    for metric, value in metrics.items():
-        row = {"metric": metric, "value": value}
-        if rivals:
-            best, name = min((measured[metric], name) for name, measured in rivals.items())
-            row |= {"best": best, "rival": roster["tools"][name]["name"], "passed": value < best}
-        rows.append(row)
+    rows = rank(metrics, rivals, roster)
     revisions = {one["environment"]["os"]["revision"] for one in sets_of(baseline["runs"]).get(key, [])}
     return {
         "commit": commit,
@@ -306,7 +325,7 @@ def as_table(runs):
         # The laptop has another package of Ditto, and a size does not depend on the machine.
         metrics = [name for name in METRICS if machine["place"] == "github" or not name.endswith("bytes")]
         lines += [f"### {count:,} clips, {machine['processor']}, {machine['memory']}, {machine['Windows']}", ""]
-        lines.append("| Tool | " + " | ".join(METRICS[name] for name in metrics) + " | Least the timer can see, ms |")
+        lines.append("| Tool | " + " | ".join(METRICS[name] for name in metrics) + " | Floor, median of 21 presses, ms |")
         lines.append("|---|" + "---:|" * (len(metrics) + 1))
         for run in sorted(members, key=lambda run: run["tool"]):
             measured = measure(run)
@@ -331,7 +350,7 @@ def store(path, content):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("show", "baseline", "check", "laptop", "timer"))
+    parser.add_argument("command", choices=("show", "baseline", "check", "laptop", "timer", "covered"))
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--commit")
     parser.add_argument("--report", type=Path)
@@ -340,9 +359,12 @@ def main():
         print(timer_identity(args.paths[0]))
         return 0
     try:
-        runs = [read_run(folder) for folder in args.paths]
         roster = load(TOOLS)
         baseline = load(BASELINE) if BASELINE.exists() else {"schema": 1, "runs": []}
+        if args.command == "covered":
+            print(json.dumps(covered(baseline, roster, **load(args.paths[0]))))
+            return 0
+        runs = [read_run(folder) for folder in args.paths]
         if args.command == "check":
             run, = runs
             report = check(run, baseline, roster, args.commit)
