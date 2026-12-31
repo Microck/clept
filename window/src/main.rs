@@ -255,7 +255,7 @@ struct History {
     focus_after_paint: Cell<bool>,
     /// Snapshot of the last clean default frame painted into Windows' retained layered surface.
     #[cfg(windows)]
-    clean_surface: Option<CleanSurface>,
+    clean_surface: RefCell<Option<CleanSurface>>,
     idle: Option<Idle>,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
@@ -307,7 +307,7 @@ impl History {
             #[cfg(windows)]
             focus_after_paint: Cell::new(false),
             #[cfg(windows)]
-            clean_surface: None,
+            clean_surface: RefCell::new(None),
             idle: None,
             close,
         }
@@ -337,7 +337,7 @@ impl History {
             ToWindow::List(index, removed) => {
                 #[cfg(windows)]
                 {
-                    self.clean_surface = None;
+                    *self.clean_surface.get_mut() = None;
                     if !self.open {
                         self.drop_previews();
                     }
@@ -469,7 +469,7 @@ impl History {
         #[cfg(target_os = "macos")]
         self.interaction.take();
         #[cfg(windows)]
-        if self.clean_surface.is_some() && windows::hide_retained() {
+        if self.clean_surface.get_mut().is_some() && windows::hide_retained() {
             // Keep already-decoded first-page thumbnails for the retained layered surface; cancel
             // only in-flight decodes.
             let previews = self.previews.get_mut();
@@ -507,8 +507,8 @@ impl History {
         self.rest();
     }
 
-    fn drop_previews(&mut self) {
-        let previews = self.previews.get_mut();
+    fn drop_previews(&self) {
+        let mut previews = self.previews.borrow_mut();
         if !previews.is_empty() {
             tell(ToTray::CancelPreviews(previews.drain(..).map(|asked| asked.request.hash).collect()));
         }
@@ -725,7 +725,7 @@ impl History {
         if drag.phase == Phase::Down {
             #[cfg(windows)]
             {
-                self.clean_surface = None;
+                *self.clean_surface.get_mut() = None;
             }
             self.dragged_from.get_or_insert(self.size.get());
             self.edge_taken = Some(Instant::now());
@@ -824,14 +824,16 @@ impl History {
     }
 
     #[cfg(windows)]
-    fn record_windows_surface(&mut self, env: rune::Env, scroll: Option<(f64, f64)>) {
+    fn record_windows_surface(&self, env: rune::Env, scroll: Option<(f64, f64)>) {
         if !self.open {
-            if let Some(clean) = &self.clean_surface
+            let mut slot = self.clean_surface.borrow_mut();
+            if let Some(clean) = slot.as_ref()
                 && (clean.dark != env.system_dark
                     || clean.scale_bits != env.scale.to_bits()
                     || !scroll.is_none_or(|(_, y)| y == 0.0))
             {
-                self.clean_surface = None;
+                *slot = None;
+                drop(slot);
                 self.drop_previews();
             }
             return;
@@ -845,18 +847,19 @@ impl History {
             && self.dragged_from.is_none()
             && scroll.is_none_or(|(_, y)| y == 0.0)
             && self.all_first_page_previews_ready(env.scale);
-        if clean && let Some(rect) = windows::window_rect() {
-            self.clean_surface = Some(CleanSurface {
+        let next = if clean && let Some(rect) = windows::window_rect() {
+            Some(CleanSurface {
                 rect,
                 scale_bits: env.scale.to_bits(),
                 dark: env.system_dark,
                 found_version: self.found_version,
                 stripes: self.panel.settings.stripes,
                 ages: first_page_ages(&self.index, self.size.get().1, now_ms()),
-            });
+            })
         } else {
-            self.clean_surface = None;
-        }
+            None
+        };
+        *self.clean_surface.borrow_mut() = next;
     }
 
     #[cfg(windows)]
@@ -864,7 +867,8 @@ impl History {
         if !windows::is_layered() {
             return None;
         }
-        let clean = self.clean_surface.as_ref()?;
+        let slot = self.clean_surface.borrow();
+        let clean = slot.as_ref()?;
         if !self.query.text.is_empty()
             || self.picked != 0
             || !self.marked.is_empty()
@@ -1584,7 +1588,7 @@ fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>)
                     s.shown = Some(open);
                     s.query.focused = true;
                     s.pointer = None;
-                    if let Some(clean) = &mut s.clean_surface {
+                    if let Some(clean) = s.clean_surface.get_mut().as_mut() {
                         clean.rect[0] = x;
                         clean.rect[1] = y;
                     }
@@ -1597,7 +1601,7 @@ fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>)
                 } else {
                     let _ = put(&list, tx, spot, &s.panel.settings);
                     tx.request_urgent_frame();
-                    s.clean_surface = None;
+                    *s.clean_surface.get_mut() = None;
                     if list.is_minimized() != Some(true) {
                         s.focus_after_paint.set(true);
                         list.show();
