@@ -206,7 +206,10 @@ export default class CleptExtension extends Extension {
         const window = global.display.focus_window;
         if (!window || window.get_wm_class() === LIST)
             return false;
-        this._keyboard ??= global.stage.context.get_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+        // GNOME 46 has no context on its stage, and GNOME 51 has no default backend any more.
+        const {context} = global.stage;
+        this._keyboard ??= (context ? context.get_backend() : Clutter.get_default_backend())
+            .get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         const held = terminal ? [KEY_LEFTCTRL, KEY_LEFTSHIFT] : [KEY_LEFTCTRL];
         const press = (key, state) => this._keyboard.notify_key(GLib.get_monotonic_time(), key, state);
         [...held, KEY_V].forEach(key => press(key, Clutter.KeyState.PRESSED));

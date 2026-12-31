@@ -9,13 +9,13 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use clept::picker::{Page, Panel, Picker, PreviewRequest, Spot, ToTray, ToWindow};
+use clept::picker::{Page, Panel, Picker, PreviewRequest, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
-use clept::store::{Clip, Error, Limits, Store};
+use clept::store::{Change, Clip, Error, Limits, Store};
 use clept::{files, key, preview};
 
 use crate::system::{self, COMPUTER, alert, ask, clipboard};
@@ -30,11 +30,13 @@ static TO_WRITE: Condvar = Condvar::new();
 static WRITTEN: Condvar = Condvar::new();
 /// Whoever holds this may then wait for the store, and never the other way round.
 static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
-static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new()));
+static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new(), 0));
 static PREVIEW_READY: Condvar = Condvar::new();
 static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
-/// Process recording a new hotkey, or zero. The previous window can exit after the next starts.
-static RECORDING: AtomicU32 = AtomicU32::new(0);
+/// Connection to the window recording a new hotkey, or zero. The previous window can exit after the next starts.
+static RECORDING: AtomicU64 = AtomicU64::new(0);
+/// macOS has a Pause of its own, in mac/clipboard.rs.
+#[cfg(not(target_os = "macos"))]
 pub static PAUSED: AtomicBool = AtomicBool::new(false);
 pub static SKIP_NEXT: AtomicBool = AtomicBool::new(false);
 /// The files of programs that copied something since Clept started.
@@ -145,8 +147,21 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
     Some(first_run)
 }
 
+#[cfg(target_os = "macos")]
 pub fn picker_process() -> Option<u32> {
     lock(&PICKER).process()
+}
+
+/// See Picker::openings_if_closed().
+#[cfg(target_os = "macos")]
+pub fn openings_if_closed() -> Option<u64> {
+    Picker::openings_if_closed(&PICKER)
+}
+
+/// See Picker::unless_opened_since().
+#[cfg(target_os = "macos")]
+pub fn unless_opened_since(openings: u64, press: impl FnOnce() -> bool) -> Option<bool> {
+    Picker::unless_opened_since(&PICKER, openings, press)
 }
 
 /// Leave the picker alone if a shortcut already opened it.
@@ -214,10 +229,10 @@ fn open_store(memory_only: bool) -> Option<Store> {
 // ---- the window ------------------------------------------------------------------
 
 /// Runs on the thread that hears the window.
-fn from_window(process: u32, message: ToTray) {
+fn from_window(connection: u64, message: ToTray) {
     match message {
         ToTray::Idle(shows) => {
-            let retired = lock(&PICKER).retire(process, shows);
+            let retired = lock(&PICKER).retire(connection, shows);
             if let Some(mut child) = retired {
                 // wait closes stdin. The tray can already start the next window.
                 child.wait().ok();
@@ -225,33 +240,41 @@ fn from_window(process: u32, message: ToTray) {
                 system::release_picker_memory();
             }
         }
-        ToTray::Pick { hashes, plain } => clipboard::put_back(Picked { hashes, plain }),
+        ToTray::Closed(shows) => lock(&PICKER).closed(connection, shows),
+        ToTray::Pick { hashes, plain, into } => clipboard::put_back(Picked { hashes, plain, into }),
         ToTray::Change { hashes, change } => {
             // A clip that is already gone is what a delete wanted, and the list shows the truth next.
             let _ = store().change(&hashes, change);
-            refresh_list();
+            let removed = if change == Change::Remove { hashes.len() } else { 0 };
+            lock(&PICKER).answer_change(connection, removed, &store());
         }
         ToTray::Preview(request) => {
-            lock(&PREVIEWS).ask(request);
-            PREVIEW_READY.notify_one();
+            if let Some(mut previews) = previews_for(connection) {
+                previews.ask(request);
+                PREVIEW_READY.notify_one();
+            }
         }
-        ToTray::CancelPreviews(hashes) => lock(&PREVIEWS).cancel(&hashes),
+        ToTray::CancelPreviews(hashes) => {
+            if let Some(mut previews) = previews_for(connection) {
+                previews.cancel(&hashes);
+            }
+        }
         ToTray::OpenSettings => show_settings(),
         ToTray::OpenSettingsFile => system::open_file(&settings_file()),
-        for_tray => system::pass_on(process, for_tray),
+        for_tray => system::pass_on(connection, for_tray),
     }
 }
 
 /// What system::pass_on() brought to the tray's thread.
-pub fn answer(process: u32, message: ToTray) {
+pub fn answer(connection: u64, message: ToTray) {
     match message {
         ToTray::Settings(new) => change_settings(new),
         // The old hotkey has to reach the window too.
-        ToTray::Recording(true) if picker_process() == Some(process) => {
-            RECORDING.store(process, Relaxed);
+        ToTray::Recording(true) if lock(&PICKER).connection() == Some(connection) => {
+            RECORDING.store(connection, Relaxed);
             system::record_hotkey();
         }
-        ToTray::Recording(false) if RECORDING.load(Relaxed) == process => {
+        ToTray::Recording(false) if RECORDING.load(Relaxed) == connection => {
             RECORDING.store(0, Relaxed);
             set_hotkey();
             tell(&mut lock(&PICKER), panel);
@@ -324,17 +347,12 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     Ok(process)
 }
 
-/// Asks for the `spot` while the list is on its way to the window. None when nobody can say where the
-/// user is.
-pub fn show_list(spot: impl FnOnce(u32) -> Option<Spot>) {
-    show(|process| Page::List(spot(process)));
-}
-
 pub fn show_settings() {
     show(|_| Page::Settings);
 }
 
-fn show(page: impl FnOnce(u32) -> Page) {
+/// Asks for the page while the list is on its way to the window, whose process it tells.
+pub fn show(page: impl FnOnce(u32) -> Page) {
     let try_show = || {
         let mut picker = lock(&PICKER);
         let process = load_window(&mut picker)?;
@@ -351,8 +369,20 @@ fn show(page: impl FnOnce(u32) -> Page) {
     }
 }
 
-/// At most one request per cached picture, including the one being decoded.
-struct Previews(Vec<PreviewRequest>);
+/// At most one request per cached picture, including the one being decoded, and the connection to the window that
+/// asked.
+struct Previews(Vec<PreviewRequest>, u64);
+
+/// The requests, for a message from this window. None when a newer one has asked: what the old one said last can
+/// come later, and both show the same pictures. Nobody waits for the requests of the old one any more. It answers
+/// the lock itself, or the next window could ask between this look and the change.
+fn previews_for(connection: u64) -> Option<MutexGuard<'static, Previews>> {
+    let mut previews = lock(&PREVIEWS);
+    if connection > previews.1 {
+        *previews = Previews(Vec::new(), connection);
+    }
+    (connection == previews.1).then_some(previews)
+}
 
 impl Previews {
     fn ask(&mut self, request: PreviewRequest) {
@@ -464,6 +494,7 @@ pub struct Picked {
     hashes: Vec<u64>,
     /// Without HTML and RTF.
     plain: bool,
+    into: i32,
 }
 
 /// Whether the user wants to keep what these programs copied. More than one when it is not sure which of
@@ -533,22 +564,25 @@ fn report_write(result: Result<(), Error>) {
 }
 
 /// Puts clips on the clipboard, pastes them, and moves them to the top of the history. When it cannot
-/// paste, the first stays on the clipboard for the user to paste.
-pub fn restore(
-    Picked { hashes, plain }: Picked, put: impl Fn(&Clip, bool) -> Result<(), &'static str>, paste: impl Fn(&Clip) -> bool,
+/// paste, the first stays on the clipboard for the user to paste. `put` gets each clip to keep, as a picture
+/// may be big, and answers what `paste` needs of it.
+pub fn restore<T>(
+    Picked { hashes, plain, into }: Picked, put: impl Fn(Clip, bool) -> Result<T, &'static str>,
+    paste: impl Fn(T, i32) -> bool,
 ) {
     let clips = match hashes.iter().map(|&hash| store().read(hash)).collect() {
         Ok(clips) => Clip::joined(clips),
         Err(why) => return alert(&format!("Clept could not read this item.\n\n{why:?}")),
     };
-    for (at, clip) in clips.iter().enumerate() {
+    for (at, clip) in clips.into_iter().enumerate() {
         if at > 0 {
             std::thread::sleep(BETWEEN);
         }
-        if let Err(why) = put(clip, plain) {
-            return alert(why);
-        }
-        if !settings().paste || !paste(clip) {
+        let needed = match put(clip, plain) {
+            Ok(needed) => needed,
+            Err(why) => return alert(why),
+        };
+        if !settings().paste || !paste(needed, into) {
             break;
         }
     }
@@ -574,7 +608,7 @@ pub fn within(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn only_the_latest_size_of_a_cached_picture_is_sent() {
-    let mut jobs = Previews(Vec::new());
+    let mut jobs = Previews(Vec::new(), 0);
     let first = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
     let second = PreviewRequest { hash: 8, ..first };
     let resized = PreviewRequest { fit: (240, 56), ..first };
@@ -588,4 +622,26 @@ fn only_the_latest_size_of_a_cached_picture_is_sent() {
     jobs.cancel(&[7, 8]);
     assert!(jobs.0.is_empty());
     assert!(!jobs.finish(second));
+}
+
+/// Only this test uses PREVIEWS, and nothing decodes here.
+#[test]
+fn an_older_window_leaves_the_previews_of_the_next_one_alone() {
+    let waiting = || lock(&PREVIEWS).0.clone();
+    let old = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
+    let new = PreviewRequest { fit: (240, 56), ..old };
+    let other = PreviewRequest { hash: 8, ..new };
+    from_window(1, ToTray::Preview(old));
+    from_window(2, ToTray::Preview(new));
+    // Still in the pipe of the first.
+    from_window(1, ToTray::CancelPreviews(vec![7]));
+    assert_eq!(waiting(), [new]);
+    from_window(1, ToTray::Preview(old));
+    assert_eq!(waiting(), [new]);
+    from_window(2, ToTray::Preview(other));
+    from_window(2, ToTray::CancelPreviews(vec![7]));
+    assert_eq!(waiting(), [other]);
+    // Nobody waits for that one any more.
+    from_window(3, ToTray::Preview(new));
+    assert_eq!(waiting(), [new]);
 }
