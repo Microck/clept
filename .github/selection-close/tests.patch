@@ -1,0 +1,152 @@
+diff --git a/tests/macos.rs b/tests/macos.rs
+index 9ee3de240e8679b0a55c1d1865f306a1cea4df82..a24ae2a39871749288d87c30847c5fb7b0401ba5 100644
+--- a/tests/macos.rs
++++ b/tests/macos.rs
+@@ -662,6 +662,91 @@
+     assert_eq!(alone.ended(), ["pick"]);
+ }
+ 
++/// A new list and a Show come while a pick has yet to hide the list. It has to open again, and only the close after
++/// that is one to tell. A failure with INCONCLUSIVE says nothing about Clept, as the two did not meet.
++#[test]
++#[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
++fn a_show_in_the_turn_of_a_pick_opens_the_list_again() {
++    use std::io::{BufRead, BufReader};
++    use std::os::fd::AsFd;
++    use std::sync::mpsc::{RecvTimeoutError, channel};
++
++    use clept::picker::PreviewRequest;
++    use clept::preview::Preview;
++    use clept::store::Change;
++
++    let (mut alone, mut end) = Alone::open();
++    // An end of its own, so that a thread can write to it.
++    let mut input = std::fs::File::from(alone.window.stdin.as_ref().unwrap().as_fd().try_clone_to_owned().unwrap());
++    let (store, settings) = (Store::memory(), Settings { at_cursor: false, ask_delete: false, ..Settings::default() });
++    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
++    // Answers with the hash of the clip, which is the newest then.
++    let save = |text: &str, later: u64| {
++        let clip = Clip { kind: Kind::Text, size: (0, 0), text: text.into(), formats: vec![(TEXT.into(), text.into())] };
++        store.save(clip, now + later, settings.limits()).unwrap();
++        let index = Index::from_bytes(store.list().unwrap());
++        index.hash(index.search("")[0])
++    };
++    let (old, new) = (save("old", 0), save("new", 1));
++    ToWindow::Settings(Panel { settings: settings.clone(), ..Panel::default() }).send(&mut input).unwrap();
++    ToWindow::List(store.list().unwrap(), 0).send(&mut input).unwrap();
++    wait(300);
++    press(&[DOWN]);
++
++    // As in the test above, the pick waits with its answer, still in the turn that has yet to hide the list.
++    std::thread::spawn(move || end.write_all(&vec![b'#'; 1 << 20]));
++    wait(300);
++    press(&[RETURN]);
++    wait(500);
++    assert!(alone.is_open(), "INCONCLUSIVE: the turn of the pick is over");
++    let newer = save("newer", 2);
++    // The window reads one message at a time and nobody asked for this picture. It is larger than all that a pipe and
++    // a reader hold, so once it is sent, the Show before it is in Rune's queue.
++    let picture = Preview { size: (512, 512), rgba: vec![0; 1 << 20] };
++    let messages = [
++        ToWindow::List(store.list().unwrap(), 0),
++        ToWindow::Show(Page::List { spot: None, into: 7 }),
++        ToWindow::Preview { request: PreviewRequest { hash: 0, time: 0, pinned: false, fit: (1, 1) }, preview: Some(picture) },
++    ];
++    let sending = std::thread::spawn(move || {
++        messages.iter().for_each(|message| message.send(&mut input).unwrap());
++        input
++    });
++    until("the window to read the Show", || sending.is_finished().then_some(()));
++    let mut input = sending.join().expect("the window reads no more");
++    assert!(alone.is_open(), "INCONCLUSIVE: the list was hidden before the Show");
++
++    let answers = BufReader::new(alone.answers.try_clone().unwrap());
++    let (say, heard) = channel();
++    std::thread::spawn(move || answers.lines().for_each(|line| _ = say.send(line.unwrap().replace('#', ""))));
++    // Shorter than the 15 seconds after which a window says that it is idle.
++    let next = || heard.recv_timeout(Duration::from_secs(5));
++    // With 7, or with another clip, a key came too late or not at all.
++    assert_eq!(next(), Ok(format!("pick 0 {old:x}")), "INCONCLUSIVE: this was not Return before the Show");
++    // Long enough for a hide that nothing took back.
++    wait(500);
++    assert_eq!(alone.window.try_wait().unwrap(), None, "the window's process ended");
++    assert!(alone.is_open(), "LOST: the Show did not open the list again");
++
++    press(&[DELETE]);
++    assert_eq!(next(), Ok(format!("remove {newer:x}")), "not the list that came with the Show");
++    // What the tray answers.
++    store.change(&[newer], Change::Remove).unwrap();
++    ToWindow::List(store.list().unwrap(), 1).send(&mut input).unwrap();
++    press(&[RETURN]);
++    assert_eq!(next(), Ok(format!("pick 7 {new:x}")), "not a pick from the second opening");
++    assert_eq!(next(), Ok("closed 2".into()), "NOT TOLD: the tray does not hear of the close");
++    until("the list to close", || (!alone.is_open()).then_some(()));
++    // For anything that is said twice.
++    wait(300);
++    drop(input);
++    alone.end_input();
++    let ended = until("the window's process to end", || alone.window.try_wait().unwrap());
++    assert!(ended.success(), "{ended}");
++    // The pipe ends without another word, also none about the first close.
++    assert_eq!(next(), Err(RecvTimeoutError::Disconnected), "TOO MUCH: one answer more, or the pipe is still open");
++}
++
+ #[test]
+ #[ignore = "takes over the clipboard and the keyboard, see the top of this file"]
+ fn losing_the_picker_during_recording_restores_the_shortcut() {
+diff --git a/window/src/main.rs b/window/src/main.rs
+index 43a85db37452c95d82f718e58d0456fd24d68fd1..504ed06d46a956037eb2cb7a345866011a277281 100644
+--- a/window/src/main.rs
++++ b/window/src/main.rs
+@@ -2538,6 +2538,51 @@
+         }
+     }
+ 
++    /// Rune hides the list only at the end of a turn. A Show in that turn has to take the place of the hide, as a
++    /// focus would leave it closed.
++    #[cfg(target_os = "macos")]
++    #[test]
++    fn a_show_in_the_turn_of_a_close_opens_the_list_again() {
++        use rune_host::app::WindowRequest;
++        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++
++        let closes = std::sync::Arc::new(AtomicUsize::new(0));
++        let app = super::App::new(super::AppSpec::new("test", (560.0, 240.0), || unreachable!(), view));
++        let window = app.handle();
++        let (me, counted) = (window.clone(), closes.clone());
++        // As picker() does it.
++        let app = app.init(move || History::new(Box::new(move || {
++            counted.fetch_add(1, Relaxed);
++            me.hide();
++            super::report_closed(&me);
++        })));
++        let mut list = app.headless_runtime((560.0, 240.0), Env::default());
++        let (store, mut shown) = (Store::memory(), std::sync::Weak::new());
++        ["old", "new"].into_iter().for_each(|name| save(&store, name));
++        super::deliver(&window, ToWindow::List(store.list().unwrap(), 0), &mut shown);
++        super::deliver(&window, ToWindow::Show(Page::List { spot: None, into: 0 }), &mut shown);
++        receive_queued(&mut list);
++        list.frame(0.016);
++        press(&mut list, Key::Down);
++        assert_eq!(highlighted(&list), (1, "old"));
++        // Rune's host says this once the list is on the screen. There is none here.
++        window.shared.set_visible(true);
++        window.shared.take_window();
++
++        save(&store, "newer");
++        list.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
++        super::deliver(&window, ToWindow::List(store.list().unwrap(), 0), &mut shown);
++        super::deliver(&window, ToWindow::Show(Page::List { spot: None, into: 7 }), &mut shown);
++        assert_eq!(closes.load(Relaxed), 0);
++        // One turn of the host: all that waits, and then what that asks of the window.
++        let asked = window.shared.drain_window(&mut list, |_| ());
++
++        assert_eq!(closes.load(Relaxed), 1);
++        assert_eq!((asked.window, asked.activation), (Some(WindowRequest::Open(None)), None));
++        assert!(list.state.open);
++        assert_eq!((list.state.into, highlighted(&list)), (7, (0, "newer")));
++    }
++
+     #[test]
+     fn two_clips_with_one_time_have_their_own_rows() {
+         use std::fs;
