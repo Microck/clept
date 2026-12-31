@@ -1,0 +1,10 @@
+{
+ "mode": "full",
+ "trees": {
+  "product": "475f79f0962b457ba10d9dc627b54e301ab5db37",
+  "tests": "406121f8cd9b2d0f3cbcb7327885c87636cc74c4",
+  "no-closing": "51c38b70db6518500387f953645c01d0fc76bbe4",
+  "no-report": "2af6c23ea0f9b65a03589f59c5c6cb8e12392c5a"
+ },
+ "bench": "b862eb4f99391dd59eeb37dbcee4adcf0160a143"
+}
