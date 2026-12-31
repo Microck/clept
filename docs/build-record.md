@@ -42,7 +42,7 @@ Left on Windows: a signed build (below), Outlook, Edge, and screen readers.
 |---|---|
 | Paste on Enter | The window hides, the tray waits up to 500 ms for the window the user came from to be in front again, and sends it Ctrl+V. If another window is in front by then, the clip is only copied |
 | Deleting | Del and Shift+Backspace delete the highlighted clip, but the selected search text first, if there is any |
-| Several items | Tab or Ctrl+click marks rows and numbers them. Enter pastes them in that order. Texts are joined with line breaks, pictures go one by one, 500 ms apart |
+| Several items | Tab or Ctrl+click marks rows and numbers them. Enter pastes them in that order. Texts are joined with line breaks, pictures go one by one, 500 ms apart. If the list opens over another window or from the tray menu meanwhile, or on macOS is still open, the next one is only copied, and the rest is left out |
 | Pictures | The tray makes the previews and the window asks only for the rows in view |
 | Row buttons | The row under a moving pointer shows plain text, pin and delete. They act on that row and leave the highlight alone |
 | Delete | Asks first, with a 10 minute pause that ends when Clept restarts or the setting is switched. The setting "Ask before deleting" turns the question off |
@@ -309,6 +309,52 @@ Choices and limits:
 - **A picked clip goes on the clipboard first and moves up in the history a moment later.** A test that looks at the history has to wait for it.
 - **With the Start menu open, the window opens without the keyboard.** Windows refuses to hand it over.
 - **The first start of an unsigned build that Defender has not seen takes 6.5 to 7.6 s,** then about 0.1 s. Without Defender it takes 0.3 s. Not yet timed with a signed build.
+
+## The end of Pause on macOS, 2026-12-31
+
+macOS only counts copies, so Clept looks at them later. Until now a copy made during Pause was saved when Pause ended before that look.
+
+- **What is on the clipboard when Pause ends stays out of the history,** also when its program has not finished writing it. The next copy goes in. This is for macOS only.
+- **A copy made just before Pause is lost if Clept has not finished reading it by then.** Clept cannot tell it from a copy made during Pause.
+- **Only one thread at a time uses the pasteboard,** from the start of Clept on. Apple does not say that two may. The menu never waits for a program that takes long to hand over what it promised.
+- **If the pasteboard is in use when Pause ends, the menu says "Resuming…" with its tick on,** and copies stay out until Clept has counted. That is mostly over at once. During a stuck promise it can take as long as macOS waits for that program. Choosing "Resuming…" goes back to Pause.
+- **Not covered:** a program that raises the count again while it finishes a copy begun in Pause. Clept takes that for a new copy and saves it.
+
+Tried on one GitHub Mac with macOS 15 (run 52974311611, unranked). All tests and all nine scenarios passed, and every version broken on purpose failed as it should. In 200 rounds Clept put a clip back around the end of Pause, and in 178 the two met. It then read the next copy every time.
+
+An earlier run (52967364550) was inconclusive and lost one such copy. The cause is not known, so a rare fault is not ruled out. Not tried: a real click on the menu item in the last run, real programs, and other versions of macOS.
+
+## Putting pictures and long texts back on Windows, 2026-12-31
+
+The clipboard takes each format as a block of memory. Clept now makes the bitmap and the text inside that block, without a copy of its own beside it, and has all blocks ready before it empties the clipboard.
+
+- **When Windows has no memory for a picture or a text, Clept says so once, keeps running and leaves the clipboard as it was.** Before, the tray ended.
+- **Only the highest use of memory falls.** One to two seconds later it is the same as before.
+- **A picture of 100 million pixels takes longer:** 486 ms from Enter to the clipboard, against 249 ms before. The cause was not looked into.
+- **For short texts nobody gains time.** The differences are within the noise.
+
+| Highest memory of the tray, in MB | Before | Now |
+|---|---|---|
+| Picture 3840 x 2160, flat | 68.0 | 35.5 |
+| The same, noise | 136.4 | 103.2 |
+| The same, gray and alpha | 67.6 | 51.9 |
+| Picture of 100 million pixels, gray | 805.3 | 605.1 |
+| Text of 25 million ASCII letters | 146.7 | 79.8 |
+
+For pictures this is the growth while one is put back, as the median of 8 pairs. For the text it is the whole tray, over 30 rounds. That text was on the clipboard 85.5 ms after Enter, against 158.9 ms before.
+
+These are two unranked checks (runs 52966068510 and 52982550142), each on one GitHub machine with Windows Server 2025, of Clept against its own earlier build. Not tried: Windows 10 and 11, Arm, and a refusal for a list of files, for the PNG itself or by the clipboard. Only ASCII was timed on Windows. On Linux the new way took about 10 percent longer for dense Chinese and emoji, and up to 2.1 times as long for text that is cut inside a character.
+
+## A replaced copy on Wayland, 2026-12-31
+
+When another program copies something, the desktop cancels what Clept had put on the clipboard. The Wayland library kept those bytes until the desktop said that the number of that copy is free, which may wait for the desktop's next event. Clept now swaps them for empty data at the cancel.
+
+- **The bytes go when the last program that reads them is done.** No answer of the desktop is needed.
+- **A request that already waits is still answered,** also one behind the cancel that was read together with it. The library drops a later one, as before.
+
+Tried on one GitHub machine with Sway 1.9 (run 52958256161, unranked), with three pictures of 44 MB. In all four rounds the memory of the third fell between the two samples around its cancel, 25 ms apart, and Sway had not freed its number by the end. Both builds in that run had this change, so it shows no before and after.
+
+Not tried there: GNOME, KDE, desktops built on Smithay, the newer `ext-data-control` protocol, and a request behind a cancel. A unit test covers the last two, but was not part of that run.
 
 ## Where things live
 
