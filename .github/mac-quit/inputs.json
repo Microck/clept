@@ -1,0 +1,36 @@
+{
+ "contract": "7c42e4789c83fde070c5640d8f39e05f41c2a371d63e7edd4db9cfcfc0ff1d32",
+ "amendment": "dd4aaf2a0a4b643f31176f81721ad2697471ef930678142479f60e66d4c2c257",
+ "base_tree": "d59468f28efa171bc0bf4d862ddcb6b0bbe06f20",
+ "old_tree": "70c2decc02ad01c43dbed21daa4be40b5de7f2e0",
+ "candidate_tree": "d5e3d4230d7bc8d6f23972237778cf27f3856fb0",
+ "old": {
+  "run": 52909899400,
+  "artifact": 18308225785,
+  "zip": "b7461fec9d16592b659c34ca53d8fdf83e4444efec0d7d7e1a1e4d3bdad8c188",
+  "tar": "8912362570e360082eb24655f09c989b7fd11461a99ba5eda2ef95e31d3e9e03",
+  "files": "95aa54730ba3413a3e3f7b63ad03f07cc368fb7195b7fc6f1aa1c01534136304",
+  "program": "2795994a3871fa11e0c1bbae8d3a3705eeeed2095d74b27f0fe709a579fc2c28"
+ },
+ "until_line": 109,
+ "units": 68,
+ "tests": [
+  "a_history_in_memory_leaves_no_file",
+  "a_list_opened_elsewhere_ends_a_paste",
+  "a_picked_item_is_pasted",
+  "a_quit_in_the_turn_of_a_pick_ends_the_window",
+  "another_hotkey_can_be_recorded",
+  "copies_are_kept_and_put_back",
+  "copies_from_an_ignored_program_are_not_kept",
+  "delete_is_for_selected_search_text_first",
+  "each_of_several_items_is_pasted",
+  "losing_the_picker_during_recording_restores_the_shortcut",
+  "quick_copies_after_an_image_stay_in_order",
+  "saved_clips_prepare_a_hidden_picker_that_exits_when_unused",
+  "search_after_a_pause_picks_the_filtered_row",
+  "the_list_opens_where_the_user_types",
+  "the_prepared_picker_accepts_keys_on_first_open",
+  "the_shortcut_reopens_after_the_hidden_window_exits",
+  "the_window_ends_with_its_input"
+ ]
+}
