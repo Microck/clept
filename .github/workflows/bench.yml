@@ -68,72 +68,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  # Temporary, one machine: whether the list's process ends when a quit meets a pick. bench/README.md does not apply, nothing is timed.
-  mac-quit:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_mode == 'profile' && !inputs.desktop_build && !inputs.rivals && !inputs.verify && github.ref == 'refs/heads/perf/desktop' && github.run_attempt == 1 }}
-    permissions:
-      actions: read
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        timeout-minutes: 3
-        with:
-          # The commit before this one is the source.
-          fetch-depth: 2
-          persist-credentials: false
-      # The only step with a token, which can only read. The old program as GitHub keeps it until 2027-01-07, from run 52909899400.
-      - name: Fetch the old program, and stop when this commit was started twice
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch" --jq .total_count)
-          [ "$runs" -le 1 ] || { echo "$runs runs of this commit"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18308225785/zip" > "$RUNNER_TEMP/old.zip"
-      - run: bash .github/mac-quit/build.sh source
-        timeout-minutes: 3
-      - run: python3 -I -B .github/mac-quit/run.py old "$RUNNER_TEMP/old.zip"
-        timeout-minutes: 2
-      - run: rustup toolchain install
-        timeout-minutes: 5
-      - name: Install Blood
-        timeout-minutes: 5
-        env:
-          VERSION: 0.0.22
-          SHA256: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLo blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-macos-arm64.tar.gz"
-          echo "$SHA256  blood.tar.gz" | shasum -a 256 -c
-          mkdir -p blood
-          tar xzf blood.tar.gz -C blood
-          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
-      - run: bash .github/mac-quit/build.sh app
-        timeout-minutes: 25
-      - run: bash .github/mac-quit/build.sh clippy
-        timeout-minutes: 15
-      - run: bash .github/mac-quit/build.sh tests
-        timeout-minutes: 20
-      # From here on it presses keys.
-      - run: caffeinate -di python3 -I -B .github/mac-quit/run.py main
-        timeout-minutes: 8
-      - run: python3 -I -B .github/mac-quit/run.py clean
-        if: always()
-        timeout-minutes: 2
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        timeout-minutes: 5
-        with:
-          name: mac-quit
-          path: evidence
-          if-no-files-found: error
-          retention-days: 7
-
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -178,7 +112,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
+    if: ${{ !inputs.desktop_build }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
