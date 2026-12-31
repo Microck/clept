@@ -1,0 +1,25 @@
+diff --git a/src/mac/clipboard.rs b/src/mac/clipboard.rs
+index 56921b09e36f2466b834189256b429595e571181..bec0c9446b879705ebb80e0778837bfafec808e7 100644
+--- a/src/mac/clipboard.rs
++++ b/src/mac/clipboard.rs
+@@ -234,6 +234,20 @@ fn what_was_there_when_pause_ended_stays_out_and_the_next_copy_goes_in() {
+     copy("before");
+     assert_eq!(saved().as_deref(), Some("before"));
+ 
++    // A copy during the last try to read an empty pasteboard is for the next look.
++    own.clearContents();
++    assert!(clipboard.new_copy());
++    let tries = std::cell::Cell::new(0);
++    let late = || {
++        tries.set(tries.get() + 1);
++        if tries.get() == RETRIES {
++            copy("late");
++        }
++        Settings::default()
++    };
++    assert!(clipboard.settled(late).is_none());
++    assert_eq!(saved().as_deref(), Some("late"));
++
+     toggle();
+     copy("paused");
+     assert_eq!(saved(), None);
