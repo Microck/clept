@@ -68,6 +68,39 @@ defaults:
     shell: pwsh
 
 jobs:
+  # Temporary, unranked: the measurement of the Mac paste on the build with the V fix only, and what a normal launch does. Builds nothing.
+  paste-pilot:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && github.ref == 'refs/heads/perf/desktop' && github.run_attempt == 1 }}
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # The package of run 52834730291 and the study program of run 52858270270, as GitHub keeps them until 2027-01-06. run.sh checks both.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18274838917/zip" > "$RUNNER_TEMP/package.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18283949163/zip" > "$RUNNER_TEMP/study.zip"
+      - run: caffeinate -di bash .github/mac-paste/run.sh "$RUNNER_TEMP/package.zip" "$RUNNER_TEMP/study.zip"
+        timeout-minutes: 18
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: evidence-pilot
+          path: evidence
+          if-no-files-found: error
+          retention-days: 7
+      - if: always()
+        run: python3 -I -B .github/mac-paste/normal.py pilot evidence
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +145,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
