@@ -46,8 +46,9 @@ pub type Types = Vec<(String, Arc<Vec<u8>>)>;
 
 pub enum Command {
     Put(Types, Sender<bool>),
-    /// Ctrl+V, or Ctrl+Shift+V for a terminal.
-    Paste { terminal: bool, done: Sender<bool> },
+    /// Ctrl+V, or Ctrl+Shift+V for a terminal. X11 first waits for held keys, and then sends none when another
+    /// program than `into` is in front.
+    Paste { into: Option<String>, terminal: bool, done: Sender<bool> },
 }
 
 /// What the thread knows of the other programs, by the names their desktop files have.
@@ -90,8 +91,8 @@ impl Clipboard {
         self.ask(|done| Command::Put(types, done))
     }
 
-    pub fn paste(&self, terminal: bool) -> bool {
-        self.ask(|done| Command::Paste { terminal, done })
+    pub fn paste(&self, into: Option<String>, terminal: bool) -> bool {
+        self.ask(|done| Command::Paste { into, terminal, done })
     }
 
     fn ask(&self, command: impl FnOnce(Sender<bool>) -> Command) -> bool {
@@ -129,34 +130,47 @@ pub fn put_back(picked: Picked) {
     static PICKS: OnceLock<Sender<Picked>> = OnceLock::new();
     let picks = PICKS.get_or_init(|| {
         let (pick, picks) = channel();
-        std::thread::spawn(move || picks.into_iter().for_each(|picked| restore(picked, put, |_| paste())));
+        std::thread::spawn(move || picks.into_iter().for_each(|picked| restore(picked, put, |_, into| paste(into))));
         pick
     });
     picks.send(picked).ok();
 }
 
-fn put(clip: &Clip, plain: bool) -> Result<(), &'static str> {
+fn put(clip: Clip, plain: bool) -> Result<(), &'static str> {
     let done = desktop().clipboard.put(for_linux(clip, plain));
     if done { Ok(()) } else { Err("Clept could not put this item on the clipboard.") }
 }
 
 /// See open_list().
-static CAME_FROM: Mutex<Option<Option<String>>> = Mutex::new(None);
+pub type Target = Option<Option<String>>;
 
-pub fn came_from(program: Option<Option<String>>) {
-    *lock(&CAME_FROM) = program;
+/// The last one, and its number. That stands for it in the messages, and changes only with it.
+static CAME_FROM: Mutex<(i32, Target)> = Mutex::new((0, None));
+
+/// Answers the number.
+pub fn came_from(target: Target) -> i32 {
+    let mut last = lock(&CAME_FROM);
+    if last.1 != target {
+        *last = (last.0.wrapping_add(1), target);
+    }
+    last.0
 }
 
 /// Pastes into the program the user came from. Not when another one is in front, which would get the item
-/// instead. Where the desktop does not say which one is in front, both are None.
-fn paste() -> bool {
-    let Some(came_from) = lock(&CAME_FROM).clone() else { return false };
+/// instead, and not when the list has opened over another one or from the menu since. Where the desktop does
+/// not say which one is in front, both are None.
+fn paste(into: i32) -> bool {
+    let (number, target) = lock(&CAME_FROM).clone();
+    let Some(came_from) = target.filter(|_| number == into) else { return false };
     let desktop = desktop();
     if !within(FRONT, || desktop.clipboard.programs().active == came_from) {
         return false;
     }
-    let terminal = came_from.is_some_and(|program| programs::is_terminal(&program));
-    desktop.gnome.as_ref().map_or_else(|| desktop.clipboard.paste(terminal), |gnome| gnome.paste(terminal))
+    let terminal = came_from.as_deref().is_some_and(programs::is_terminal);
+    match &desktop.gnome {
+        Some(gnome) => gnome.paste(terminal),
+        None => desktop.clipboard.paste(came_from, terminal),
+    }
 }
 
 /// Whether a window is Clept's own, which is never where a copy comes from or a paste goes to.
@@ -185,4 +199,17 @@ pub fn read_all(pipe: OwnedFd) -> Option<Vec<u8>> {
             return None;
         }
     }
+}
+
+#[test]
+fn only_another_target_has_another_number() {
+    let editor = || Some(Some("editor".to_owned()));
+    let first = came_from(editor());
+    // The hotkey again, in the same program or in the list.
+    assert_eq!(came_from(editor()), first);
+    // From the menu, and over a program that the desktop does not name.
+    let menu = came_from(None);
+    let unknown = came_from(Some(None));
+    let again = came_from(editor());
+    assert!(![menu, unknown, again].contains(&first) && menu != unknown);
 }
