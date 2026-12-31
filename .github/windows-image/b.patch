@@ -1,0 +1,58 @@
+--- a/src/win/formats.rs
++++ b/src/win/formats.rs
+@@ -1,6 +1,7 @@
+ //! What Clept reads from the Windows clipboard and writes to it: the clipboard itself, and clips as
+ //! the formats Windows programs use.
+ 
++use std::borrow::Cow;
+ use std::ptr::null_mut;
+ 
+ use clept::preview::{PIXELS_MAX, decoder, png_size};
+@@ -52,7 +53,7 @@
+     }
+ 
+     /// Replaces everything on it. False when Windows refused some of it.
+-    pub fn replace(&self, formats: &[(u32, Vec<u8>)]) -> bool {
++    pub fn replace(&self, formats: &[(u32, Cow<'_, [u8]>)]) -> bool {
+         unsafe { EmptyClipboard() };
+         formats.iter().all(|(format, bytes)| self.write(*format, bytes))
+     }
+@@ -242,8 +243,8 @@
+     }
+ }
+ 
+-/// A clip as Windows programs expect it.
+-pub fn for_windows(clip: &Clip, plain: bool) -> Vec<(u32, Vec<u8>)> {
++/// A clip as Windows programs expect it. What needs no change is borrowed, as a picture may be big.
++pub fn for_windows(clip: &Clip, plain: bool) -> Vec<(u32, Cow<'_, [u8]>)> {
+     clip.formats
+         .iter()
+         .filter(|(name, _)| !plain || !RICH.contains(&name.as_str()))
+@@ -251,22 +252,22 @@
+         .collect()
+ }
+ 
+-fn format_for_windows(name: &str, bytes: &[u8]) -> Vec<(u32, Vec<u8>)> {
++fn format_for_windows<'a>(name: &str, bytes: &'a [u8]) -> Vec<(u32, Cow<'a, [u8]>)> {
+     // With a zero after it.
+     let utf16 = |text: &str| text16(text).into_iter().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+     match name {
+-        TEXT => vec![(CF_UNICODETEXT as u32, utf16(&String::from_utf8_lossy(bytes)))],
++        TEXT => vec![(CF_UNICODETEXT as u32, utf16(&String::from_utf8_lossy(bytes)).into())],
+         FILES => {
+             // The head, then each path with a zero after it, then one more zero.
+             let head = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: 1, ..Default::default() };
+             let mut out = unsafe { bytes_of(&head) };
+             out.extend(utf16(&String::from_utf8_lossy(bytes).replace('\n', "\0")));
+             out.extend([0; 2]);
+-            vec![(CF_HDROP as u32, out)]
++            vec![(CF_HDROP as u32, out.into())]
+         }
+         // Many programs still read only the old bitmap.
+-        PNG => std::iter::once((named("PNG"), bytes.to_vec())).chain(bitmap(bytes).map(|dib| (CF_DIB as u32, dib))).collect(),
+-        rich => vec![(named(rich), bytes.to_vec())],
++        PNG => std::iter::once((named("PNG"), bytes.into())).chain(bitmap(bytes).map(|dib| (CF_DIB as u32, dib.into()))).collect(),
++        rich => vec![(named(rich), bytes.into())],
+     }
+ }
+ 

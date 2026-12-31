@@ -68,6 +68,48 @@ defaults:
     shell: pwsh
 
 jobs:
+  # Temporary: one run of .github/windows-image, which says what a big picture costs Clept when it is put back.
+  # Not to be run again, whatever comes out.
+  windows-image:
+    if: ${{ inputs.desktop_mode == 'profile' && !inputs.desktop_build && !inputs.rivals && !inputs.verify && github.ref == 'refs/heads/perf/desktop' && github.run_attempt == 1 }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          VERSION: 0.0.22
+          SHA256: 52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff
+        run: |
+          cd "$(cygpath -u "$RUNNER_TEMP")"
+          curl -fsSLo blood.zip "https://github.com/anomalyco/blood/releases/download/v$VERSION/blood-$VERSION-windows-x86_64.zip"
+          echo "$SHA256  blood.zip" | sha256sum -c
+          pwsh -NoProfile -Command "Expand-Archive -Force -Path blood.zip -DestinationPath blood"
+          cygpath -w "$PWD/blood/bin" >> "$GITHUB_PATH"
+          echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+      - run: bash .github/windows-image/build.sh "$PWD/programs"
+      - run: bash .github/windows-image/run.sh "$PWD/programs" "$PWD/evidence"
+      - name: Judge
+        if: always()
+        run: python .github/windows-image/judge.py evidence | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: windows-image
+          path: |
+            evidence
+            programs/*.txt
+            programs/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
   profile:
     if: ${{ inputs.desktop_build != '' && inputs.desktop_mode == 'profile' }}
     permissions:
@@ -112,7 +154,7 @@ jobs:
       rivals: ${{ inputs.rivals }}
 
   build:
-    if: ${{ !inputs.desktop_build }}
+    if: ${{ !inputs.desktop_build && inputs.desktop_mode != 'profile' }}
     uses: ./.github/workflows/build.yml
     with:
       package_only: ${{ !inputs.verify }}
