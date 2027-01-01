@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn clept_image(bytes: *const u8, len: usize, hash: u64, bounds: *mut u64, count: usize) -> i64;
     fn clept_change(files: u64, hashes: *const u64, count: usize, what: u32) -> i64;
     fn clept_clear(files: u64) -> i64;
+    fn clept_clear_since(files: u64, since_ms: u64) -> i64;
     fn clept_rows(index: *const u8, index_len: usize, offsets: *mut u32, count: usize) -> i64;
     fn clept_search(
         index: *const u8, index_len: usize, query: *const u8, query_len: usize,
@@ -596,6 +597,11 @@ impl Store {
     /// Removes everything that is not pinned.
     pub fn clear(&self) -> Result<(), Error> {
         self.mutate(|files| check(unsafe { clept_clear(files) }))
+    }
+
+    /// Removes unpinned items copied at or after `since_ms`.
+    pub fn clear_since(&self, since_ms: u64) -> Result<(), Error> {
+        self.mutate(|files| check(unsafe { clept_clear_since(files, since_ms) }))
     }
 }
 

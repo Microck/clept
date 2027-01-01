@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use clept::ignore::CompiledIgnore;
 use clept::picker::{Page, Panel, Picker, PreviewRequest, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
 use clept::store::{Change, Clip, Error, Index, Limits, Store};
@@ -20,9 +21,22 @@ use clept::{files, key, preview};
 
 use crate::system::{self, COMPUTER, alert, ask, clipboard};
 
+/// Settings paired with their precompiled ignore rules so copies never recompile regexes.
+struct Config {
+    settings: Settings,
+    ignore: Arc<CompiledIgnore>,
+}
+
+impl Config {
+    fn new(settings: Settings) -> Self {
+        let ignore = Arc::new(CompiledIgnore::from_settings(&settings));
+        Self { settings, ignore }
+    }
+}
+
 /// Settings and history, both in here.
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
+static SETTINGS: Mutex<Option<Config>> = Mutex::new(None);
 static HISTORY: Mutex<History> = Mutex::new(History {
     store: None, queue: VecDeque::new(), pending: 0, bytes: 0, closed: false,
 });
@@ -102,16 +116,20 @@ pub fn finish() {
 }
 
 pub fn settings() -> Settings {
-    lock(&SETTINGS).clone().expect("start loads them first")
+    lock(&SETTINGS).as_ref().expect("start loads them first").settings.clone()
 }
 
 fn limits() -> Limits {
-    lock(&SETTINGS).as_ref().expect("start loads them first").limits()
+    lock(&SETTINGS).as_ref().expect("start loads them first").settings.limits()
+}
+
+fn ignore() -> Arc<CompiledIgnore> {
+    lock(&SETTINGS).as_ref().expect("start loads them first").ignore.clone()
 }
 
 /// The hotkey needs one bit, without copying the list of ignored programs.
 pub fn at_cursor() -> bool {
-    lock(&SETTINGS).as_ref().expect("start loads them first").at_cursor
+    lock(&SETTINGS).as_ref().expect("start loads them first").settings.at_cursor
 }
 
 /// Clept's own. The settings and the history are in it.
@@ -159,7 +177,7 @@ pub fn start(local_data: Option<PathBuf>) -> Option<bool> {
         return None;
     }
     lock(&HISTORY).store = Some(store.into());
-    *lock(&SETTINGS) = Some(settings);
+    *lock(&SETTINGS) = Some(Config::new(settings));
     std::thread::spawn(write_history);
     std::thread::spawn(make_previews);
     Some(first_run)
@@ -569,10 +587,11 @@ pub fn change_settings(new: Settings) {
 }
 
 fn save_settings(new: Settings, replacement: Option<Store>) -> std::io::Result<()> {
+    let config = Config::new(new);
     // Keep copies on their original side of a switch to or from memory-only mode.
     let switch = replacement.map(|store| (written(), store));
-    new.save(&settings_file())?;
-    *lock(&SETTINGS) = Some(new);
+    config.settings.save(&settings_file())?;
+    *lock(&SETTINGS) = Some(config);
     if let Some((mut history, store)) = switch {
         history.store = Some(store.into());
     }
@@ -603,13 +622,25 @@ pub fn records_hotkey() -> bool {
     recording
 }
 
-pub fn clear() {
-    if ask("Delete everything in the history except pinned items?") {
-        match store().clear() {
+const RECENT_MS: u64 = 15 * 60 * 1000;
+
+fn clear_with(question: &str, run: impl FnOnce(&Store) -> Result<(), Error>) {
+    if ask(question) {
+        match run(&store()) {
             Ok(()) => refresh_list(),
             Err(why) => alert(&format!("Clept could not delete the history.\n\n{why:?}")),
         }
     }
+}
+
+pub fn clear() {
+    clear_with("Delete everything in the history except pinned items?", Store::clear);
+}
+
+pub fn clear_recent() {
+    clear_with("Delete items copied in the last 15 minutes, except pinned items?", |store| {
+        store.clear_since(now().saturating_sub(RECENT_MS))
+    });
 }
 
 // ---- the clipboard's thread --------------------------------------------------------
@@ -642,6 +673,9 @@ fn now() -> u64 {
 /// history lock. Queue only copies that have already passed the privacy checks.
 pub fn save(clip: Clip) {
     if clip.formats.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > ITEM_MAX {
+        return;
+    }
+    if ignore().ignores_clip(&clip) {
         return;
     }
     let bytes = clip.text.capacity() + clip.formats.iter().map(|(_, bytes)| bytes.capacity()).sum::<usize>();

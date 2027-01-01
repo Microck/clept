@@ -350,17 +350,24 @@ fn keep_others(index: [u8], move next: std.bytes.Bytes, limits: Limits) needs { 
 }
 
 @derive(Copy)
-pub enum Change { Remove, Pin, Unpin, Clear }
+pub enum Change { Remove, Pin, Unpin, Clear, ClearSince(u64) }
 
-/// Update the whole selection under one lock and write the index once. Clear skips pins.
+/// Update the whole selection under one lock and write the index once. Clear and ClearSince skip pins.
 /// A file that cannot be changed keeps its row without stopping the others.
 pub fn change(hashes: [u64], what: Change) needs { Files } fails { Failed, Missing } {
-    let clear = what is .Clear
-    if !clear && hashes.is_empty() { return }
-    let pending: Set<u64> = Set.with_capacity(hashes.len())
-    for hash in hashes { let _ = pending.insert(hash) }
+    let since: Option<u64> = match what {
+        .Clear => .Some(0)
+        .ClearSince(cutoff) => .Some(cutoff)
+        _ => .None
+    }
+    let bulk = since.is_some()
+    if !bulk && hashes.is_empty() { return }
+    let pending: Set<u64> = Set.with_capacity(if bulk { 0 } else { hashes.len() })
+    if !bulk {
+        for hash in hashes { let _ = pending.insert(hash) }
+    }
     let index = load()?
-    let remove = clear || what is .Remove
+    let remove = bulk || what is .Remove
     let pin = what is .Pin
     let count = std.bytes.load_u32_le(index, 4)
     let changed = false
@@ -368,10 +375,10 @@ pub fn change(hashes: [u64], what: Change) needs { Files } fails { Failed, Missi
     let from = INDEX_HEAD
     let end = INDEX_HEAD
     let at = INDEX_HEAD
-    while at < index.len() && (clear || !pending.is_empty()) {
+    while at < index.len() && (bulk || !pending.is_empty()) {
         let row = row_at(index, at)
         at = row.end
-        let selected = if clear { !row.pinned } else { pending.remove(row.hash) }
+        let selected = if since is .Some(cutoff) { !row.pinned && row.time >= cutoff } else { pending.remove(row.hash) }
         if !selected || (!remove && row.pinned == pin) { continue }
         let done = if remove {
             try Files.remove(name_of(row))
@@ -402,6 +409,13 @@ pub fn change(hashes: [u64], what: Change) needs { Files } fails { Failed, Missi
     if changed { write_index(move index, count.to_u64())? }
     if stuck is .Some(why) { fail why }
     if !pending.is_empty() { fail Missing { hash: pending.items()[0] } }
+}
+
+/// Remove every unpinned clip copied at or after `since_ms`.
+pub fn clear_since(since_ms: u64) needs { Files } fails { Failed } {
+    try {
+        change([], .ClearSince(since_ms))?
+    } catch { Missing { .. } => {}, _ => ? }
 }
 
 pub fn find_clip(hash: u64) -> str needs { Files } fails { Failed, Missing } {

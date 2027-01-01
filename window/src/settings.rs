@@ -25,6 +25,8 @@ const GAP: f32 = 16.0;
 const UNDER: f32 = 24.0;
 /// The line under the private copies.
 const HINT: f32 = 24.0;
+/// The two-line note under skip secrets.
+const SECRETS_HINT: f32 = 40.0;
 const LINK_EDGE: f32 = 6.0;
 const TITLE: TextStyle = TextStyle::new(12.0, 600.0).lh(20.0);
 const NUMBERS: TextStyle = TEXT.features("'tnum' 1");
@@ -51,6 +53,7 @@ enum Setting {
     MemoryOnly,
     DeleteFromDisk,
     SkipPrivate,
+    SkipSecrets,
     IgnorePrograms,
     /// Its place in History::programs.
     Program(usize),
@@ -82,6 +85,7 @@ impl Setting {
             Setting::AskDelete => Some(&mut settings.ask_delete),
             Setting::MemoryOnly => Some(&mut settings.memory_only),
             Setting::SkipPrivate => Some(&mut settings.skip_private),
+            Setting::SkipSecrets => Some(&mut settings.skip_secrets),
             Setting::IgnorePrograms => Some(&mut settings.ignore_programs),
             _ => None,
         }
@@ -217,7 +221,7 @@ impl History {
         use Setting::*;
         let alone = [
             Hotkey, ResetHotkey, AtCursor, Paste, Stripes, AskDelete, ResetSize, Items, Megabytes, Days, MemoryOnly,
-            DeleteFromDisk, SkipPrivate, IgnorePrograms, OpenFile,
+            DeleteFromDisk, SkipPrivate, SkipSecrets, IgnorePrograms, OpenFile,
         ];
         alone.into_iter().chain((0..self.programs.len()).map(Program))
     }
@@ -481,6 +485,18 @@ fn privacy(s: &History, c: &Colours) -> El {
     let privacy = privacy
         .child(switch(Setting::SkipPrivate, "Skip private copies", s.panel.settings.skip_private, c))
         .child(row().h(HINT).px(10.0).child(note("Password managers can mark a copy as private.", c.quiet)))
+        .child(switch(Setting::SkipSecrets, "Skip secrets", s.panel.settings.skip_secrets, c))
+        .child(
+            row()
+                .h(SECRETS_HINT)
+                .w_full()
+                .px(10.0)
+                .child(
+                    note("Skips API keys, tokens, and private keys. Add ignore-regex lines in settings.txt.", c.quiet)
+                        .wrap()
+                        .grow(1.0),
+                ),
+        )
         .child(switch(Setting::IgnorePrograms, "Ignore some programs", s.panel.settings.ignore_programs, c));
     if s.panel.settings.ignore_programs { privacy.child(programs(s, c)) } else { privacy }
 }
@@ -488,7 +504,7 @@ fn privacy(s: &History, c: &Colours) -> El {
 /// The programs to choose from, in a box that ends where the other column does, so the window keeps
 /// its size.
 fn programs(s: &History, c: &Colours) -> El {
-    let mut height = 228.0;
+    let mut height = 228.0 - ROW - SECRETS_HINT;
     if hotkey_needs_line(s) {
         height += UNDER;
     }

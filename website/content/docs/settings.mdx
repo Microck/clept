@@ -20,8 +20,10 @@ To open the settings window, press `Ctrl+,` (`Cmd+,` on macOS) in the list, choo
 | **Age** | `days` | `1`, `7`, `30`, `90`, `365` days | `30` |
 | **Save nothing to disk** | `memory-only` | `on`, `off` | `off` |
 | **Skip private copies** | `skip-private` | `on`, `off` | `on` |
+| **Skip secrets** | `skip-secrets` | `on`, `off` | `off` |
 | **Ignore some programs** | `ignore-programs` | `on`, `off` | `off` |
 | Ignored program lines | `ignore` | One line per program (`ignore <id>` or `ignore <id>: <display name>`) | none |
+| Ignored regex lines | `ignore-regex` | One non-empty regular expression per line (`ignore-regex <pattern>`) | none |
 
 ### Shortcut
 
@@ -66,7 +68,11 @@ days 30
 ignore-programs off
 ```
 
-Each ignored program adds a line such as `ignore ms-teams: Microsoft Teams` (executable stem without `.exe` on Windows), `ignore com.apple.TextEdit: TextEdit` (bundle ID on macOS), or `ignore org.xfce.mousepad: Mousepad` (desktop app ID or X11 window class on Linux), optionally followed by `: ` and a display name.
+Optional lines after `ignore-programs` configure `skip-secrets on|off`, ignored programs, and custom regex rules:
+
+- `skip-secrets on` enables the built-in credential detector (defaults to `off` if omitted).
+- Each ignored program adds a line such as `ignore ms-teams: Microsoft Teams` (executable stem without `.exe` on Windows), `ignore com.apple.TextEdit: TextEdit` (bundle ID on macOS), or `ignore org.xfce.mousepad: Mousepad` (desktop app ID or X11 window class on Linux), optionally followed by `: ` and a display name.
+- Each `ignore-regex <pattern>` line skips copied text matching that regular expression. Empty patterns, invalid syntax, or duplicate `skip-secrets` lines are rejected.
 
 Clept reads `settings.txt` only when it starts. If a line is wrong or missing, Clept names it and does not start. A guess could save something to disk that you wanted kept off it.
 

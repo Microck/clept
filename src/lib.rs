@@ -10,6 +10,7 @@ use mac as system;
 mod tray;
 
 pub mod files;
+pub mod ignore;
 #[cfg(windows)]
 pub mod key;
 #[cfg(target_os = "macos")]

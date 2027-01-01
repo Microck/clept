@@ -186,6 +186,7 @@ fn obey(wish: Wish) {
         Wish::Settings => tray::show_settings(),
         Wish::Pause => _ = PAUSED.fetch_not(Relaxed),
         Wish::SkipNext => _ = SKIP_NEXT.fetch_not(Relaxed),
+        Wish::ClearRecent => tray::clear_recent(),
         Wish::Clear => tray::clear(),
         Wish::SignIn => {
             if let Err(why) = programs::toggle_sign_in() {

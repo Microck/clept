@@ -121,6 +121,7 @@ dependencies = [
  "objc2-security",
  "objc2-service-management",
  "png",
+ "regex-lite",
  "rune-dbus",
  "wayland-client",
  "wayland-protocols",
@@ -598,6 +599,12 @@ name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "rune"
