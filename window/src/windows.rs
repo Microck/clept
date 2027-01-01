@@ -237,7 +237,14 @@ fn handle_fast_show(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     if rect[2] != state.rect[2] || rect[3] != state.rect[3] {
         return;
     }
-    let moved = rect[0] != state.rect[0] || rect[1] != state.rect[1];
+    let mut current = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut current) } == 0 {
+        return;
+    }
+    if current.right - current.left != rect[2] || current.bottom - current.top != rect[3] {
+        return;
+    }
+    let moved = current.left != rect[0] || current.top != rect[1];
     let mut flags = SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOREDRAW | SWP_NOACTIVATE;
     if !moved {
         flags |= SWP_NOMOVE;
