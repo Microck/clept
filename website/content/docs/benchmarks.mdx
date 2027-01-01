@@ -1,27 +1,27 @@
 ---
 title: Benchmarks
-description: Results of a Clept development build and five other clipboard tools on Windows, macOS, and Linux, with the setup of every tool.
+description: Measured latency, memory, and package size for Clept and five clipboard tools on Windows, macOS, and Linux.
 ---
 
-These tables hold the same results as the [benchmark page](/benchmarks/), where you can sort them and <a href="/benchmarks/benchmark-results.json" download>download every trial</a>. They come from a development build, commit [5fbedce](https://github.com/Microck/clept/tree/5fbedcea80cde92445d6db97845f47602ed8840f), which is not a release.
+These tables match the [benchmark page](/benchmarks/), which adds sorting and the raw <a href="/benchmarks/benchmark-results.json" download>benchmark-results.json</a> trial file. All Clept rows come from development commit <BenchmarkCommit />, not a tagged release.
 
-The lowest value of each column is bold. All runs used virtual machines of GitHub Actions without a graphics card of their own. Ropy and ClipboardX draw with the graphics card on a normal PC, so these times do not show that Clept is faster than either of them there. The benchmark page lists the other [limits](/benchmarks/#limits).
+The lowest value in each column is bold. Runs used GitHub Actions VMs without a graphics card. Ropy and ClipboardX draw with the GPU on a normal PC, so these times do not show that Clept is faster than either there. See [limits](/benchmarks/#limits) for full scope notes.
 
-## What each column means
+## Columns
 
 | Column | Measurement |
 | --- | --- |
-| Later presses | From the shortcut until the list is drawn, the median of presses 2 to 21 |
-| First press | Press 1, about 260 seconds after the tool restarts |
-| Search | From the last key of a search until its result is drawn, the median of 11 |
-| Idle memory | The median of 12 samples after 180 idle seconds |
-| After use | The median of 6 samples, 20 seconds after the searches |
-| Download | The file that a user downloads |
-| Installed | Every file of the installed program before its first start |
+| Later presses | Shortcut to drawn list, median of presses 2 to 21 |
+| First press | Press 1, about 260 seconds after restart |
+| Search | Last keystroke to drawn result, median of 11 |
+| Idle memory | Median of 12 samples after 180 idle seconds |
+| After use | Median of 6 samples, 20 seconds after search |
+| Download | Package file size |
+| Installed | Total installed files before first start |
 
-A list counts as drawn at the first frame with 90% of the finished picture and 90% of its detail, such as the edges of letters.
+A list counts as drawn on the first frame reaching 90% of the final image and 90% of its text edge detail.
 
-Memory covers all processes of a tool. It is the private working set on Windows, the physical footprint on macOS, and the private resident pages on Linux, so compare it only within one system.
+Memory sums all processes of a tool: private working set on Windows, physical footprint on macOS, and private resident pages on Linux. Compare memory only within one OS.
 
 ## Windows x64
 
@@ -35,7 +35,7 @@ Memory covers all processes of a tool. It is the private working set on Windows,
 
 ## macOS ARM64
 
-Clept ran alone on a new virtual machine here, while the stored rivals ran one after another on theirs, with Ropy last. The first press was therefore not measured under equal conditions.
+Clept ran first on a fresh VM while stored rivals ran sequentially with Ropy last, so press 1 did not run under equal warm-up conditions.
 
 ### macOS ARM64, 500 clips
 
@@ -67,17 +67,17 @@ CopyQ and ClipboardX have no Linux ARM64 build in the measured releases.
 
 <BenchmarkTable id="linux-arm64-9000" />
 
-## Settings that differ from the defaults
+## Non-default settings
 
-Every history limit was raised only as far as the clips needed.
+Each tool's history limit was raised only enough to hold the test clips.
 
 | Tool | Changes |
 | --- | --- |
-| Clept | The size limit is 2,000 MB instead of 200. The settings file exists before the first start, so the first-start window does not open. |
-| ClipboardX | It does not update by itself and starts with `--silent`. On Linux it opens in the centre and hides when it loses focus. |
-| CopyQ | It has no shortcut by default, so its command to show the window gets one. It no longer hides its window from screen recorders, and it exits before the measurement because it saves new clips only every five minutes. On macOS it checks the clipboard every 100 ms. |
-| Ditto | `SaveClipDelay` is 0 instead of 500, because it would skip copies 300 ms apart. It shows no message at the start and does not check for updates. |
-| EcoPaste | None on Windows and Linux. On macOS its copy command uses `Ctrl+Shift+C`. |
-| Ropy | It does not check for updates. |
+| Clept | Size limit raised from 200 MB to 2,000 MB. Pre-created `settings.txt` so the first-start window does not open. |
+| ClipboardX | Auto-updates disabled, started with `--silent`. Centered and auto-hidden on focus loss on Linux. |
+| CopyQ | Global shortcut assigned, screen-capture hiding disabled, exited before measurement because it flushes clips every 5 minutes. Clipboard poll set to 100 ms on macOS. |
+| Ditto | `SaveClipDelay` set to 0 (default 500 ms skips clips 300 ms apart). Startup message and update checks disabled. |
+| EcoPaste | Defaults on Windows and Linux; copy shortcut set to `Ctrl+Shift+C` on macOS. |
+| Ropy | Update checks disabled. |
 
-The exact settings, downloads, and checksums are in [windows/tools.json](https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/windows/tools.json) and [desktop/tools.json](https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/desktop/tools.json). [bench/README.md](https://github.com/Microck/clept/blob/9d995a87e69bb9f2bc19164bbf333697b434eb65/bench/README.md) describes the whole procedure.
+<BenchmarkSources />

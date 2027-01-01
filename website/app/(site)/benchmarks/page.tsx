@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { MeasurementTables, SpeedRace } from '@/components/site/benchmark-explorer';
 import { NotComparedTable, OutcomeTable } from '@/components/site/benchmark-tables';
 import { PageHeader, Paragraphs, Points, RelatedLinks, Rich } from '@/components/site/primitives';
-import { COMPARED, RESULTS_URL } from '@/lib/site/benchmarks';
+import { COMPARED, NOT_COMPARED, RESULTS_URL } from '@/lib/site/benchmarks';
 import { BENCHMARKS } from '@/lib/site/copy';
 
 export const metadata: Metadata = { title: BENCHMARKS.title, description: BENCHMARKS.description };
@@ -32,16 +32,18 @@ export default function BenchmarksPage() {
         <Paragraphs texts={BENCHMARKS.tables} className="docs-note" />
       </section>
 
-      <section id="not-compared">
-        <h2>Not compared</h2>
-        <p>
-          <Rich>{BENCHMARKS.notCompared}</Rich>
-        </p>
-        <NotComparedTable />
-      </section>
+      {NOT_COMPARED.length > 0 ? (
+        <section id="not-compared">
+          <h2>Not compared</h2>
+          <p>
+            <Rich>{BENCHMARKS.notCompared}</Rich>
+          </p>
+          <NotComparedTable />
+        </section>
+      ) : null}
 
       <section id="limits">
-        <h2>Limits of these numbers</h2>
+        <h2>Limits</h2>
         <Points points={BENCHMARKS.limits} />
       </section>
 
@@ -60,7 +62,7 @@ export default function BenchmarksPage() {
         <h2>Data and sources</h2>
         <p>
           <a href={RESULTS_URL} download>
-            Download benchmark-results.json
+            benchmark-results.json
           </a>
           <Rich>{BENCHMARKS.data}</Rich>
         </p>
@@ -70,7 +72,7 @@ export default function BenchmarksPage() {
       <RelatedLinks
         links={[
           { href: '/docs/benchmarks/', label: 'Read the benchmark reference' },
-          { href: '/speed/', label: 'See the times on real computers' },
+          { href: '/speed/', label: 'See real-hardware Windows measurements' },
           { href: '/install/', label: 'Install Clept' },
         ]}
       />

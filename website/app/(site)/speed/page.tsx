@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { PageHeader, Paragraphs, Points, RelatedLinks, Rich } from '@/components/site/primitives';
-import { GithubRivalsTable, MemoryTable, TimesTable } from '@/components/site/tables';
+import { MemoryTable, TimesTable } from '@/components/site/tables';
 import { SPEED } from '@/lib/site/copy';
 
 export const metadata: Metadata = { title: SPEED.title, description: SPEED.description };
@@ -28,15 +28,6 @@ export default function SpeedPage() {
         <Paragraphs texts={SPEED.memoryNotes} className="docs-note" />
       </section>
 
-      <section id="rivals">
-        <h2>Comparison on GitHub runners (software rendering)</h2>
-        <p>
-          <Rich>{SPEED.rivals}</Rich>
-        </p>
-        <GithubRivalsTable />
-        <Paragraphs texts={SPEED.rivalsNotes} className="docs-note" />
-      </section>
-
       <section id="method">
         <h2>How it was measured</h2>
         <Points points={SPEED.method} />
@@ -44,9 +35,9 @@ export default function SpeedPage() {
 
       <RelatedLinks
         links={[
-          { href: '/benchmarks/', label: 'Compare Clept with other clipboard tools' },
+          { href: '/benchmarks/', label: 'Compare Clept with five clipboard tools' },
           { href: '/install/', label: 'Install Clept' },
-          { href: '/docs/troubleshooting/', label: 'What to do when something is slow or fails' },
+          { href: '/docs/troubleshooting/', label: 'Troubleshooting' },
         ]}
       />
     </article>

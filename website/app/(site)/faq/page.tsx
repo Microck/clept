@@ -1,6 +1,6 @@
-import { ChevronDown } from 'lucide-react';
 import type { Metadata } from 'next';
-import { PageHeader, Paragraphs, RelatedLinks } from '@/components/site/primitives';
+import { FaqAccordion } from '@/components/site/client-primitives';
+import { PageHeader, RelatedLinks } from '@/components/site/primitives';
 import { FAQ } from '@/lib/site/copy';
 
 export const metadata: Metadata = { title: FAQ.title, description: FAQ.description };
@@ -10,27 +10,13 @@ export default function FaqPage() {
     <article className="article">
       <PageHeader {...FAQ} />
 
-      {FAQ.categories.map(({ id, title, items }) => (
-        <section key={id} id={id}>
-          <h2>{title}</h2>
-          <div>
-            {items.map(({ question, answer }) => (
-              <details key={question} className="faq-item">
-                <summary>
-                  {question}
-                  <ChevronDown size={15} aria-hidden="true" />
-                </summary>
-                <Paragraphs texts={answer} />
-              </details>
-            ))}
-          </div>
-        </section>
-      ))}
+      <FaqAccordion categories={FAQ.categories} />
 
       <RelatedLinks
         links={[
-          { href: '/docs/troubleshooting/', label: 'Fix a problem' },
-          { href: '/docs/', label: 'Read the docs' },
+          { href: '/install/', label: 'Install Clept on Windows, macOS, or Linux' },
+          { href: '/benchmarks/', label: 'Inspect benchmark methodology and numbers' },
+          { href: '/docs/', label: 'Browse the full documentation' },
         ]}
       />
     </article>

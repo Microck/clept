@@ -3,8 +3,8 @@
 @import 'fumadocs-ui/css/preset.css';
 
 /*
- * The docs. The colours are those of docs/design/palette.md: #02787d on light, its lighter tint
- * #5dcbd1 on dark. Three steps of grey keep the page, the sidebar and the code apart.
+ * Docs theme matching enquadre.micr.dev in Clept's palette (docs/design/palette.md):
+ * #02787d on light, #5dcbd1 on dark.
  */
 @theme {
   --color-fd-background: #faf9fa;
@@ -42,12 +42,52 @@
   background-color: color-mix(in oklab, var(--color-fd-primary) 30%, transparent);
 }
 
+.prose {
+  --tw-prose-body: color-mix(in oklab, var(--color-fd-foreground) 85%, transparent);
+  --tw-prose-headings: color-mix(in oklab, var(--color-fd-foreground) 85%, transparent);
+  --tw-prose-links: var(--color-fd-primary);
+  --tw-prose-code: var(--color-fd-primary);
+}
+
+.prose :where(code):not(:where([class~='not-prose'], [class~='not-prose'] *)) {
+  border: none;
+  background-color: color-mix(in oklab, var(--color-fd-primary) 10%, transparent);
+}
+
+#nd-sidebar {
+  background-color: var(--color-fd-card);
+  border-color: var(--color-fd-border);
+}
+
+@layer utilities {
+  button[data-search-full] {
+    background-color: var(--color-fd-background);
+  }
+
+  figure.shiki {
+    background-color: var(--color-fd-card);
+  }
+}
+
 html {
   scrollbar-gutter: stable;
 }
 
-/* The search dialog hides the scroll bar, whose place stays reserved above. */
 html > body[data-scroll-locked] {
   margin-right: 0px !important;
   --removed-body-scroll-bar-size: 0px !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  a,
+  button {
+    transition:
+      color 150ms cubic-bezier(0.175, 0.885, 0.32, 1.1),
+      background-color 150ms cubic-bezier(0.175, 0.885, 0.32, 1.1);
+  }
+}
+
+[data-search-full] kbd:first-child {
+  min-inline-size: 3.2em;
+  text-align: start;
 }

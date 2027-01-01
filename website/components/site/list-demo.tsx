@@ -165,13 +165,13 @@ export function ListDemo() {
       </div>
 
       {open ? (
-        <div className="ld-list" role="group" aria-label="Clept's list, a demo">
+        <div className="ld-list" role="group" aria-label="Clept clipboard list demo">
           <div className="ld-field">
             <input
               ref={search}
               value={query}
               placeholder="Search"
-              aria-label="Search the made-up clips"
+              aria-label="Search demo clips"
               aria-description="Arrow keys choose, Enter pastes, Tab marks, Escape closes the list"
               role="combobox"
               aria-expanded="true"
@@ -275,7 +275,7 @@ export function ListDemo() {
                   <strong>{panel.ids.length === 1 ? 'Delete this item?' : `Delete ${panel.ids.length} items?`}</strong>
                   <label>
                     <input type="checkbox" checked={pause} onChange={() => setPause(!pause)} />
-                    Don’t ask again for 10 minutes
+                    Don't ask again for 10 minutes
                   </label>
                   <div className="ld-answers">
                     <button type="button" onClick={() => setPanel(null)}>

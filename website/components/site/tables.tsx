@@ -1,6 +1,5 @@
-import { GITHUB_RIVALS, MEMORY, TIMES } from '@/lib/site/measurements';
+import { MEMORY, TIMES } from '@/lib/site/measurements';
 
-/** The short one has only the usual time and the usual number of items. */
 export function TimesTable({ short = false }: { short?: boolean }) {
   return (
     <div className="table-scroll">
@@ -9,8 +8,8 @@ export function TimesTable({ short = false }: { short?: boolean }) {
           <tr>
             <th>Computer</th>
             <th className="num">Items</th>
-            <th className="num">Typical</th>
-            <th className="num">95 of 100 within</th>
+            <th className="num">Median</th>
+            <th className="num">95th percentile</th>
             {short ? null : <th className="num">Slowest</th>}
           </tr>
         </thead>
@@ -51,43 +50,6 @@ export function MemoryTable() {
               <td className="num">{few} MB</td>
               <td className="num">{many} MB</td>
               <td className="num">{idle} MB</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-export function GithubRivalsTable() {
-  return (
-    <div className="table-scroll">
-      <table className="docs-reference-table">
-        <thead>
-          <tr>
-            <th>Tool</th>
-            <th>Version</th>
-            <th className="num">First press, ms</th>
-            <th className="num">Later presses, ms</th>
-            <th className="num">Search, ms</th>
-            <th className="num">Idle, MiB</th>
-            <th className="num">After use, MiB</th>
-            <th className="num">Download, MB</th>
-            <th className="num">Installed, MB</th>
-          </tr>
-        </thead>
-        <tbody>
-          {GITHUB_RIVALS.map((row) => (
-            <tr key={row.tool}>
-              <td>{row.tool === 'Clept' ? <strong>{row.tool}</strong> : row.tool}</td>
-              <td>{row.version}</td>
-              <td className="num">{row.firstMs}</td>
-              <td className="num">{row.laterMs}</td>
-              <td className="num">{row.searchMs}</td>
-              <td className="num">{row.idleMiB}</td>
-              <td className="num">{row.usedMiB}</td>
-              <td className="num">{row.downloadMB}</td>
-              <td className="num">{row.installedMB}</td>
             </tr>
           ))}
         </tbody>

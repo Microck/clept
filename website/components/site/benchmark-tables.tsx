@@ -1,6 +1,6 @@
 import { formatMetric, lowest, METRIC_NAMES, PLATFORM_NAMES, SIZE_METRICS, SPEED_METRICS } from '@/lib/site/benchmark-format';
 import { SmartLink } from './primitives';
-import { COMPARED, NOT_COMPARED, OUTCOMES } from '@/lib/site/benchmarks';
+import { COMMIT, COMPARED, NOT_COMPARED, OUTCOMES, SOURCES } from '@/lib/site/benchmarks';
 
 const METRICS = [...SPEED_METRICS, ...SIZE_METRICS];
 
@@ -103,5 +103,22 @@ export function BenchmarkTable({ id }: { id: string }) {
         </table>
       </div>
     </>
+  );
+}
+
+/** Commit link for docs/benchmarks.mdx so it stays synced with benchmark-results.json. */
+export function BenchmarkCommit() {
+  return <SmartLink href={SOURCES.clept}>{COMMIT}</SmartLink>;
+}
+
+/** Baseline and harness links for docs/benchmarks.mdx. */
+export function BenchmarkSources() {
+  return (
+    <p>
+      Settings, downloads, and checksums live in{' '}
+      <SmartLink href={SOURCES.windows_tools}>windows/tools.json</SmartLink> and{' '}
+      <SmartLink href={SOURCES.desktop_tools}>desktop/tools.json</SmartLink>.{' '}
+      <SmartLink href={SOURCES.method}>bench/README.md</SmartLink> documents the full harness.
+    </p>
   );
 }
