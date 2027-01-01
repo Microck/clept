@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+PackageIdentifier: Microck.Clept
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: Microck
+PublisherUrl: https://github.com/Microck
+PublisherSupportUrl: https://github.com/Microck/clept/issues
+PackageName: Clept
+PackageUrl: https://clept.micr.dev
+License: AGPL-3.0-only
+LicenseUrl: https://github.com/Microck/clept/blob/v@VERSION@/LICENSE
+ShortDescription: Small, fast clipboard history that stays encrypted on your computer
+Moniker: clept
+Tags:
+  - clipboard
+  - clipboard-history
+  - clipboard-manager
+  - encrypted
+  - history
+  - productivity
+ReleaseNotesUrl: https://github.com/Microck/clept/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

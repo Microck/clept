@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+PackageIdentifier: Microck.Clept
+PackageVersion: @VERSION@
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.0.0
+InstallerType: nullsoft
+Scope: user
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-windows-x64-Setup.exe
+    InstallerSha256: @SHA256_WINDOWS_X64_SETUP@
+  - Architecture: arm64
+    InstallerUrl: https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-windows-arm64-Setup.exe
+    InstallerSha256: @SHA256_WINDOWS_ARM64_SETUP@
+ManifestType: installer
+ManifestVersion: 1.9.0

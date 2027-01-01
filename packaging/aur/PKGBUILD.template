@@ -1,0 +1,41 @@
+# Maintainer: Microck <https://github.com/Microck>
+pkgname=clept-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Small, fast clipboard history that stays encrypted on your computer'
+arch=('x86_64' 'aarch64')
+url='https://clept.micr.dev'
+license=('AGPL-3.0-only')
+depends=('glibc' 'libxkbcommon' 'libxkbcommon-x11')
+optdepends=(
+  'org.freedesktop.secrets: store the encryption key in the system keyring (GNOME Keyring, KWallet, KeePassXC)'
+  'gnome-shell: enable the bundled Clept GNOME Shell extension'
+)
+provides=('clept')
+conflicts=('clept')
+options=('!strip' '!debug')
+source_x86_64=("https://github.com/Microck/clept/releases/download/v${pkgver}/clept-${pkgver}-linux-x86_64.tar.xz")
+source_aarch64=("https://github.com/Microck/clept/releases/download/v${pkgver}/clept-${pkgver}-linux-aarch64.tar.xz")
+sha256sums_x86_64=('@SHA256_LINUX_X64@')
+sha256sums_aarch64=('@SHA256_LINUX_ARM64@')
+
+package() {
+  cd "${srcdir}/clept-${pkgver}-linux-${CARCH}"
+
+  install -Dm755 -t "${pkgdir}/usr/bin" bin/clept bin/clept-window
+  install -Dm644 share/icons/hicolor/scalable/apps/io.github.microck.clept.svg \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.github.microck.clept.svg"
+  install -Dm644 -t "${pkgdir}/usr/share/gnome-shell/extensions/clept@microck.github.io" \
+    share/gnome-shell/extensions/clept@microck.github.io/metadata.json \
+    share/gnome-shell/extensions/clept@microck.github.io/extension.js
+  install -Dm644 share/doc/clept/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 share/doc/clept/THIRD-PARTY-NOTICES.md \
+    "${pkgdir}/usr/share/licenses/${pkgname}/THIRD-PARTY-NOTICES.md"
+
+  # KWin grants X-KDE-Wayland-Interfaces only when Exec uses the full binary path.
+  install -Dm644 share/applications/io.github.microck.clept.desktop \
+    "${pkgdir}/usr/share/applications/io.github.microck.clept.desktop"
+  sed -i -e 's|^Exec=clept$|Exec=/usr/bin/clept|' \
+    -e 's|^Exec=clept |Exec=/usr/bin/clept |' \
+    "${pkgdir}/usr/share/applications/io.github.microck.clept.desktop"
+}

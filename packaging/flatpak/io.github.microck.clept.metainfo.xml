@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.microck.clept</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>Clept</name>
+  <summary>Small, fast clipboard history that stays encrypted on your computer</summary>
+  <developer id="io.github.microck">
+    <name>Microck</name>
+  </developer>
+  <description>
+    <p>
+      Clept keeps your clipboard history encrypted on your computer and opens where you type so you can search and paste without breaking flow.
+    </p>
+    <ul>
+      <li>Stores text, rich formatting, images, and file lists with XChaCha20-Poly1305 encryption</li>
+      <li>Keeps the encryption key in the system Secret Service keyring or runs in memory-only mode</li>
+      <li>Searches as you type, pins frequent items, and pastes multiple marked items in order</li>
+      <li>Skips private copies from password managers and makes no network connections</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.microck.clept.desktop</launchable>
+  <url type="homepage">https://clept.micr.dev</url>
+  <url type="bugtracker">https://github.com/Microck/clept/issues</url>
+  <url type="vcs-browser">https://github.com/Microck/clept</url>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>clipboard</keyword>
+    <keyword>copy</keyword>
+    <keyword>paste</keyword>
+    <keyword>history</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.2.0" date="2027-01-01" />
+  </releases>
+</component>

@@ -7,6 +7,10 @@
     "64bit": {
       "url": "https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-windows-x64-portable.zip",
       "hash": "@SHA256_WINDOWS_X64@"
+    },
+    "arm64": {
+      "url": "https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-windows-arm64-portable.zip",
+      "hash": "@SHA256_WINDOWS_ARM64@"
     }
   },
   "shortcuts": [["clept.exe", "Clept"]],
@@ -17,6 +21,9 @@
     "architecture": {
       "64bit": {
         "url": "https://github.com/Microck/clept/releases/download/v$version/clept-$version-windows-x64-portable.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/Microck/clept/releases/download/v$version/clept-$version-windows-arm64-portable.zip"
       }
     }
   }

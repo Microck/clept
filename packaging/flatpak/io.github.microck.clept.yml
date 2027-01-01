@@ -1,0 +1,55 @@
+id: io.github.microck.clept
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm18
+command: clept
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.portal.Desktop
+modules:
+  - name: clept
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm18/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm18/lib
+      env:
+        BLOOD_CC: /usr/lib/sdk/llvm18/bin/clang
+        CARGO_HOME: /run/build/clept/cargo
+    build-commands:
+      - |
+        if [ ! -f .cargo/vendor-config.toml ]; then
+          echo "Missing .cargo/vendor-config.toml; run: cargo vendor --locked vendor > .cargo/vendor-config.toml" >&2
+          exit 1
+        fi
+      - PATH="$PWD/blood:$PATH" scripts/build-core.sh
+      - cargo build --config .cargo/linux.toml --config .cargo/vendor-config.toml --release --locked --offline -p clept -p clept-window
+      - install -Dm755 -t /app/bin target/release/clept target/release/clept-window
+      - install -Dm644 packaging/linux/io.github.microck.clept.desktop /app/share/applications/io.github.microck.clept.desktop
+      - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/io.github.microck.clept.svg
+      - install -Dm644 packaging/flatpak/io.github.microck.clept.metainfo.xml /app/share/metainfo/io.github.microck.clept.metainfo.xml
+      - install -Dm644 -t /app/share/gnome-shell/extensions/clept@microck.github.io gnome/metadata.json gnome/extension.js
+      - install -Dm644 -t /app/share/doc/clept LICENSE THIRD-PARTY-NOTICES.md
+    sources:
+      - type: dir
+        path: ../..
+      - type: archive
+        only-arches:
+          - x86_64
+        dest: blood
+        strip-components: 0
+        url: https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz
+        sha256: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+      - type: archive
+        only-arches:
+          - aarch64
+        dest: blood
+        strip-components: 0
+        url: https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-arm64.tar.gz
+        sha256: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468

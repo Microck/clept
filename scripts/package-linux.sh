@@ -29,28 +29,7 @@ install -Dm644 -t "$root/share/doc/clept" LICENSE THIRD-PARTY-NOTICES.md
 
 # KWin lets a program see the windows and press keys only when its desktop file asks for that. install.sh
 # writes the full path of clept into it.
-mkdir -p "$root/share/applications"
-cat > "$root/share/applications/$id.desktop" <<END
-[Desktop Entry]
-Type=Application
-Name=Clept
-Comment=Clipboard history
-Icon=$id
-Exec=clept
-Categories=Utility;
-Keywords=clipboard;copy;paste;history;
-StartupWMClass=$id
-Actions=Settings;Quit;
-X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input,org_kde_plasma_window_management
-
-[Desktop Action Settings]
-Name=Settings
-Exec=clept settings
-
-[Desktop Action Quit]
-Name=Quit
-Exec=clept quit
-END
+install -Dm644 "packaging/linux/$id.desktop" "$root/share/applications/$id.desktop"
 
 cat > "$root/install.sh" <<'END'
 #!/bin/sh

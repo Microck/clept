@@ -2,8 +2,9 @@
 # Builds the Blood core as a static library, core/out/<target>/libclept_core.a. On Windows, run it in
 # Git Bash. docs/building.md says what it needs.
 #
-#   scripts/build-core.sh                          for this machine
-#   scripts/build-core.sh x86_64-pc-windows-msvc   for Windows, from a Mac or Linux
+#   scripts/build-core.sh                           for this machine
+#   scripts/build-core.sh x86_64-pc-windows-msvc    for Windows x64, from a Mac or Linux
+#   scripts/build-core.sh aarch64-pc-windows-msvc   for Windows ARM64, from Windows x64, a Mac, or Linux
 #
 # Blood has no static library for Windows, only a DLL. The DLL's object files are ordinary ones
 # though. So this lets Blood make them in an empty folder and archives them. Linking the DLL then
@@ -18,15 +19,17 @@ case "$(uname -sm)" in
   "Linux x86_64") host=x86_64-unknown-linux-gnu ;;
   "Linux aarch64") host=aarch64-unknown-linux-gnu ;;
   MINGW64*x86_64) host=x86_64-pc-windows-msvc ;;
+  MINGW64*aarch64|MINGW64*arm64|MINGW64*ARM64|CLANGARM64*aarch64|CLANGARM64*arm64|CLANGARM64*ARM64) host=aarch64-pc-windows-msvc ;;
   *) echo "Blood does not run on $(uname -sm)" >&2; exit 1 ;;
 esac
 target=${1:-$host}
 out=out/$target
 mkdir -p "$out"
 
-if [ "$target" != x86_64-pc-windows-msvc ]; then
-  exec blood build clept --emit staticlib --target "$target" -o "$out/libclept_core.a"
-fi
+case "$target" in
+  *-windows-msvc) ;;
+  *) exec blood build clept --emit staticlib --target "$target" -o "$out/libclept_core.a" ;;
+esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

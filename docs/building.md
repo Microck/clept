@@ -1,6 +1,6 @@
 # Building Clept
 
-Clept runs on Windows 10 and 11, x64, on macOS 14 or newer with Apple silicon, and on Linux, x86-64 and Arm. Each version is built on its own system. For the other two, go to [macOS](#macos) or [Linux](#linux). The steps before them are for Windows, and none of them needs an account or administrator rights, except the installer of the Visual Studio Build Tools.
+Clept runs on Windows 10 and 11 (x64 and ARM64), on macOS 14 or newer with Apple silicon, and on Linux, x86-64 and Arm. Each version is built on its own system. For the other two, go to [macOS](#macos) or [Linux](#linux). The steps before them are for Windows, and none of them needs an account or administrator rights, except the installer of the Visual Studio Build Tools.
 
 ## What you need
 
@@ -72,11 +72,11 @@ target/release/clept.exe
 
 ## The core from another system
 
-`scripts/build-core.sh x86_64-pc-windows-msvc` also builds the Windows core on a Mac with Apple Silicon or on Linux, with that system's Blood. Build the rest on Windows, as CI does. A cross build with `lld-link` and the libraries of Microsoft's SDK worked on a Mac, but nothing here sets it up.
+`scripts/build-core.sh x86_64-pc-windows-msvc` and `scripts/build-core.sh aarch64-pc-windows-msvc` build the Windows cores on a Mac with Apple Silicon, on Linux, or on Windows x64, with that system's Blood. Blood 0.0.22 has no native Windows ARM64 executable and needs AVX2 on x86-64, so Windows ARM64 builds compile `core/out/aarch64-pc-windows-msvc/clept_core.lib` on another host first and compile and link the Rust half natively on Windows ARM64, as CI does. A cross build with `lld-link` and the libraries of Microsoft's SDK worked on a Mac, but nothing here sets it up.
 
 ## Packaging
 
-After building the Blood core, run `pwsh -File scripts/package-windows.ps1` from the project root with PowerShell 7.4 or newer, 7-Zip and NSIS on your path. It writes the per-user installer and portable ZIP to `dist`. Both packages contain the same programs, licence and notices. Windows may warn about these unsigned programs on first use.
+After building the Blood core, run `pwsh -File scripts/package-windows.ps1` (default `x64`) or `pwsh -File scripts/package-windows.ps1 -Arch arm64` from the project root with PowerShell 7.4 or newer, 7-Zip and NSIS on your path. It writes the per-user installer and portable ZIP to `dist`. Both packages contain the same programs, licence and notices. Windows may warn about these unsigned programs on first use.
 
 The script installs a pinned Rust nightly with `rust-src` to compile the Windows standard library for size. A panic ends a packaged program immediately, without formatting a panic report. The regular development build still uses the stable compiler above. Setup uses the [7-Zip SDK](https://github.com/ip7z/7zip/releases/tag/26.06) to unpack its contents, so users do not need to install 7-Zip.
 
@@ -155,3 +155,5 @@ Unpack the Linux archive with `tar xf` and run `./install.sh` in the extracted f
 What you build runs on distributions whose glibc is as new as yours, or newer. The window also loads `libxkbcommon`, which every desktop has, and on X11 `libxkbcommon-x11` (`sudo apt install libxkbcommon-x11-0`).
 
 The tests are the same as on Windows, except that `tests/linux.rs` takes the place of `tests/windows.rs`. It replaces the clipboard, presses keys and ends Mousepad without saving, so run it only on a computer that nobody uses. The top of the file says what it needs.
+
+Package templates for WinGet (`packaging/winget/`), Arch AUR `clept-bin` (`packaging/aur/`), and Flatpak (`packaging/flatpak/`, see [packaging/flatpak/README.md](../packaging/flatpak/README.md)) live under `packaging/`. Release tags render the Scoop, Homebrew, WinGet, and AUR manifests with `scripts/render-manifests.py`.
