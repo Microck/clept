@@ -34,6 +34,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString};
 
+use crate::color::parse_hex_color;
 use crate::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use crate::preview::Preview;
 use crate::settings::{Hotkey, Program, SIZE_MIN, Settings};
@@ -46,6 +47,7 @@ const MARGIN: f64 = 160.0;
 const FIELD_HEIGHT: f64 = 51.0;
 const ROW_HEIGHT: f64 = 34.0;
 const PICTURE_ROW_HEIGHT: f64 = 64.0;
+const SWATCH_SIZE: f64 = 14.0;
 const PREVIEW: (f32, f32) = (160.0, 56.0);
 const PREVIEW_ROOM: f32 = 560.0;
 
@@ -2343,6 +2345,27 @@ fn fill_circle(cg: &CGContext, cx: f64, cy: f64, r: f64, c: Rgba) {
     );
 }
 
+fn draw_color_swatch(
+    cg: &CGContext,
+    c: &Theme,
+    x: f64,
+    y: f64,
+    [r, g, b, a]: [u8; 4],
+    is_picked: bool,
+) {
+    let alpha = f64::from(a) / 255.0;
+    let over = |fg: u8, bg: f64| bg * (1.0 - alpha) + (f64::from(fg) / 255.0) * alpha;
+    let fill = Rgba(over(r, c.ground.0), over(g, c.ground.1), over(b, c.ground.2), 1.0);
+    let border = if is_picked {
+        Rgba(c.on_picked.0, c.on_picked.1, c.on_picked.2, 0.35)
+    } else {
+        c.edge
+    };
+    fill_rounded_rect(cg, x, y, SWATCH_SIZE, SWATCH_SIZE, 3.0, fill);
+    // Inset by 0.5pt so the centered 1pt stroke aligns inside the 14×14 swatch bounds.
+    stroke_rounded_rect(cg, x + 0.5, y + 0.5, SWATCH_SIZE - 1.0, SWATCH_SIZE - 1.0, 2.5, border);
+}
+
 /// Vector settings gear drawn directly in CoreGraphics to avoid CoreText symbol font fallback.
 fn draw_gear_icon(cg: &CGContext, cx: f64, cy: f64, c: Rgba) {
     CGContext::set_rgb_stroke_color(Some(cg), c.0, c.1, c.2, c.3);
@@ -2630,6 +2653,12 @@ fn draw_list_row(
         draw_ct_text(cg, title, left_x, draw_y + 12.0, avail, 20.0, f.row, fg, true);
         draw_ct_text(cg, &sub, left_x, draw_y + 34.0, avail, 18.0, f.small, fg_quiet, true);
     } else {
+        if clip.kind == Kind::Text
+            && let Some(rgba) = parse_hex_color(clip.preview)
+        {
+            draw_color_swatch(cg, c, left_x, draw_y + (row_h - SWATCH_SIZE) / 2.0, rgba, is_picked);
+            left_x += SWATCH_SIZE + 12.0;
+        }
         let mut avail = (text_right - left_x).max(0.0);
         if !sub.is_empty() {
             let sub_w = measure_ct_text(&sub, f.small, fg_quiet);

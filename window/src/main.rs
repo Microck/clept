@@ -1526,6 +1526,16 @@ fn prepare_fonts(sample: String) {
     });
 }
 
+/// A 14×14 rounded color swatch for standalone hex color clips.
+///
+/// Semi-transparent colors blend over `colours.ground` so alpha stays legible even on a highlighted row.
+fn color_swatch([r, g, b, a]: [u8; 4], picked: bool, colours: &Colours) -> El {
+    let color = Color::srgb_u8(r, g, b);
+    let fill = if a == u8::MAX { color } else { colours.ground.mix(color, f32::from(a) / 255.0) };
+    let border = if picked { colours.on_picked.alpha(0.35) } else { colours.edge };
+    el().size(14.0, 14.0).radius(3.0).fill(fill).border(1.0, border)
+}
+
 /// What a clip is called, and what more there is to say when that is not its whole text.
 fn describe<'a>(clip: &Row<'a>) -> (&'a str, String) {
     match clip.kind {
@@ -1593,6 +1603,10 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         if let Some((pixels, size)) = picture {
             line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
         }
+    } else if clip.kind == Kind::Text
+        && let Some(rgba) = clept::color::parse_hex_color(clip.preview)
+    {
+        line = line.child(color_swatch(rgba, picked, colours));
     }
     line = line.child(text(label).font(TEXT).color(ink).truncate().grow(1.0));
     let marked = marked.map(|place| text(place.to_string()).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(ink));
@@ -3542,5 +3556,77 @@ mod tests {
         assert!(list.state.previews.borrow()[0].picture.is_some());
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
         assert!(!list.state.needs_full_list.get());
+    }
+
+    #[test]
+    fn hex_color_clips_render_swatches_while_other_clips_do_not() {
+        use rune::render::cpu_boot::{Scene, Target, paint};
+
+        let store = Store::memory();
+        let limits = Limits { items: 10, bytes: 65_536, age_ms: u64::MAX };
+        // Saved oldest to newest so row 0 is #ff0000 (picked), row 1 is #00ff0080,
+        // row 2 is plain text, and row 3 is a Files clip whose name looks like a hex code.
+        for (time, kind, size, text) in [
+            (1, Kind::Files, (1, 0), "#ff0000"),
+            (2, Kind::Text, (0, 0), "hello world"),
+            (3, Kind::Text, (0, 0), "#00ff0080"),
+            (4, Kind::Text, (0, 0), "#ff0000"),
+        ] {
+            let fmt = if kind == Kind::Files { "files" } else { "text" };
+            let clip = Clip { kind, size, text: text.into(), formats: vec![(fmt.into(), text.into())] };
+            store.save(clip, time, limits).unwrap();
+        }
+
+        let render = |dark: bool| {
+            let text = rune::text::TextSystem::for_window(super::FONTS, ("Inter", "ui-monospace"));
+            let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (560.0, 240.0), Env::new(dark, 1.0), text);
+            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+            list.frame(0.0);
+            let core = list.core();
+            let (w, h) = (560u32, 240u32);
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            let scene = Scene::new(&core.instances, &core.text.atlas, &core.images, (w, h), [0.0; 4])
+                .spatial_nodes(core.spatial_nodes());
+            paint(&scene, &mut Target::new(&mut pixels, w, h), 1).unwrap();
+            pixels
+        };
+
+        let sample = |pixels: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 560 + x) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let swatch_interior = |row: usize| {
+            let top = 52 + row * 34;
+            (18..28usize).flat_map(move |x| (top + 12..top + 22usize).map(move |y| (x, y)))
+        };
+
+        let light = render(false);
+        // Row 0 (#ff0000, picked): solid red interior and visible light border on picked row.
+        for (x, y) in swatch_interior(0) {
+            assert_eq!(sample(&light, x, y), [0, 0, 255, 255], "row 0 swatch pixel ({x},{y})");
+        }
+        let picked_border = sample(&light, 16, 52 + 17);
+        assert!(picked_border[2] == 255 && picked_border[0] > 0 && picked_border[1] > 0, "got {picked_border:?}");
+        // Row 1 (#00ff0080, unpicked): translucent green blended over white ground with edge border.
+        let light_semi = sample(&light, 23, 52 + 34 + 17);
+        assert_eq!(light_semi[1], 255);
+        assert!((100..240).contains(&light_semi[0]) && (100..240).contains(&light_semi[2]), "got {light_semi:?}");
+        for (x, y) in swatch_interior(1) {
+            assert_eq!(sample(&light, x, y), light_semi, "row 1 swatch uniform at ({x},{y})");
+        }
+        assert_ne!(sample(&light, 16, 52 + 34 + 17), light_semi);
+        // Row 2 ("hello world"): no swatch; interior contains light ground pixels.
+        assert!(swatch_interior(2).any(|(x, y)| sample(&light, x, y) == [255, 255, 255, 255]));
+        // Row 3 (Files clip "#ff0000"): never renders a red color swatch.
+        assert!(swatch_interior(3).all(|(x, y)| {
+            let [b, g, r, _] = sample(&light, x, y);
+            !(r > 200 && g < 50 && b < 50)
+        }));
+
+        let dark = render(true);
+        // Row 1 (#00ff0080) in dark mode blends over dark ground (#171719), not white.
+        let dark_semi = sample(&dark, 23, 52 + 34 + 17);
+        assert!((150..225).contains(&dark_semi[1]) && dark_semi[0] < 40 && dark_semi[2] < 40, "got {dark_semi:?}");
     }
 }
