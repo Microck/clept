@@ -1,13 +1,13 @@
 //! Presentation and memory use of the Windows list.
 
 use std::mem::size_of_val;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use clept::picker::Spot;
+use clept::picker::{Spot, win_fast_show};
 use clept::store::Index;
 use rune::text::fonts::{fallback::is_pictographic, system_fonts::{blobs, windows_fast_path}};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
@@ -15,9 +15,10 @@ use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority,
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE,
-    SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED,
+    CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST,
+    IsIconic, IsWindowVisible, LWA_ALPHA, RegisterWindowMessageW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_THEMECHANGED, WNDPROC, WS_EX_LAYERED,
 };
 use windows_sys::w;
 
@@ -25,6 +26,21 @@ static EMOJI: OnceLock<Option<rune::text::FontBlob>> = OnceLock::new();
 static EMOJI_REGISTERED: AtomicBool = AtomicBool::new(false);
 static PICKER_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAYERED: AtomicBool = AtomicBool::new(false);
+static FAST_SHOW_MSG: AtomicU32 = AtomicU32::new(0);
+static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static FAST_REVEAL_READY: AtomicBool = AtomicBool::new(false);
+static FAST_REVEAL_STATE: Mutex<Option<FastRevealState>> = Mutex::new(None);
+static FAST_REVEALED: Mutex<Option<(i32, i32, Option<Spot>)>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+pub struct FastRevealState {
+    pub rect: [i32; 4],
+    pub work: super::Area,
+    pub scale: f64,
+    pub at_cursor: bool,
+    pub settings_size: (u16, u16),
+    pub valid_until_ms: u64,
+}
 
 /// Keeps Windows' scheduler timer at 1 ms while the picker process is alive so DWM's wake-up
 /// timer does not round up to a 15.6 ms system tick. The picker exits after 15 s idle, so idle
@@ -139,9 +155,131 @@ pub fn prepare_picker(window: &rune::WindowHandle) {
                 } else {
                     LAYERED.store(true, Ordering::Relaxed);
                 }
+                if PREV_WNDPROC.load(Ordering::Relaxed) == 0 {
+                    let msg = RegisterWindowMessageW(w!("CleptFastShow"));
+                    if msg != 0 {
+                        FAST_SHOW_MSG.store(msg, Ordering::Relaxed);
+                        let prev = SetWindowLongPtrW(
+                            hwnd,
+                            GWLP_WNDPROC,
+                            fast_show_wnd_proc as *const () as isize,
+                        );
+                        PREV_WNDPROC.store(prev, Ordering::Release);
+                    }
+                }
             }
         }
     });
+}
+
+unsafe extern "system" fn fast_show_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let fast_msg = FAST_SHOW_MSG.load(Ordering::Relaxed);
+    if fast_msg != 0 && msg == fast_msg {
+        handle_fast_show(hwnd, wparam, lparam);
+        return 0;
+    }
+    if matches!(msg, WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DPICHANGED | WM_DISPLAYCHANGE) {
+        disarm_fast_reveal();
+    }
+    let prev = PREV_WNDPROC.load(Ordering::Acquire);
+    if prev == 0 {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let prev_fn: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+        unsafe { std::mem::transmute(prev as usize) };
+    unsafe { CallWindowProcW(WNDPROC::Some(prev_fn), hwnd, msg, wparam, lparam) }
+}
+
+fn handle_fast_show(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
+    if !FAST_REVEAL_READY.load(Ordering::Acquire) || !LAYERED.load(Ordering::Relaxed) {
+        return;
+    }
+    if unsafe { IsWindowVisible(hwnd) != 0 || IsIconic(hwnd) != 0 } {
+        return;
+    }
+    let state = {
+        let mut guard = FAST_REVEAL_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = *guard else { return };
+        if super::now_ms() >= state.valid_until_ms {
+            *guard = None;
+            FAST_REVEAL_READY.store(false, Ordering::Release);
+            return;
+        }
+        state
+    };
+    let spot = win_fast_show::unpack(wparam, lparam);
+    let spot_for_place = spot.filter(|_| state.at_cursor);
+    let (work, scale) = if let Some(s) = spot_for_place {
+        let ((left, top), (w, h)) = state.work;
+        let mid_y = (s.top + s.bottom) / 2;
+        if s.x >= left
+            && s.x < left.saturating_add(i32::try_from(w).unwrap_or(i32::MAX))
+            && mid_y >= top
+            && mid_y < top.saturating_add(i32::try_from(h).unwrap_or(i32::MAX))
+        {
+            (state.work, state.scale)
+        } else {
+            let Some(found) = display_for_spot(Some(s)) else { return };
+            if (found.1 as f32).to_bits() != (state.scale as f32).to_bits() {
+                return;
+            }
+            found
+        }
+    } else {
+        (state.work, state.scale)
+    };
+    let rect = super::place(spot_for_place, state.settings_size, work, scale);
+    if rect[2] != state.rect[2] || rect[3] != state.rect[3] {
+        return;
+    }
+    let moved = rect[0] != state.rect[0] || rect[1] != state.rect[1];
+    let mut flags = SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOREDRAW | SWP_NOACTIVATE;
+    if !moved {
+        flags |= SWP_NOMOVE;
+    }
+    FAST_REVEAL_READY.store(false, Ordering::Release);
+    *FAST_REVEAL_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, rect[0], rect[1], 0, 0, flags);
+    }
+    *FAST_REVEALED.lock().unwrap_or_else(|e| e.into_inner()) = Some((rect[0], rect[1], spot));
+}
+
+pub fn arm_fast_reveal(state: FastRevealState) {
+    *FAST_REVEALED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *FAST_REVEAL_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+    FAST_REVEAL_READY.store(true, Ordering::Release);
+}
+
+pub fn disarm_fast_reveal() {
+    FAST_REVEAL_READY.store(false, Ordering::Release);
+    *FAST_REVEAL_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub fn take_fast_revealed() -> Option<(i32, i32, Option<Spot>)> {
+    FAST_REVEALED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+pub fn focus_picker() {
+    let hwnd = PICKER_HWND.load(Ordering::Relaxed) as HWND;
+    if !hwnd.is_null() {
+        unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
+pub fn promote_main_thread() {
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+pub fn display_for_rect(rect: [i32; 4]) -> Option<(super::Area, f64)> {
+    display_for_point(POINT { x: rect[0] + rect[2] / 2, y: rect[1] + rect[3] / 2 })
 }
 
 pub fn is_layered() -> bool {
@@ -169,6 +307,10 @@ pub fn window_rect() -> Option<[i32; 4]> {
 /// directly without enumerating every display.
 pub fn display_for_spot(spot: Option<Spot>) -> Option<(super::Area, f64)> {
     let pt = spot.map_or(POINT { x: 0, y: 0 }, |spot| POINT { x: spot.x, y: (spot.top + spot.bottom) / 2 });
+    display_for_point(pt)
+}
+
+fn display_for_point(pt: POINT) -> Option<(super::Area, f64)> {
     let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
     if monitor.is_null() {
         return None;

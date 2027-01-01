@@ -353,6 +353,42 @@ fn compose_cache() -> Option<std::path::PathBuf> {
     Some(cache)
 }
 
+/// Direct `PostMessageW` payload used on Windows so the tray can trigger a clean retained reveal
+/// on `clept-window`'s main thread without waiting for the pipe reader thread or event-loop queue.
+pub mod win_fast_show {
+    use super::Spot;
+
+    pub const MESSAGE_NAME: &str = "CleptFastShow";
+
+    /// Packs an optional `Spot` into `(wparam, lparam)` for `PostMessageW`.
+    /// Returns `None` if any coordinate does not fit in `i16`.
+    pub fn pack(spot: Option<Spot>) -> Option<(usize, isize)> {
+        match spot {
+            None => Some((0, 0)),
+            Some(Spot { x, top, bottom }) => {
+                let x = u32::from(i16::try_from(x).ok()? as u16);
+                let top = u32::from(i16::try_from(top).ok()? as u16);
+                let bottom = u32::from(i16::try_from(bottom).ok()? as u16);
+                let wp = ((x << 16) | top) as usize;
+                let lp = ((1u32 << 16) | bottom) as i32 as isize;
+                Some((wp, lp))
+            }
+        }
+    }
+
+    pub fn unpack(wparam: usize, lparam: isize) -> Option<Spot> {
+        let lp = lparam as i32 as u32;
+        if (lp >> 16) == 0 {
+            return None;
+        }
+        let wp = wparam as u32;
+        let x = i32::from((wp >> 16) as u16 as i16);
+        let top = i32::from((wp & 0xFFFF) as u16 as i16);
+        let bottom = i32::from((lp & 0xFFFF) as u16 as i16);
+        Some(Spot { x, top, bottom })
+    }
+}
+
 /// The tray's end.
 pub struct Picker {
     on_message: fn(u64, ToTray),
@@ -365,13 +401,29 @@ pub struct Picker {
     open: Option<u64>,
     /// How often the list was asked for, of all processes. Never set back, so two openings never look the same.
     openings: u64,
+    /// True only when the last message sent to the current picker was `Show(List)` (so no list,
+    /// settings, or preview message can still be ahead of a direct fast-show ping in the pipe).
+    fast_show_ok: bool,
     list: ListCursor,
 }
 
 impl Picker {
     /// `on_message` runs on a thread of its own. It gets the number of the connection, see connection().
     pub const fn new(on_message: fn(u64, ToTray)) -> Picker {
-        Picker { on_message, child: None, connections: 0, shows: 0, open: None, openings: 0, list: ListCursor::new() }
+        Picker {
+            on_message,
+            child: None,
+            connections: 0,
+            shows: 0,
+            open: None,
+            openings: 0,
+            fast_show_ok: false,
+            list: ListCursor::new(),
+        }
+    }
+
+    pub fn fast_show_ok(&self) -> bool {
+        self.fast_show_ok
     }
 
     pub fn process(&self) -> Option<u32> {
@@ -411,6 +463,7 @@ impl Picker {
         let on_message = self.on_message;
         let id = child.id();
         self.connections += 1;
+        self.fast_show_ok = false;
         let connection = self.connections;
         // Ends when the window's process does.
         std::thread::spawn(move || {
@@ -529,6 +582,7 @@ impl Picker {
     pub fn send(&mut self, message: ToWindow) -> Result<(), Error> {
         let Some(child) = &mut self.child else { return Ok(()) };
         message.send(child.stdin.as_mut().expect("stdin is piped"))?;
+        self.fast_show_ok = matches!(message, ToWindow::Show(Page::List { .. }));
         if let ToWindow::Show(page) = message {
             self.shows += 1;
             if matches!(page, Page::List { .. }) {
@@ -932,6 +986,21 @@ mod tests {
         to_tray.iter().for_each(|message| message.send(&mut pipe).unwrap());
         let mut pipe = pipe.as_slice();
         assert_eq!(to_tray.each_ref().map(|_| ToTray::receive(&mut pipe).unwrap()), to_tray);
+    }
+
+    #[test]
+    fn win_fast_show_spot_roundtrips() {
+        for spot in [
+            None,
+            Some(Spot { x: 0, top: 0, bottom: 0 }),
+            Some(Spot { x: 300, top: 250, bottom: 278 }),
+            Some(Spot { x: -1080, top: -200, bottom: -180 }),
+            Some(Spot { x: i32::from(i16::MIN), top: i32::from(i16::MAX), bottom: -1 }),
+        ] {
+            let (wp, lp) = win_fast_show::pack(spot).unwrap();
+            assert_eq!(win_fast_show::unpack(wp, lp), spot);
+        }
+        assert!(win_fast_show::pack(Some(Spot { x: 40_000, top: 0, bottom: 20 })).is_none());
     }
 
     #[test]

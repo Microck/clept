@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering::Relaxed};
 
-use clept::picker::{Page, ToTray};
+use clept::picker::{Page, Spot, ToTray, win_fast_show};
 use clept::settings::{Hotkey, Program};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -43,6 +43,11 @@ static WINDOW: OnceLock<isize> = OnceLock::new();
 static CAME_FROM: AtomicIsize = AtomicIsize::new(0);
 /// Explorer's message after it starts again, when every icon has to be added again.
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+/// Registered message for zero-pipe direct reveal of the retained picker window.
+static FAST_SHOW_MSG: OnceLock<u32> = OnceLock::new();
+/// Cached picker connection ID and HWND so warm reveals skip EnumWindows.
+static PICKER_CONN: AtomicU64 = AtomicU64::new(0);
+static PICKER_HWND: AtomicIsize = AtomicIsize::new(0);
 
 fn text16(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -67,7 +72,7 @@ pub fn ask(text: &str) -> bool {
 pub fn run() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     // Held until the process ends.
     unsafe { CreateMutexW(null(), 0, w!("Local\\Clept")) };
@@ -215,6 +220,55 @@ pub fn record_hotkey() {
 /// refuses even that, so there the window opens without the keyboard.
 pub fn hand_over_keyboard(process: u32) {
     unsafe { AllowSetForegroundWindow(process) };
+}
+
+fn find_picker_hwnd(process: u32) -> HWND {
+    struct Search {
+        process: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn check(hwnd: HWND, state: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(state as *mut Search) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid != search.process {
+            return 1;
+        }
+        let mut class = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        if len > 0 && class[..len as usize] == (*b"RuneWindow").map(u16::from) {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search { process, found: null_mut() };
+    unsafe { EnumWindows(Some(check), (&raw mut search) as LPARAM) };
+    search.found
+}
+
+/// Posts a direct reveal message to the running picker's main thread so a clean retained surface
+/// appears without waiting for the pipe reader thread or event-loop channel hop.
+pub fn fast_show_picker(connection: u64, process: u32, spot: Option<Spot>) {
+    let Some((wp, lp)) = win_fast_show::pack(spot) else { return };
+    let msg = *FAST_SHOW_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(text16(win_fast_show::MESSAGE_NAME).as_ptr()) });
+    if msg == 0 {
+        return;
+    }
+    let mut hwnd = if PICKER_CONN.load(Relaxed) == connection {
+        PICKER_HWND.load(Relaxed) as HWND
+    } else {
+        null_mut()
+    };
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        hwnd = find_picker_hwnd(process);
+        if hwnd.is_null() {
+            return;
+        }
+        PICKER_HWND.store(hwnd as isize, Relaxed);
+        PICKER_CONN.store(connection, Relaxed);
+    }
+    unsafe { PostMessageW(hwnd, msg, wp, lp) };
 }
 
 pub fn open_file(file: &Path) {

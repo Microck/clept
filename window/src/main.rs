@@ -351,6 +351,8 @@ impl History {
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     *self.clean_surface.get_mut() = None;
+                    #[cfg(windows)]
+                    windows::disarm_fast_reveal();
                     if !self.open {
                         self.drop_previews();
                     }
@@ -395,6 +397,8 @@ impl History {
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     *self.clean_surface.get_mut() = None;
+                    #[cfg(windows)]
+                    windows::disarm_fast_reveal();
                 }
                 self.replace_list(Index::from_bytes(index));
                 tx.instant();
@@ -513,7 +517,31 @@ impl History {
         #[cfg(target_os = "macos")]
         self.interaction.borrow_mut().take();
         #[cfg(windows)]
-        if self.clean_surface.get_mut().is_some() && windows::hide_retained() {
+        let retained = self.clean_surface.get_mut().as_ref().map(|clean| (clean.rect, clean.scale_bits));
+        #[cfg(windows)]
+        if let Some((rect, scale_bits)) = retained
+            && windows::hide_retained()
+        {
+            if self.query.text.is_empty()
+                && self.picked == 0
+                && self.marked.is_empty()
+                && !self.pointing
+                && self.dragged_from.is_none()
+                && self.all_first_page_previews_ready(f32::from_bits(scale_bits))
+                && let Some((work, scale)) = windows::display_for_rect(rect)
+                && (scale as f32).to_bits() == scale_bits
+            {
+                windows::arm_fast_reveal(windows::FastRevealState {
+                    rect,
+                    work,
+                    scale,
+                    at_cursor: self.panel.settings.at_cursor,
+                    settings_size: self.panel.settings.size,
+                    valid_until_ms: first_page_next_age_tick_ms(&self.index, self.size.get().1, now_ms()),
+                });
+            } else {
+                windows::disarm_fast_reveal();
+            }
             // Keep already-decoded first-page thumbnails for the retained layered surface; cancel
             // only in-flight decodes.
             let previews = self.previews.get_mut();
@@ -530,6 +558,7 @@ impl History {
                 tell(ToTray::CancelPreviews(cancelled));
             }
         } else {
+            windows::disarm_fast_reveal();
             (self.close)();
             // Drop the pixels and stop decoding rows that will never use them.
             self.drop_previews();
@@ -973,6 +1002,7 @@ impl History {
                     || scroll.is_some_and(|(_, y)| y != 0.0))
             {
                 *slot = None;
+                windows::disarm_fast_reveal();
                 drop(slot);
                 self.drop_previews();
             }
@@ -1001,6 +1031,25 @@ impl History {
             None
         };
         *self.clean_surface.borrow_mut() = next;
+    }
+
+    #[cfg(windows)]
+    fn windows_clean_surface_matches(&self, current_scale: f32) -> bool {
+        if !windows::is_layered() {
+            return false;
+        }
+        let slot = self.clean_surface.borrow();
+        let Some(clean) = slot.as_ref() else { return false };
+        self.query.text.is_empty()
+            && self.picked == 0
+            && self.marked.is_empty()
+            && self.over.is_none()
+            && !self.pointing
+            && self.dragged_from.is_none()
+            && clean.found_version == self.found_version
+            && clean.stripes == self.panel.settings.stripes
+            && clean.scale_bits == current_scale.to_bits()
+            && self.all_first_page_previews_ready(current_scale)
     }
 
     #[cfg(windows)]
@@ -1097,7 +1146,7 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn age_bucket(time: u64, now: u64) -> u64 {
     let minutes = now.saturating_sub(time) / 60_000;
     let days = minutes / (24 * 60);
@@ -1117,6 +1166,26 @@ fn first_page_ages(index: &Index, height: f32, now: u64) -> Vec<(u64, u64)> {
             (row.hash, age_bucket(row.time, now))
         })
         .collect()
+}
+
+/// Earliest epoch millisecond at which `age_bucket(time, t)` differs from `age_bucket(time, now)`.
+#[cfg(any(windows, test))]
+fn next_age_tick_ms(time: u64, now: u64) -> u64 {
+    let minutes = now.saturating_sub(time) / 60_000;
+    let days = minutes / (24 * 60);
+    match (minutes, days) {
+        (..60, _) => time.saturating_add((minutes + 1).saturating_mul(60_000)),
+        (_, 0) => time.saturating_add((minutes / 60 + 1).saturating_mul(3_600_000)),
+        _ => time.saturating_add((days + 1).saturating_mul(86_400_000)),
+    }
+}
+
+#[cfg(windows)]
+fn first_page_next_age_tick_ms(index: &Index, height: f32, now: u64) -> u64 {
+    first_page(index, height)
+        .map(|(at, _)| next_age_tick_ms(index.row(at).time, now))
+        .min()
+        .unwrap_or(u64::MAX)
 }
 
 /// How long ago, short enough for its column.
@@ -1659,6 +1728,10 @@ fn listen(window: AppHandle<History>) {
     let mut shown = Weak::new();
     let mut first_size = Some(Settings::default().size);
     while let Ok(message) = ToWindow::receive(&mut pipe) {
+        #[cfg(windows)]
+        if !matches!(message, ToWindow::Show(Page::List { .. })) {
+            windows::disarm_fast_reveal();
+        }
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
         if let Some(size) = &mut first_size {
@@ -1755,7 +1828,30 @@ fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>)
         #[cfg(windows)]
         {
             if let Some((spot, into, open)) = shows {
+                let fast = windows::take_fast_revealed();
+                windows::disarm_fast_reveal();
                 let was_open = s.open && windows::is_window_visible();
+                if let Some((x, y, fast_spot)) = fast
+                    && !s.open
+                    && list.is_minimized() != Some(true)
+                    && fast_spot == spot
+                    && s.windows_clean_surface_matches(tx.scale())
+                {
+                    windows::focus_picker();
+                    if let Some(idle) = &mut s.idle {
+                        idle.shows += 1;
+                    }
+                    s.into = into;
+                    s.open = true;
+                    s.shown = Some(open);
+                    s.query.focused = true;
+                    s.pointer = None;
+                    if let Some(clean) = s.clean_surface.get_mut().as_mut() {
+                        clean.rect[0] = x;
+                        clean.rect[1] = y;
+                    }
+                    return false;
+                }
                 if !was_open
                     && list.is_minimized() != Some(true)
                     && let Some((x, y, moved)) = s.try_windows_fast_reveal(spot, tx.scale())
@@ -1866,7 +1962,10 @@ pub(crate) const FONTS: &[&[u8]] = &[
 
 fn main() {
     #[cfg(windows)]
-    let _timer = windows::high_res_timer();
+    let _timer = {
+        windows::promote_main_thread();
+        windows::high_res_timer()
+    };
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() != Some(clept::picker::PICKER_ARGUMENT) {
         return objc2::rc::autoreleasepool(|_| clept::mac::run());
@@ -3400,6 +3499,30 @@ mod tests {
         }
         // The clock of the PC went back.
         assert_eq!(super::age(2, 1), "now");
+    }
+
+    #[test]
+    fn next_age_tick_matches_bucket_transitions() {
+        let base = 1_000_000u64;
+        let minute = 60_000;
+        let hour = 60 * minute;
+        let day = 24 * hour;
+        for now in [
+            base - 500,
+            base,
+            base + 12_345,
+            base + minute,
+            base + 59 * minute + 59_999,
+            base + hour,
+            base + 23 * hour + 123,
+            base + day,
+            base + 5 * day + 999,
+        ] {
+            let tick = super::next_age_tick_ms(base, now);
+            assert!(tick > now);
+            assert_eq!(super::age_bucket(base, now), super::age_bucket(base, tick - 1));
+            assert_ne!(super::age_bucket(base, now), super::age_bucket(base, tick));
+        }
     }
 
     #[test]

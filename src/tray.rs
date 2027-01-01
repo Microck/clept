@@ -471,6 +471,14 @@ pub fn show(page: impl FnOnce(u32) -> Page) {
         }
         #[cfg(not(target_os = "macos"))]
         system::hand_over_keyboard(process);
+        #[cfg(windows)]
+        if defer_refresh
+            && picker.fast_show_ok()
+            && let Some(connection) = picker.connection()
+            && let Page::List { spot, .. } = page
+        {
+            system::fast_show_picker(connection, process, spot);
+        }
         picker.send(ToWindow::Show(page))?;
         if defer_refresh {
             picker.update_list(&store())?;
