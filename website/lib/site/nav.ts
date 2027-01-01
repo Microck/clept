@@ -39,7 +39,6 @@ export const PRIMARY_NAV: NavItem[] = [
       { id: 'race', label: 'Speed race' },
       { id: 'outcome', label: 'Against the best rival' },
       { id: 'tables', label: 'Full measurements' },
-      { id: 'not-compared', label: 'Not compared' },
       { id: 'limits', label: 'Limits' },
       { id: 'methodology', label: 'Methodology' },
       { id: 'data', label: 'Data and sources' },
