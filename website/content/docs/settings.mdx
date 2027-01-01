@@ -13,6 +13,7 @@ To open the settings window, press `Ctrl+,` (`Cmd+,` on macOS) in the list, choo
 | **Open where you type** | `at-cursor` | `on`, `off` | `on` |
 | **Paste on Enter** (`Paste on Return` on macOS) | `paste` | `on`, `off` | `on` |
 | **Striped rows** | `stripes` | `on`, `off` | `off` |
+| **Pins on top** | `pins-on-top` | `on`, `off` | `off` |
 | **Ask before deleting** | `ask-delete` | `on`, `off` | `on` |
 | **Window size** | `size` | Any size from `360x240`. Drag an edge or corner of the list to resize, and click **Reset** to return to the default. | `560x420` |
 | **Items** | `items` | `100`, `500`, `1000`, `5000`, `10000` | `500` |
@@ -68,11 +69,12 @@ days 30
 ignore-programs off
 ```
 
-Optional lines after `ignore-programs` configure `skip-secrets on|off`, ignored programs, and custom regex rules:
+Optional lines after `ignore-programs` configure `pins-on-top on|off`, `skip-secrets on|off`, ignored programs, and custom regex rules:
 
+- `pins-on-top on` keeps pinned items at the top of the list (defaults to `off` if omitted; Clept always writes it when saving).
 - `skip-secrets on` enables the built-in credential detector (defaults to `off` if omitted).
 - Each ignored program adds a line such as `ignore ms-teams: Microsoft Teams` (executable stem without `.exe` on Windows), `ignore com.apple.TextEdit: TextEdit` (bundle ID on macOS), or `ignore org.xfce.mousepad: Mousepad` (desktop app ID or X11 window class on Linux), optionally followed by `: ` and a display name.
-- Each `ignore-regex <pattern>` line skips copied text matching that regular expression. Empty patterns, invalid syntax, or duplicate `skip-secrets` lines are rejected.
+- Each `ignore-regex <pattern>` line skips copied text matching that regular expression. Empty patterns, invalid syntax, or duplicate `pins-on-top` or `skip-secrets` lines are rejected.
 
 Clept reads `settings.txt` only when it starts. If a line is wrong or missing, Clept names it and does not start. A guess could save something to disk that you wanted kept off it.
 

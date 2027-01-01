@@ -423,17 +423,34 @@ fn prefix_bytes_is_accepted_by_blood_core_and_matches_leading_rows() {
         store.save(clip, n * 100, LIMITS).unwrap();
     }
     let full = store.list().unwrap();
-    assert!(Index::prefix_bytes(&full, 10).is_none());
-    let prefix = Index::prefix_bytes(&full, 4).expect("10 > 4");
+    assert!(Index::prefix_bytes(&full, 10, false).is_none());
+    let prefix = Index::prefix_bytes(&full, 4, false).expect("10 > 4");
     let full_idx = Index::from_bytes(full.clone());
     let pref_idx = Index::from_bytes(prefix);
     assert_eq!(pref_idx.matches().len(), 4);
     for at in 0..4 {
         assert_eq!(pref_idx.row(pref_idx.matches()[at]), full_idx.row(full_idx.matches()[at]));
     }
-    let imgs = Index::first_page_images(&full, 420.0);
+    let imgs = Index::first_page_images(&full, 420.0, false);
     assert_eq!(imgs.len(), 3);
     assert_eq!(imgs[0].0, full_idx.row(full_idx.matches()[1]).hash);
+
+    // Pin the oldest image (row 7) and verify prefix_bytes + first_page_images honor pins_on_top.
+    let oldest_img = full_idx.row(full_idx.matches()[7]).hash;
+    store.change(&[oldest_img], Change::Pin).unwrap();
+    let full_pinned = store.list().unwrap();
+    let mut full_ordered = Index::from_bytes(full_pinned.clone());
+    full_ordered.set_pins_on_top(true);
+    let pinned_prefix = Index::prefix_bytes(&full_pinned, 4, true).expect("10 > 4");
+    let mut pref_ordered = Index::from_bytes(pinned_prefix);
+    pref_ordered.set_pins_on_top(true);
+    assert_eq!(pref_ordered.matches().len(), 4);
+    for at in 0..4 {
+        assert_eq!(pref_ordered.row(pref_ordered.matches()[at]), full_ordered.row(full_ordered.matches()[at]));
+    }
+    let pinned_imgs = Index::first_page_images(&full_pinned, 420.0, true);
+    assert_eq!(pinned_imgs[0].0, oldest_img);
+    assert!(pinned_imgs[0].2);
 }
 
 #[test]

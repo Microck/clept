@@ -45,6 +45,7 @@ enum Setting {
     AtCursor,
     Paste,
     Stripes,
+    PinsOnTop,
     AskDelete,
     ResetSize,
     Items,
@@ -82,6 +83,7 @@ impl Setting {
             Setting::AtCursor => Some(&mut settings.at_cursor),
             Setting::Paste => Some(&mut settings.paste),
             Setting::Stripes => Some(&mut settings.stripes),
+            Setting::PinsOnTop => Some(&mut settings.pins_on_top),
             Setting::AskDelete => Some(&mut settings.ask_delete),
             Setting::MemoryOnly => Some(&mut settings.memory_only),
             Setting::SkipPrivate => Some(&mut settings.skip_private),
@@ -163,6 +165,7 @@ impl History {
             match setting {
                 Setting::AskDelete => self.pause = Pause::default(),
                 Setting::IgnorePrograms => self.order_programs(),
+                Setting::PinsOnTop => self.apply_pins_on_top(),
                 _ => {}
             }
         } else if let Some((value, choices)) = setting.limit(settings) {
@@ -220,8 +223,8 @@ impl History {
     fn all(&self) -> impl Iterator<Item = Setting> + use<> {
         use Setting::*;
         let alone = [
-            Hotkey, ResetHotkey, AtCursor, Paste, Stripes, AskDelete, ResetSize, Items, Megabytes, Days, MemoryOnly,
-            DeleteFromDisk, SkipPrivate, SkipSecrets, IgnorePrograms, OpenFile,
+            Hotkey, ResetHotkey, AtCursor, Paste, Stripes, PinsOnTop, AskDelete, ResetSize, Items, Megabytes, Days,
+            MemoryOnly, DeleteFromDisk, SkipPrivate, SkipSecrets, IgnorePrograms, OpenFile,
         ];
         alone.into_iter().chain((0..self.programs.len()).map(Program))
     }
@@ -271,6 +274,7 @@ fn view(s: &History, cx: &mut Cx<History>) -> El {
                 .child(switch(Setting::AtCursor, "Open where you type", s.panel.settings.at_cursor, c))
                 .child(switch(Setting::Paste, if cfg!(target_os = "macos") { "Paste on Return" } else { "Paste on Enter" }, s.panel.settings.paste, c))
                 .child(switch(Setting::Stripes, "Striped rows", s.panel.settings.stripes, c))
+                .child(switch(Setting::PinsOnTop, "Pins on top", s.panel.settings.pins_on_top, c))
                 .child(switch(Setting::AskDelete, "Ask before deleting", s.panel.settings.ask_delete, c))
                 .child(size(s, c)),
         )
@@ -504,7 +508,7 @@ fn privacy(s: &History, c: &Colours) -> El {
 /// The programs to choose from, in a box that ends where the other column does, so the window keeps
 /// its size.
 fn programs(s: &History, c: &Colours) -> El {
-    let mut height = 228.0 - ROW - SECRETS_HINT;
+    let mut height = 228.0 - SECRETS_HINT;
     if hotkey_needs_line(s) {
         height += UNDER;
     }
@@ -537,4 +541,42 @@ fn programs(s: &History, c: &Colours) -> El {
         .child(col().w_full().py(6.0).children(rows))
         .scroll_bar_styled(scroll_bar(c));
     row().w_full().h(height + 4.0).px(10.0).pt(4.0).child(row().size(COLUMN - 20.0, height).center().radius(8.0).border(1.0, c.line).child(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use clept::store::{Change, Clip, Index, Kind, Limits, Store};
+
+    use super::{History, Setting, Turn};
+
+    #[test]
+    fn toggling_pins_on_top_switch_updates_live_history_immediately() {
+        let store = Store::memory();
+        let limits = Limits { items: 100, bytes: 1_000_000, age_ms: u64::MAX };
+        for (time, name) in [(1, "alpha"), (2, "beta"), (3, "gamma")] {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(clip, time, limits).unwrap();
+        }
+        let mut history = History::new(Box::new(|| ()));
+        history.replace_list(Index::from_bytes(store.list().unwrap()));
+        let alpha = history.hash(2);
+        store.change(&[alpha], Change::Pin).unwrap();
+        history.replace_list(Index::from_bytes(store.list().unwrap()));
+
+        let previews = |h: &History| (0..h.index.matches().len()).map(|i| h.row(i).preview.to_owned()).collect::<Vec<_>>();
+        assert!(history.all().any(|s| s == Setting::PinsOnTop));
+        assert_eq!(previews(&history), ["gamma", "beta", "alpha"]);
+
+        let before = history.found_version;
+        history.turn(Setting::PinsOnTop, Turn::Press);
+        assert!(history.panel.settings.pins_on_top);
+        assert!(history.found_version > before);
+        assert_eq!(previews(&history), ["alpha", "gamma", "beta"]);
+
+        let before = history.found_version;
+        history.turn(Setting::PinsOnTop, Turn::Less);
+        assert!(!history.panel.settings.pins_on_top);
+        assert!(history.found_version > before);
+        assert_eq!(previews(&history), ["gamma", "beta", "alpha"]);
+    }
 }

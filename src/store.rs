@@ -230,6 +230,7 @@ pub enum Change {
 pub struct Index {
     bytes: Vec<u8>,
     offsets: Vec<u32>,
+    pins_on_top: bool,
     query: String,
     filtered: Vec<u32>,
     /// Where the final word first matched in each filtered row, in bytes.
@@ -251,9 +252,31 @@ pub struct Row<'a> {
 
 const ROW: usize = 40;
 const INDEX_HEAD: usize = 16;
+const PINNED_AT: usize = 25;
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+fn raw_row_count(bytes: &[u8]) -> Option<usize> {
+    (bytes.len() >= INDEX_HEAD && &bytes[0..4] == b"CLX2").then(|| u32_at(bytes, 4) as usize)
+}
+
+fn raw_row_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if bytes.len().saturating_sub(at) < ROW {
+        return None;
+    }
+    let end = at + ROW + usize::from(u16_at(bytes, at + 38));
+    (end <= bytes.len()).then_some(end)
+}
+
+fn sort_rows(bytes: &[u8], rows: &mut [u32], pins_on_top: bool) -> bool {
+    let key = |at: u32| (pins_on_top && bytes[at as usize + PINNED_AT] != 1, at);
+    if rows.is_sorted_by_key(|&at| key(at)) {
+        return false;
+    }
+    rows.sort_unstable_by_key(|&at| key(at));
+    true
 }
 
 /// Standard XXH64 with seed, matching `std.hash.xxh64` in the Blood core.
@@ -309,63 +332,92 @@ fn xxh64(data: &[u8], seed: u64) -> u64 {
 }
 
 impl Index {
-    /// Builds a valid `CLX2` index holding only the first `max_rows` rows of `full`, so a cold
-    /// picker can paint its first page without waiting on a multi-megabyte pipe transfer or
+    /// Builds a valid `CLX2` index holding only the first `max_rows` visible rows of `full`, so a
+    /// cold picker can paint its first page without waiting on a multi-megabyte pipe transfer or
     /// thousands of off-screen virtual row keys. Returns `None` when `full` already has at most
     /// `max_rows` rows or is malformed.
-    pub fn prefix_bytes(full: &[u8], max_rows: usize) -> Option<Vec<u8>> {
-        if max_rows == 0 || full.len() < INDEX_HEAD || &full[0..4] != b"CLX2" {
+    pub fn prefix_bytes(full: &[u8], max_rows: usize, pins_on_top: bool) -> Option<Vec<u8>> {
+        let total = raw_row_count(full)?;
+        if max_rows == 0 || total <= max_rows {
             return None;
         }
-        let total = u32_at(full, 4) as usize;
-        if total <= max_rows {
-            return None;
-        }
-        let mut at = INDEX_HEAD;
-        for _ in 0..max_rows {
-            if full.len().saturating_sub(at) < ROW {
-                return None;
+        let mut out = if !pins_on_top {
+            let mut at = INDEX_HEAD;
+            for _ in 0..max_rows {
+                at = raw_row_end(full, at)?;
             }
-            let end = at + ROW + usize::from(u16_at(full, at + 38));
-            if end > full.len() {
-                return None;
+            full[..at].to_vec()
+        } else {
+            let mut pinned = Vec::new();
+            let mut unpinned = Vec::new();
+            let mut at = INDEX_HEAD;
+            for _ in 0..total {
+                let end = raw_row_end(full, at)?;
+                if full[at + PINNED_AT] == 1 {
+                    pinned.push((at, end));
+                    if pinned.len() == max_rows {
+                        break;
+                    }
+                } else if unpinned.len() < max_rows - pinned.len() {
+                    unpinned.push((at, end));
+                }
+                at = end;
             }
-            at = end;
-        }
-        let mut out = Vec::with_capacity(at);
-        out.extend_from_slice(b"CLX2");
-        out.extend_from_slice(&(max_rows as u32).to_le_bytes());
-        out.extend_from_slice(&xxh64(&full[INDEX_HEAD..at], 0).to_le_bytes());
-        out.extend_from_slice(&full[INDEX_HEAD..at]);
+            unpinned.truncate(max_rows - pinned.len());
+            // Preserve chronological CLX2 row order so byte offsets remain monotonic under toggle.
+            pinned.extend(unpinned);
+            pinned.sort_unstable_by_key(|&(start, _)| start);
+            let payload_len: usize = pinned.iter().map(|&(start, end)| end - start).sum();
+            let mut out = Vec::with_capacity(INDEX_HEAD + payload_len);
+            out.extend_from_slice(&full[..INDEX_HEAD]);
+            for (start, end) in pinned {
+                out.extend_from_slice(&full[start..end]);
+            }
+            out
+        };
+        let sum = xxh64(&out[INDEX_HEAD..], 0);
+        out[4..8].copy_from_slice(&(max_rows as u32).to_le_bytes());
+        out[8..16].copy_from_slice(&sum.to_le_bytes());
         Some(out)
     }
 
     /// Walks raw `CLX2` index bytes and returns `(hash, time, pinned)` for every image row that
     /// fits on the first page of a list window of `height` points, without parsing the full index.
-    pub fn first_page_images(bytes: &[u8], height: f32) -> Vec<(u64, u64, bool)> {
+    pub fn first_page_images(bytes: &[u8], height: f32, pins_on_top: bool) -> Vec<(u64, u64, bool)> {
         let mut images = Vec::new();
-        if bytes.len() < INDEX_HEAD || &bytes[0..4] != b"CLX2" {
-            return images;
-        }
-        let count = u32_at(bytes, 4) as usize;
+        let Some(count) = raw_row_count(bytes) else { return images };
         let mut room = height - 52.0;
+        let mut unpinned_room = room;
+        let mut unpinned = Vec::new();
         let mut at = INDEX_HEAD;
         for _ in 0..count {
-            if room <= 0.0 || bytes.len().saturating_sub(at) < ROW {
+            if room <= 0.0 {
                 break;
             }
-            let end = at + ROW + usize::from(u16_at(bytes, at + 38));
-            if end > bytes.len() {
-                break;
-            }
+            let Some(end) = raw_row_end(bytes, at) else { break };
             let kind = kind_of(bytes[at + 24]).unwrap_or(Kind::Text);
-            if kind == Kind::Image {
-                images.push((u64_at(bytes, at + 8), u64_at(bytes, at), bytes[at + 25] == 1));
-                room -= 64.0;
-            } else {
-                room -= 34.0;
+            let row_h = if kind == Kind::Image { 64.0 } else { 34.0 };
+            let pinned = bytes[at + PINNED_AT] == 1;
+            let image = (kind == Kind::Image).then(|| (u64_at(bytes, at + 8), u64_at(bytes, at), pinned));
+            if !pins_on_top || pinned {
+                if let Some(img) = image {
+                    images.push(img);
+                }
+                room -= row_h;
+            } else if unpinned_room > 0.0 {
+                unpinned.push((row_h, image));
+                unpinned_room -= row_h;
             }
             at = end;
+        }
+        for (row_h, image) in unpinned {
+            if room <= 0.0 {
+                break;
+            }
+            if let Some(img) = image {
+                images.push(img);
+            }
+            room -= row_h;
         }
         images
     }
@@ -437,6 +489,29 @@ impl Index {
         !narrows || self.matches().len() != before
     }
 
+    /// Orders pinned rows ahead of unpinned rows (newest first within each group) when enabled, or
+    /// newest first overall when disabled. Returns whether the visible match order changed.
+    pub fn set_pins_on_top(&mut self, pins_on_top: bool) -> bool {
+        if self.pins_on_top == pins_on_top {
+            return false;
+        }
+        self.pins_on_top = pins_on_top;
+        let offsets_changed = sort_rows(&self.bytes, &mut self.offsets, pins_on_top);
+        if self.query.is_empty() {
+            offsets_changed
+        } else {
+            let filtered_changed = sort_rows(&self.bytes, &mut self.filtered, pins_on_top);
+            if filtered_changed {
+                self.starts.clear();
+            }
+            filtered_changed
+        }
+    }
+
+    pub fn pins_on_top(&self) -> bool {
+        self.pins_on_top
+    }
+
     pub fn matches(&self) -> &[u32] {
         if self.query.is_empty() { &self.offsets } else { &self.filtered }
     }
@@ -469,7 +544,7 @@ impl Index {
             hash: self.hash(at),
             bytes: u64_at(row, 16),
             kind: self.kind(at),
-            pinned: row[25] == 1,
+            pinned: row[PINNED_AT] == 1,
             size: (u32_at(row, 28), u32_at(row, 32)),
             preview: std::str::from_utf8(&row[ROW..ROW + preview]).unwrap_or(""),
         }
@@ -662,12 +737,78 @@ mod tests {
         let sum = xxh64(&full[16..], 0);
         full[8..16].copy_from_slice(&sum.to_le_bytes());
 
-        assert!(Index::prefix_bytes(&full, 4).is_none());
-        assert!(Index::prefix_bytes(&full, 5).is_none());
-        let prefix = Index::prefix_bytes(&full, 2).unwrap();
+        assert!(Index::prefix_bytes(&full, 4, false).is_none());
+        assert!(Index::prefix_bytes(&full, 5, false).is_none());
+        let prefix = Index::prefix_bytes(&full, 2, false).unwrap();
         assert_eq!(u32_at(&prefix, 4), 2);
         assert_eq!(u64_at(&prefix, 8), xxh64(&prefix[16..], 0));
-        assert_eq!(Index::first_page_images(&full, 420.0), vec![(0x100, 1000, false), (0x102, 1002, true)]);
-        assert_eq!(Index::first_page_images(&full, 120.0), vec![(0x100, 1000, false)]);
+        assert_eq!(Index::first_page_images(&full, 420.0, false), vec![(0x100, 1000, false), (0x102, 1002, true)]);
+        assert_eq!(Index::first_page_images(&full, 120.0, false), vec![(0x100, 1000, false)]);
+        // With pins_on_top, the pinned image at row 2 moves ahead of unpinned row 0.
+        assert_eq!(Index::first_page_images(&full, 420.0, true), vec![(0x102, 1002, true), (0x100, 1000, false)]);
+        assert_eq!(Index::first_page_images(&full, 116.0, true), vec![(0x102, 1002, true)]);
+        let pinned_prefix = Index::prefix_bytes(&full, 2, true).unwrap();
+        assert_eq!(u32_at(&pinned_prefix, 4), 2);
+        assert_eq!(u64_at(&pinned_prefix, 8), xxh64(&pinned_prefix[16..], 0));
+        // Prefix preserves chronological row order (0x100 then 0x102) while selecting the pinned row.
+        assert_eq!(Index::first_page_images(&pinned_prefix, 420.0, false), vec![(0x100, 1000, false), (0x102, 1002, true)]);
+        assert_eq!(Index::first_page_images(&pinned_prefix, 420.0, true), vec![(0x102, 1002, true), (0x100, 1000, false)]);
+    }
+
+    #[test]
+    fn pins_on_top_orders_live_and_preserves_search_filtering() {
+        let store = Store::memory();
+        let limits = Limits { items: 100, bytes: 1_000_000, age_ms: u64::MAX };
+        let save = |name: &str, time: u64| {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: name.into(), formats: vec![("text".into(), name.into())] };
+            store.save(clip, time, limits).unwrap();
+            Index::from_bytes(store.list().unwrap()).row(INDEX_HEAD as u32).hash
+        };
+        let a = save("alpha one", 10);
+        let _b = save("beta one", 20);
+        let c = save("alpha two", 30);
+        let _d = save("gamma one", 40);
+        let _e = save("alpha three", 50);
+        store.change(&[a, c], Change::Pin).unwrap();
+
+        let previews = |index: &Index| {
+            index.matches().iter().map(|&at| index.row(at).preview.to_owned()).collect::<Vec<_>>()
+        };
+
+        let mut index = Index::from_bytes(store.list().unwrap());
+        assert!(!index.pins_on_top());
+        assert_eq!(previews(&index), ["alpha three", "gamma one", "alpha two", "beta one", "alpha one"]);
+
+        // Toggling on orders pinned rows newest-first ahead of unpinned rows newest-first.
+        assert!(index.set_pins_on_top(true));
+        assert!(index.pins_on_top());
+        assert!(!index.set_pins_on_top(true));
+        assert_eq!(previews(&index), ["alpha two", "alpha one", "alpha three", "gamma one", "beta one"]);
+
+        // Search filtering preserves pins-on-top order across narrowing and widening edits.
+        index.filter("al");
+        assert_eq!(previews(&index), ["alpha two", "alpha one", "alpha three"]);
+        index.filter("alpha");
+        assert_eq!(previews(&index), ["alpha two", "alpha one", "alpha three"]);
+        assert_eq!(index.matches(), index.search("alpha"));
+
+        // Toggling off while filtered reorders both filtered matches and underlying offsets cleanly.
+        assert!(index.set_pins_on_top(false));
+        assert_eq!(previews(&index), ["alpha three", "alpha two", "alpha one"]);
+        assert_eq!(index.matches(), index.search("alpha"));
+        index.filter("alpha t");
+        assert_eq!(previews(&index), ["alpha three", "alpha two"]);
+
+        // Toggling back on while filtered keeps incremental search accurate.
+        assert!(index.set_pins_on_top(true));
+        assert_eq!(previews(&index), ["alpha two", "alpha three"]);
+        index.filter("alpha tw");
+        assert_eq!(previews(&index), ["alpha two"]);
+
+        // Clearing the query exposes the full pins-on-top order, then toggling off restores time order.
+        index.filter("");
+        assert_eq!(previews(&index), ["alpha two", "alpha one", "alpha three", "gamma one", "beta one"]);
+        assert!(index.set_pins_on_top(false));
+        assert_eq!(previews(&index), ["alpha three", "gamma one", "alpha two", "beta one", "alpha one"]);
     }
 }

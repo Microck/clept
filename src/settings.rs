@@ -22,6 +22,8 @@ pub struct Settings {
     pub at_cursor: bool,
     /// Every second row of the list has another ground.
     pub stripes: bool,
+    /// Keep pinned items at the top of the list.
+    pub pins_on_top: bool,
     /// Ask before an item is deleted from the list.
     pub ask_delete: bool,
     /// The width and height of the list at 100% scaling, as the user last dragged it. On a screen with
@@ -115,6 +117,7 @@ impl Default for Settings {
             paste: true,
             at_cursor: true,
             stripes: false,
+            pins_on_top: false,
             ask_delete: true,
             size: (560, 420),
             skip_private: true,
@@ -177,6 +180,7 @@ impl Settings {
             paste: on(value("paste")?)?,
             at_cursor: on(value("at-cursor")?)?,
             stripes: on(value("stripes")?)?,
+            pins_on_top: false,
             ask_delete: on(value("ask-delete")?)?,
             size: value("size").and_then(|value| size(value).ok_or(value))?,
             skip_private: on(value("skip-private")?)?,
@@ -189,10 +193,17 @@ impl Settings {
             ignored: Vec::new(),
             ignore_regex: Vec::new(),
         };
+        let mut saw_pins_on_top = false;
         let mut saw_skip_secrets = false;
         for line in lines {
             if let Some(rest) = line.strip_prefix("ignore ") {
                 settings.ignored.push(Program::parse(rest));
+            } else if let Some(rest) = line.strip_prefix("pins-on-top ") {
+                if saw_pins_on_top {
+                    return Err(line.to_owned());
+                }
+                settings.pins_on_top = on(rest)?;
+                saw_pins_on_top = true;
             } else if let Some(rest) = line.strip_prefix("skip-secrets ") {
                 if saw_skip_secrets {
                     return Err(line.to_owned());
@@ -239,6 +250,7 @@ impl Display for Settings {
         writeln!(f, "memory-only {}", on(self.memory_only))?;
         writeln!(f, "items {}\nmegabytes {}\ndays {}", self.items, self.megabytes, self.days)?;
         writeln!(f, "ignore-programs {}", on(self.ignore_programs))?;
+        writeln!(f, "pins-on-top {}", on(self.pins_on_top))?;
         writeln!(f, "skip-secrets {}", on(self.skip_secrets))?;
         self.ignored.iter().try_for_each(|program| writeln!(f, "ignore {program}"))?;
         self.ignore_regex.iter().try_for_each(|pattern| writeln!(f, "ignore-regex {pattern}"))
@@ -363,6 +375,7 @@ mod tests {
         let settings = Settings {
             hotkey: Hotkey { ctrl: true, alt: false, shift: true, win: true, key: HotkeyKey::F(12) },
             stripes: true,
+            pins_on_top: true,
             ask_delete: false,
             size: (1280, 240),
             memory_only: true,
@@ -394,6 +407,10 @@ mod tests {
             good.replace("560x420", "560x239"),
             good.replace("560x420", "560x-420"),
             good.replace("560x420", "560x70000"),
+            good.replace("pins-on-top off", "pins-on-top maybe"),
+            good.replace("pins-on-top off", "pins-on-top"),
+            good.replace("pins-on-top off\n", "pins-on-top on\npins-on-top off\n"),
+            format!("{good}pins-on-top on\n"),
             good.replace("skip-secrets off", "skip-secrets maybe"),
             good.clone() + "skip-secrets on\n",
             good.clone() + "skip-secrets\n",
@@ -434,6 +451,27 @@ mod tests {
                 ..Settings::default()
             }),
         );
+    }
+
+    #[test]
+    fn pins_on_top_is_optional_for_twelve_line_files_and_strict_when_present() {
+        let legacy = Settings::default()
+            .to_string()
+            .replace("pins-on-top off\n", "")
+            .replace("skip-secrets off\n", "");
+        assert_eq!(legacy.lines().count(), 12);
+        assert_eq!(Settings::parse(&legacy), Ok(Settings::default()));
+
+        let legacy_with_ignored = format!("{legacy}ignore KeePass\n");
+        let parsed = Settings::parse(&legacy_with_ignored).unwrap();
+        assert!(!parsed.pins_on_top);
+        assert_eq!(parsed.ignored, [Program::parse("KeePass")]);
+
+        let alongside = format!("{legacy}ignore KeePass\npins-on-top on\nignore ms-teams: Microsoft Teams\n");
+        let parsed = Settings::parse(&alongside).unwrap();
+        assert!(parsed.pins_on_top);
+        assert_eq!(parsed.ignored, ["KeePass", "ms-teams: Microsoft Teams"].map(Program::parse));
+        assert_eq!(Settings::parse(&parsed.to_string()), Ok(parsed));
     }
 
     /// Cmd has on macOS the part that Ctrl has elsewhere.

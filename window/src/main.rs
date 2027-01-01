@@ -295,6 +295,7 @@ struct CleanSurface {
     dark: bool,
     found_version: u64,
     stripes: bool,
+    pins_on_top: bool,
     ages: Vec<(u64, u64)>,
 }
 
@@ -340,19 +341,46 @@ impl History {
         }
     }
 
-    fn replace_list(&mut self, index: Index) {
+    fn replace_list(&mut self, mut index: Index) {
         if !self.open {
             self.query.clear();
         }
-        self.index = index;
         if !self.removing.is_empty() {
             // Sorted once, so each row can look up its hash.
             let mut removing = self.removing.clone();
             removing.sort_unstable();
-            self.index.retain(|hash| removing.binary_search(&hash).is_err());
+            index.retain(|hash| removing.binary_search(&hash).is_err());
         }
-        self.index.filter(&self.query.text);
+        index.set_pins_on_top(self.panel.settings.pins_on_top);
+        index.filter(&self.query.text);
+        self.index = index;
         self.rows_changed();
+    }
+
+    pub(crate) fn apply_pins_on_top(&mut self) {
+        let pins_on_top = self.panel.settings.pins_on_top;
+        if self.index.pins_on_top() == pins_on_top {
+            return;
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            *self.clean_surface.get_mut() = None;
+            #[cfg(windows)]
+            windows::disarm_fast_reveal();
+        }
+        let clip = (self.open && self.picked > 0 && self.picked < self.index.matches().len())
+            .then(|| self.hash(self.picked));
+        if !self.index.set_pins_on_top(pins_on_top) {
+            return;
+        }
+        self.rows_changed();
+        if let Some(clip) = clip
+            && let Some(at) = (0..self.index.matches().len()).find(|&at| self.hash(at) == clip)
+        {
+            self.picked = at;
+        } else {
+            self.picked = 0;
+        }
     }
 
     /// False when a late reply no longer affects anything on screen.
@@ -468,6 +496,7 @@ impl History {
                     }
                 }
                 self.panel = panel;
+                self.apply_pins_on_top();
             }
             ToWindow::WinV if self.recording => self.new_hotkey(Hotkey::WIN_V),
             ToWindow::WinV => return false,
@@ -767,7 +796,13 @@ impl History {
         // Deletion ignores mark order. Sort once so each row can look up its hash.
         hashes.sort_unstable();
         let keep = |hash| hashes.binary_search(&hash).is_err();
-        let picked = self.index.matches().get(self.picked).copied();
+        let picked = self.index.matches().get(self.picked).map(|&at| {
+            let before = self.index.matches()[..self.picked]
+                .iter()
+                .filter(|&&row| keep(self.index.hash(row)))
+                .count();
+            (before, keep(self.index.hash(at)))
+        });
         // The marked ones are deleted even when the query hides every row.
         self.index.retain(keep);
         self.marked.retain(|&hash| keep(hash));
@@ -782,11 +817,12 @@ impl History {
             tell(ToTray::Change { hashes, change: Change::Remove });
         }
         self.rows_changed();
-        // Offsets stay in order. Keep the highlight or move to the row that took its place.
-        if let Some(row) = picked {
-            match self.index.matches().binary_search(&row) {
-                Ok(at) => self.picked = at,
-                Err(at) => self.move_to(at, tx),
+        // Relative order stays intact. Keep the highlight or move to the row that took its place.
+        if let Some((at, kept)) = picked {
+            if kept {
+                self.picked = at;
+            } else {
+                self.move_to(at, tx);
             }
         }
     }
@@ -1030,6 +1066,7 @@ impl History {
             dark: env.system_dark,
             found_version: self.found_version,
             stripes: self.panel.settings.stripes,
+            pins_on_top: self.panel.settings.pins_on_top,
             ages: first_page_ages(&self.index, size.1, now_ms()),
         });
         *self.clean_surface.borrow_mut() = next;
@@ -1050,6 +1087,7 @@ impl History {
             || self.dragged_from.is_some()
             || clean.found_version != self.found_version
             || clean.stripes != self.panel.settings.stripes
+            || clean.pins_on_top != self.panel.settings.pins_on_top
             || clean.scale_bits != current_scale.to_bits()
         {
             return None;
@@ -1103,6 +1141,7 @@ impl History {
                 dark: env.system_dark,
                 found_version: self.found_version,
                 stripes: self.panel.settings.stripes,
+                pins_on_top: self.panel.settings.pins_on_top,
                 ages: first_page_ages(&self.index, self.size.get().1, now_ms()),
             })
         } else {
@@ -1126,6 +1165,7 @@ impl History {
             && self.dragged_from.is_none()
             && clean.found_version == self.found_version
             && clean.stripes == self.panel.settings.stripes
+            && clean.pins_on_top == self.panel.settings.pins_on_top
             && clean.scale_bits == current_scale.to_bits()
             && self.all_first_page_previews_ready(current_scale)
     }
@@ -1145,6 +1185,7 @@ impl History {
             || self.dragged_from.is_some()
             || clean.found_version != self.found_version
             || clean.stripes != self.panel.settings.stripes
+            || clean.pins_on_top != self.panel.settings.pins_on_top
             || clean.scale_bits != current_scale.to_bits()
         {
             return None;
@@ -1825,7 +1866,7 @@ fn listen(window: AppHandle<History>) {
     let hosted = linux::List::start();
     let mut pipe = std::io::stdin().lock();
     let mut shown = Weak::new();
-    let mut first_size = Some(Settings::default().size);
+    let mut first_settings = Some((Settings::default().size, Settings::default().pins_on_top));
     while let Ok(message) = ToWindow::receive(&mut pipe) {
         #[cfg(windows)]
         if !matches!(message, ToWindow::Show(Page::List { .. })) {
@@ -1833,50 +1874,38 @@ fn listen(window: AppHandle<History>) {
         }
         #[cfg(target_os = "linux")]
         let Some(message) = (if let Some(hosted) = &hosted { hosted.take(message) } else { Some(message) }) else { continue };
-        if let Some(size) = &mut first_size {
-            match message {
-                ToWindow::Settings(ref panel) => *size = panel.settings.size,
-                ToWindow::List(bytes, _) => {
-                    // Decode and map first-page fonts while Rune connects to the desktop.
-                    let index = Index::from_bytes(bytes);
-                    #[cfg(target_os = "linux")]
-                    linux::preload_text(font_sample(&index, size.1.into()));
-                    #[cfg(target_os = "macos")]
-                    prepare_fonts(font_sample(&index, size.1.into()));
-                    #[cfg(windows)]
-                    windows::preload_first_page(&index, size.1.into());
-                    first_size = None;
-                    window.update(move |s, tx| {
-                        s.needs_full_list.set(false);
-                        s.replace_list(index);
-                        #[cfg(windows)]
-                        windows::prepare_emoji(s, tx);
-                        #[cfg(not(windows))]
-                        let _ = tx;
-                    });
+        if let Some((size, pins_on_top)) = &mut first_settings {
+            let (bytes, is_prefix) = match message {
+                ToWindow::List(bytes, _) => (bytes, false),
+                ToWindow::ListPrefix(bytes) => (bytes, true),
+                other => {
+                    if let ToWindow::Settings(ref panel) = other {
+                        *size = panel.settings.size;
+                        *pins_on_top = panel.settings.pins_on_top;
+                    }
+                    deliver(&window, other, &mut shown);
                     continue;
                 }
-                ToWindow::ListPrefix(bytes) => {
-                    let index = Index::from_bytes(bytes);
-                    #[cfg(target_os = "linux")]
-                    linux::preload_text(font_sample(&index, size.1.into()));
-                    #[cfg(target_os = "macos")]
-                    prepare_fonts(font_sample(&index, size.1.into()));
-                    #[cfg(windows)]
-                    windows::preload_first_page(&index, size.1.into());
-                    first_size = None;
-                    window.update(move |s, tx| {
-                        s.needs_full_list.set(true);
-                        s.replace_list(index);
-                        #[cfg(windows)]
-                        windows::prepare_emoji(s, tx);
-                        #[cfg(not(windows))]
-                        let _ = tx;
-                    });
-                    continue;
-                }
-                _ => {}
-            }
+            };
+            // Decode and map first-page fonts while Rune connects to the desktop.
+            let mut index = Index::from_bytes(bytes);
+            index.set_pins_on_top(*pins_on_top);
+            #[cfg(target_os = "linux")]
+            linux::preload_text(font_sample(&index, size.1.into()));
+            #[cfg(target_os = "macos")]
+            prepare_fonts(font_sample(&index, size.1.into()));
+            #[cfg(windows)]
+            windows::preload_first_page(&index, size.1.into());
+            first_settings = None;
+            window.update(move |s, tx| {
+                s.needs_full_list.set(is_prefix);
+                s.replace_list(index);
+                #[cfg(windows)]
+                windows::prepare_emoji(s, tx);
+                #[cfg(not(windows))]
+                let _ = tx;
+            });
+            continue;
         }
         deliver(&window, message, &mut shown);
     }
@@ -3871,5 +3900,100 @@ mod tests {
         press(&mut list, Key::Up);
         assert_eq!(list.state.picked, 0);
         assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == fourth));
+    }
+
+    #[test]
+    fn toggling_pins_on_top_reorders_rows_preserves_highlight_and_supports_deletion() {
+        let (mut list, store) = open_list(420.0, &["alpha", "beta", "gamma", "delta"]);
+        let names = |list: &Runtime<History>| {
+            (0..list.state.index.matches().len())
+                .map(|at| list.state.row(at).preview.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&list), ["delta", "gamma", "beta", "alpha"]);
+        let gamma = list.state.hash(1);
+        let alpha = list.state.hash(3);
+        store.change(&[alpha, gamma], Change::Pin).unwrap();
+        send_list(&mut list, &store);
+        assert_eq!(names(&list), ["delta", "gamma", "beta", "alpha"]);
+
+        // Turn pins-on-top on while row 0 is highlighted: pinned rows move to the top, row 0 updates.
+        let version_before = list.state.found_version;
+        let mut panel = super::Panel::default();
+        panel.settings.pins_on_top = true;
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
+        list.frame(0.016);
+        assert!(list.state.found_version > version_before);
+        assert_eq!(names(&list), ["gamma", "alpha", "delta", "beta"]);
+        assert_eq!(highlighted(&list), (0, "gamma"));
+
+        // Highlight an unpinned row, then toggle pins-on-top off: highlight follows that clip.
+        press(&mut list, Key::Down);
+        press(&mut list, Key::Down);
+        assert_eq!(highlighted(&list), (2, "delta"));
+        let version_before = list.state.found_version;
+        panel.settings.pins_on_top = false;
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
+        list.frame(0.016);
+        assert!(list.state.found_version > version_before);
+        assert_eq!(names(&list), ["delta", "gamma", "beta", "alpha"]);
+        assert_eq!(highlighted(&list), (0, "delta"));
+
+        // Highlight "beta" (row 2), then toggle pins-on-top back on: highlight follows "beta" to row 3.
+        press(&mut list, Key::Down);
+        press(&mut list, Key::Down);
+        assert_eq!(highlighted(&list), (2, "beta"));
+        panel.settings.pins_on_top = true;
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
+        list.frame(0.016);
+        assert_eq!(names(&list), ["gamma", "alpha", "delta", "beta"]);
+        assert_eq!(highlighted(&list), (3, "beta"));
+
+        // Toggling while an active search narrows the list reorders filtered matches and keeps highlight.
+        list.paste("l");
+        list.frame(0.016);
+        assert_eq!(names(&list), ["alpha", "delta"]);
+        press(&mut list, Key::Down);
+        assert_eq!(highlighted(&list), (1, "delta"));
+        panel.settings.pins_on_top = false;
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
+        list.frame(0.016);
+        assert_eq!(names(&list), ["delta", "alpha"]);
+        assert_eq!(highlighted(&list), (0, "delta"));
+        press(&mut list, Key::Down);
+        assert_eq!(highlighted(&list), (1, "alpha"));
+        panel.settings.pins_on_top = true;
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
+        list.frame(0.016);
+        assert_eq!(names(&list), ["alpha", "delta"]);
+        assert_eq!(highlighted(&list), (0, "alpha"));
+        list.state.query.clear();
+        list.update(|s, _| s.search());
+        list.frame(0.016);
+
+        // Cold-start ListPrefix with pins_on_top surfaces pinned rows beyond the raw chronological prefix.
+        let full = store.list().unwrap();
+        let prefix = Index::prefix_bytes(&full, 2, true).unwrap();
+        list.update_if(|s, tx| s.receive(ToWindow::ListPrefix(prefix), tx));
+        assert_eq!(names(&list), ["gamma", "alpha"]);
+        list.update_if(|s, tx| s.receive(ToWindow::List(full, 0), tx));
+        assert_eq!(names(&list), ["gamma", "alpha", "delta", "beta"]);
+
+        // Deleting a row before a highlighted unpinned row with pins_on_top enabled preserves the highlight.
+        list.state.panel.settings.ask_delete = false;
+        list.update(|s, tx| s.move_to(3, tx));
+        assert_eq!(highlighted(&list), (3, "beta"));
+        let delta = list.state.hash(2);
+        list.update(|s, tx| s.delete(vec![delta], tx));
+        assert_eq!(names(&list), ["gamma", "alpha", "beta"]);
+        assert_eq!(highlighted(&list), (2, "beta"));
+
+        // Deleting the highlighted row moves highlight to the row that took its place.
+        list.update(|s, tx| s.move_to(1, tx));
+        assert_eq!(highlighted(&list), (1, "alpha"));
+        let alpha_hash = list.state.hash(1);
+        list.update(|s, tx| s.delete(vec![alpha_hash], tx));
+        assert_eq!(names(&list), ["gamma", "beta"]);
+        assert_eq!(highlighted(&list), (1, "beta"));
     }
 }
