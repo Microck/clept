@@ -106,7 +106,7 @@ dependencies = [
 
 [[package]]
 name = "clept"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2",
  "chacha20poly1305",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "clept-palette"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "clept",
  "dispatch2",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "clept-window"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "clept",
  "embed-resource",
