@@ -34,7 +34,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString};
 
-use crate::color::parse_hex_color;
+use crate::color::{composite_over_srgb, parse_hex_color};
 use crate::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use crate::preview::Preview;
 use crate::settings::{Hotkey, Program, SIZE_MIN, Settings};
@@ -227,6 +227,10 @@ fn hex_rgba(hex: u32, alpha: f64) -> Rgba {
     )
 }
 
+fn srgb_rgba([r, g, b]: [u8; 3]) -> Rgba {
+    Rgba(f64::from(r) / 255.0, f64::from(g) / 255.0, f64::from(b) / 255.0, 1.0)
+}
+
 struct CfColor(*const c_void);
 
 impl CfColor {
@@ -245,6 +249,7 @@ impl Drop for CfColor {
 
 struct Theme {
     ground: Rgba,
+    ground_srgb: [u8; 3],
     stripe: Rgba,
     raised: Rgba,
     edge: Rgba,
@@ -277,8 +282,10 @@ impl Theme {
         let picked = hex_rgba(0x02787d, 1.0);
         let on_picked = hex_rgba(0xffffff, 1.0);
         let on_picked_quiet = hex_rgba(0xffffff, 0.9);
+        let ground_srgb = if dark { [0x17, 0x17, 0x19] } else { [0xff, 0xff, 0xff] };
         Self {
-            ground: of(0x171719, 0xffffff),
+            ground: srgb_rgba(ground_srgb),
+            ground_srgb,
             stripe: of(0x1e1e21, 0xf6f5f7),
             raised: of(0x2a2a2e, 0xf1eff2),
             edge: hex_rgba(0x80808a, 0.25),
@@ -2350,12 +2357,10 @@ fn draw_color_swatch(
     c: &Theme,
     x: f64,
     y: f64,
-    [r, g, b, a]: [u8; 4],
+    rgba: [u8; 4],
     is_picked: bool,
 ) {
-    let alpha = f64::from(a) / 255.0;
-    let over = |fg: u8, bg: f64| bg * (1.0 - alpha) + (f64::from(fg) / 255.0) * alpha;
-    let fill = Rgba(over(r, c.ground.0), over(g, c.ground.1), over(b, c.ground.2), 1.0);
+    let fill = srgb_rgba(composite_over_srgb(rgba, c.ground_srgb));
     let border = if is_picked {
         Rgba(c.on_picked.0, c.on_picked.1, c.on_picked.2, 0.35)
     } else {

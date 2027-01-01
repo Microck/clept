@@ -28,9 +28,18 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
     Some([hex_byte(r1, r2)?, hex_byte(g1, g2)?, hex_byte(b1, b2)?, hex_byte(a1, a2)?])
 }
 
+/// Composites an sRGB `[r, g, b, a]` color over an opaque sRGB `[r, g, b]` background
+/// using standard sRGB source-over blending (matching CSS and CoreGraphics).
+pub fn composite_over_srgb([r, g, b, a]: [u8; 4], bg: [u8; 3]) -> [u8; 3] {
+    let alpha = u16::from(a);
+    let inv = 255 - alpha;
+    let blend = |fg: u8, bg: u8| ((u16::from(fg) * alpha + u16::from(bg) * inv + 127) / 255) as u8;
+    [blend(r, bg[0]), blend(g, bg[1]), blend(b, bg[2])]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_hex_color;
+    use super::{composite_over_srgb, parse_hex_color};
 
     #[test]
     fn parses_shorthand_rgb_and_rgba() {
@@ -126,6 +135,23 @@ mod tests {
             "9c3b8ef",
         ] {
             assert_eq!(parse_hex_color(sample), None, "expected None for {sample:?}");
+        }
+    }
+
+    #[test]
+    fn composites_translucent_colors_in_srgb() {
+        let white = [0xff, 0xff, 0xff];
+        let dark = [0x17, 0x17, 0x19];
+
+        assert_eq!(composite_over_srgb([0x02, 0x78, 0x7d, 0xff], white), [0x02, 0x78, 0x7d]);
+        assert_eq!(composite_over_srgb([0x02, 0x78, 0x7d, 0xff], dark), [0x02, 0x78, 0x7d]);
+        assert_eq!(composite_over_srgb([0xff, 0x00, 0x00, 0x00], white), white);
+        assert_eq!(composite_over_srgb([0xff, 0x00, 0x00, 0x00], dark), dark);
+        assert_eq!(composite_over_srgb([0x00, 0x00, 0x00, 0x80], white), [127, 127, 127]);
+        assert_eq!(composite_over_srgb([0x00, 0xff, 0x00, 0x80], white), [127, 255, 127]);
+        assert_eq!(composite_over_srgb([0x00, 0xff, 0x00, 0x80], dark), [11, 139, 12]);
+        for a in 0..=255u8 {
+            assert_eq!(composite_over_srgb([dark[0], dark[1], dark[2], a], dark), dark);
         }
     }
 }
