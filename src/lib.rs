@@ -21,6 +21,7 @@ pub mod key;
 #[cfg(target_os = "linux")]
 #[path = "linux/key.rs"]
 pub mod key;
+pub mod nav;
 #[cfg(target_os = "macos")]
 pub mod palette;
 pub mod picker;
