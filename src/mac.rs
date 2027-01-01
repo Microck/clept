@@ -8,6 +8,7 @@ pub mod clipboard;
 mod formats;
 mod hotkey;
 mod palette;
+pub mod picker;
 
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
@@ -142,10 +143,28 @@ impl Drop for Activity {
 }
 
 /// A menu bar app stays at utility priority even while its nonactivating panel
-/// has the keyboard. Give the main thread interactive priority only for the list.
+/// has the keyboard. Give the process and main thread interactive priority only for the list.
 pub struct Interaction {
     _active: Activity,
-    previous: Option<(libc::qos_class_t, i32)>,
+    previous_qos: Option<(libc::qos_class_t, i32)>,
+    previous_role: Option<i32>,
+}
+
+const TASK_CATEGORY_POLICY: u32 = 1;
+const TASK_FOREGROUND_APPLICATION: i32 = 1;
+
+unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn task_policy_set(task: u32, flavor: u32, info: *const i32, count: u32) -> i32;
+    fn task_policy_get(task: u32, flavor: u32, info: *mut i32, count: *mut u32, get_default: *mut i32) -> i32;
+}
+
+/// Promotes the calling thread to `QOS_CLASS_USER_INTERACTIVE` so startup pipe reads and index
+/// parsing run on Apple Silicon performance cores instead of efficiency cores.
+pub fn promote_thread() {
+    unsafe {
+        let _ = libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
 }
 
 impl Interaction {
@@ -154,24 +173,45 @@ impl Interaction {
         let mut class = QOS_CLASS_UNSPECIFIED;
         let mut priority = 0;
         // Never change a priority that cannot be restored when the panel closes.
-        let raised = unsafe {
+        let raised_qos = unsafe {
             libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) == 0
                 && !matches!(class, QOS_CLASS_UNSPECIFIED | QOS_CLASS_USER_INTERACTIVE)
                 && libc::pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0
         };
+        let mut role = 0i32;
+        let mut count = 1u32;
+        let mut default = 0i32;
+        let raised_role = unsafe {
+            task_policy_get(mach_task_self_, TASK_CATEGORY_POLICY, &mut role, &mut count, &mut default) == 0
+                && role != TASK_FOREGROUND_APPLICATION
+                && task_policy_set(mach_task_self_, TASK_CATEGORY_POLICY, &TASK_FOREGROUND_APPLICATION, 1) == 0
+        };
         Interaction {
             _active: Activity::begin(ns_string!("Browse clipboard history")),
-            previous: raised.then_some((class, priority)),
+            previous_qos: raised_qos.then_some((class, priority)),
+            previous_role: raised_role.then_some(role),
         }
     }
 }
 
 impl Drop for Interaction {
     fn drop(&mut self) {
-        if let Some((class, priority)) = self.previous {
+        if let Some(role) = self.previous_role {
+            unsafe {
+                let _ = task_policy_set(mach_task_self_, TASK_CATEGORY_POLICY, &role, 1);
+            }
+        }
+        if let Some((class, priority)) = self.previous_qos {
             unsafe { libc::pthread_set_qos_class_self_np(class, priority) };
         }
     }
+}
+
+pub(crate) fn display_scale() -> f32 {
+    let id = CGMainDisplayID();
+    let points = CGDisplayBounds(id).size.width;
+    let pixels = CGDisplayCopyDisplayMode(id).map_or(0, |mode| CGDisplayMode::pixel_width(Some(&mode)));
+    if points > 0.0 && pixels > 0 { (pixels as f64 / points).round().max(1.0) as f32 } else { 1.0 }
 }
 
 /// AppKit looks for the graphics devices while it makes a program's first window, on the main thread and
@@ -192,7 +232,7 @@ pub fn find_graphics() {
 
 /// Opens the list for the program in front, also from the menu: a click up there leaves it in front.
 pub fn open_list() {
-    let _opening = Activity::begin(ns_string!("Open clipboard history"));
+    let _opening = Interaction::begin();
     let front = front().filter(|front| !is_clept(front));
     let into = front.map_or(0, |front| front.processIdentifier());
     // Before the request for the list, which paste() can only see together with this.
@@ -426,6 +466,8 @@ impl Tray {
         // Where macOS wants a program's data.
         let data = std::env::home_dir().map(|home| home.join("Library/Application Support"));
         let Some(first_run) = tray::start(data) else { return false };
+        // Return transient buffers allocated while opening and validating a large history.
+        release_picker_memory();
         // Know which app to ignore before the clipboard thread can see its first copy.
         self.watch();
         hotkey::listen();

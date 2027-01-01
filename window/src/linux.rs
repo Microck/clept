@@ -156,7 +156,12 @@ impl List {
     pub fn take(&self, message: ToWindow) -> Option<ToWindow> {
         let rest = match &message {
             ToWindow::Settings(_) => Some(message.clone()),
-            ToWindow::List(..) | ToWindow::Prepare | ToWindow::Preview { .. } | ToWindow::Show(Page::List { .. }) => None,
+            ToWindow::List(..)
+            | ToWindow::ListPrefix(_)
+            | ToWindow::Prepare
+            | ToWindow::Preview { .. }
+            | ToWindow::PreloadPreview { .. }
+            | ToWindow::Show(Page::List { .. }) => None,
             ToWindow::WinV | ToWindow::Show(Page::Settings) => return Some(message),
         };
         let opens = matches!(message, ToWindow::Show(_));
@@ -863,6 +868,9 @@ impl Thread {
         }
         shown.surface.frame(&handle, ());
         shown.surface.commit();
+        if self.list.state.needs_full_list.replace(false) {
+            crate::tell(clept::picker::ToTray::Ready);
+        }
         if matches!(shown.place, Place::Popup { .. }) && !self.state.popup_seen && self.state.popup_by.is_none() {
             self.state.popup_by = Some(Instant::now() + POPUP);
         }

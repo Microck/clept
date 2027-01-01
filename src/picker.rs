@@ -15,10 +15,15 @@ pub enum ToWindow {
     /// The bytes of an Index, and how many clips the window asked to remove that this list answers, in the
     /// order it asked. The window leaves out the others until then.
     List(Vec<u8>, usize),
+    /// The first-page rows of a larger Index, sent ahead of Show on a cold start so the window
+    /// can paint immediately and then request the full list with `ToTray::Ready`.
+    ListPrefix(Vec<u8>),
     /// The tray has finished loading its initial history and no shortcut is waiting.
     Prepare,
     /// The answer to ToTray::Preview. None when the clip has none.
     Preview { request: PreviewRequest, preview: Option<Preview> },
+    /// A first-page preview decoded proactively by the tray during cold start.
+    PreloadPreview { request: PreviewRequest, preview: Option<Preview> },
     Settings(Panel),
     /// The user pressed Win+V as the new hotkey. Windows tells no window about that.
     WinV,
@@ -81,6 +86,8 @@ impl std::fmt::Display for PreviewRequest {
 /// From the window to the tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToTray {
+    /// The picker painted its first frame from a `ListPrefix` and is ready for the full index.
+    Ready,
     /// Both windows have been closed since this many Show messages.
     Idle(u64),
     /// The list is off the screen, and has been since this many Show messages. Only on macOS, where the program
@@ -177,10 +184,15 @@ impl ToWindow {
     pub fn send(&self, out: &mut impl Write) -> Result<(), Error> {
         match self {
             ToWindow::List(index, removed) => send(out, format!("list {removed} {}", index.len()), index),
+            ToWindow::ListPrefix(index) => send(out, format!("list-prefix {}", index.len()), index),
             ToWindow::Prepare => send(out, "prepare".into(), &[]),
             ToWindow::Preview { request, preview: None } => send(out, format!("no-preview {request}"), &[]),
             ToWindow::Preview { request, preview: Some(Preview { size, rgba }) } => {
                 send(out, format!("preview {request} {} {}", size.0, size.1), rgba)
+            }
+            ToWindow::PreloadPreview { request, preview: None } => send(out, format!("no-preload-preview {request}"), &[]),
+            ToWindow::PreloadPreview { request, preview: Some(Preview { size, rgba }) } => {
+                send(out, format!("preload-preview {request} {} {}", size.0, size.1), rgba)
             }
             ToWindow::Settings(panel) => {
                 let settings = panel.settings.to_string();
@@ -207,6 +219,7 @@ impl ToWindow {
                 let removed = words.number()?;
                 ToWindow::List(words.rest(input)?, removed)
             }
+            Some("list-prefix") => ToWindow::ListPrefix(words.rest(input)?),
             Some("prepare") => ToWindow::Prepare,
             Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
@@ -218,6 +231,17 @@ impl ToWindow {
                     .ok_or(ErrorKind::InvalidData)?;
                 let rgba = read(input, length)?;
                 ToWindow::Preview { request, preview: Some(Preview { size, rgba }) }
+            }
+            Some("no-preload-preview") => ToWindow::PreloadPreview { request: words.preview_request()?, preview: None },
+            Some("preload-preview") => {
+                let request = words.preview_request()?;
+                let size = (words.number::<u32>()?, words.number::<u32>()?);
+                let length = usize::try_from(size.0)
+                    .ok()
+                    .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
+                    .ok_or(ErrorKind::InvalidData)?;
+                let rgba = read(input, length)?;
+                ToWindow::PreloadPreview { request, preview: Some(Preview { size, rgba }) }
             }
             Some("settings") => {
                 let left_on_disk = words.number()?;
@@ -248,6 +272,7 @@ impl ToTray {
             what.to_owned() + &hashes.iter().map(|hash| format!(" {hash:x}")).collect::<String>()
         };
         match self {
+            ToTray::Ready => send(out, "ready".into(), &[]),
             ToTray::Idle(shows) => send(out, format!("idle {shows}"), &[]),
             ToTray::Closed(shows) => send(out, format!("closed {shows}"), &[]),
             ToTray::Pick { hashes, plain, into } => {
@@ -279,6 +304,7 @@ impl ToTray {
         let line = line(input)?;
         let mut words = Words(line.split_ascii_whitespace());
         Ok(match words.0.next() {
+            Some("ready") => ToTray::Ready,
             Some("idle") => ToTray::Idle(words.number()?),
             Some("closed") => ToTray::Closed(words.number()?),
             Some("pick") => ToTray::Pick { into: words.number()?, hashes: words.hashes()?, plain: false },
@@ -466,13 +492,23 @@ impl Picker {
         self.send_list(store, 0)
     }
 
+    /// Reads the latest index bytes and advances the cursor, without sending yet. Call
+    /// `reset_list()` if sending those bytes fails.
+    pub fn take_list_update(&mut self, store: &Store) -> Option<Vec<u8>> {
+        match self.list.refresh(store) {
+            Ok(None) => None,
+            Ok(Some(bytes)) => Some(bytes),
+            Err(_) => Some(Vec::new()),
+        }
+    }
+
+    pub fn reset_list(&mut self) {
+        self.list = ListCursor::default();
+    }
+
     fn send_list(&mut self, store: &Store, removed: usize) -> Result<(), Error> {
-        let bytes = match self.list.refresh(store) {
-            Ok(None) => return Ok(()),
-            Ok(Some(bytes)) => bytes,
-            Err(_) => Vec::new(),
-        };
-        self.send(ToWindow::List(bytes, removed)).inspect_err(|_| self.list = ListCursor::default())
+        let Some(bytes) = self.take_list_update(store) else { return Ok(()) };
+        self.send(ToWindow::List(bytes, removed)).inspect_err(|_| self.reset_list())
     }
 
     pub fn refresh_list(&mut self, store: &Store) {
@@ -855,9 +891,12 @@ mod tests {
         let to_window = [
             ToWindow::List(b"rows\nand rows".to_vec(), 0),
             ToWindow::List(vec![7; 100_000], 3),
+            ToWindow::ListPrefix(b"prefix".to_vec()),
             ToWindow::Prepare,
             ToWindow::Preview { request, preview: None },
             ToWindow::Preview { request, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
+            ToWindow::PreloadPreview { request, preview: None },
+            ToWindow::PreloadPreview { request, preview: Some(Preview { size: (1, 1), rgba: b"abcd".to_vec() }) },
             ToWindow::Settings(panel),
             ToWindow::Settings(Panel { hotkey_by_desktop: true, ..Panel::default() }),
             ToWindow::WinV,
@@ -872,6 +911,7 @@ mod tests {
         assert_eq!(ToWindow::receive(&mut pipe).unwrap_err().kind(), ErrorKind::UnexpectedEof);
 
         let to_tray = [
+            ToTray::Ready,
             ToTray::Idle(4),
             ToTray::Closed(u64::MAX),
             ToTray::Pick { hashes: vec![0xab, u64::MAX], plain: false, into: i32::MIN },

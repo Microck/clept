@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::picker::{Page, Panel, Picker, PreviewRequest, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
-use clept::store::{Change, Clip, Error, Limits, Store};
+use clept::store::{Change, Clip, Error, Index, Limits, Store};
 use clept::{files, key, preview};
 
 use crate::system::{self, COMPUTER, alert, ask, clipboard};
@@ -30,8 +30,26 @@ static TO_WRITE: Condvar = Condvar::new();
 static WRITTEN: Condvar = Condvar::new();
 /// Whoever holds this may then wait for the store, and never the other way round.
 static PICKER: Mutex<Picker> = Mutex::new(Picker::new(from_window));
+/// Full index bytes waiting for a cold-started picker to finish painting its `ListPrefix`.
+enum DeferredList {
+    Pending(u64, Vec<u8>),
+    Stale(u64),
+}
+
+impl DeferredList {
+    fn connection(&self) -> u64 {
+        match self {
+            DeferredList::Pending(conn, _) | DeferredList::Stale(conn) => *conn,
+        }
+    }
+}
+
+static DEFERRED_LIST: Mutex<Option<DeferredList>> = Mutex::new(None);
 static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new(), 0));
 static PREVIEW_READY: Condvar = Condvar::new();
+/// Rows sent ahead of `Show` on a cold start so Frame 1 renders without waiting on thousands of
+/// off-screen rows. Enough to fill a viewport with a small scrollbar delta.
+const PREFIX_ROWS: usize = 64;
 static HOTKEY_TAKEN: AtomicBool = AtomicBool::new(false);
 /// Connection to the window recording a new hotkey, or zero. The previous window can exit after the next starts.
 static RECORDING: AtomicU64 = AtomicU64::new(0);
@@ -231,9 +249,29 @@ fn open_store(memory_only: bool) -> Option<Store> {
 /// Runs on the thread that hears the window.
 fn from_window(connection: u64, message: ToTray) {
     match message {
+        ToTray::Ready => {
+            let deferred = lock(&DEFERRED_LIST).take_if(|entry| entry.connection() == connection);
+            if let Some(deferred) = deferred {
+                let mut picker = lock(&PICKER);
+                if picker.connection() == Some(connection) {
+                    match deferred {
+                        DeferredList::Pending(_, full) if picker.list_matches(&store()) => {
+                            picker.send(ToWindow::List(full, 0)).inspect_err(|_| picker.reset_list()).ok();
+                        }
+                        _ => {
+                            drop(deferred);
+                            picker.refresh_list(&store());
+                        }
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                system::release_picker_memory();
+            }
+        }
         ToTray::Idle(shows) => {
             let retired = lock(&PICKER).retire(connection, shows);
             if let Some(mut child) = retired {
+                let _ = lock(&DEFERRED_LIST).take_if(|entry| entry.connection() == connection);
                 // wait closes stdin. The tray can already start the next window.
                 child.wait().ok();
                 #[cfg(target_os = "macos")]
@@ -246,11 +284,12 @@ fn from_window(connection: u64, message: ToTray) {
             // A clip that is already gone is what a delete wanted, and the list shows the truth next.
             let _ = store().change(&hashes, change);
             let removed = if change == Change::Remove { hashes.len() } else { 0 };
+            *lock(&DEFERRED_LIST) = None;
             lock(&PICKER).answer_change(connection, removed, &store());
         }
         ToTray::Preview(request) => {
             if let Some(mut previews) = previews_for(connection) {
-                previews.ask(request);
+                previews.ask(request, false);
                 PREVIEW_READY.notify_one();
             }
         }
@@ -292,12 +331,27 @@ fn tell(picker: &mut Picker, message: fn() -> ToWindow) {
 }
 
 pub fn refresh_list() {
-    lock(&PICKER).refresh_list(&store());
+    let mut picker = lock(&PICKER);
+    let mut deferred = lock(&DEFERRED_LIST);
+    if let Some(entry) = deferred.as_ref()
+        && picker.connection() == Some(entry.connection())
+    {
+        *deferred = Some(DeferredList::Stale(entry.connection()));
+        picker.reset_list();
+        return;
+    }
+    *deferred = None;
+    drop(deferred);
+    picker.refresh_list(&store());
 }
 
 #[cfg(target_os = "macos")]
 pub fn update_list() {
-    lock(&PICKER).update_list(&store()).ok();
+    let mut picker = lock(&PICKER);
+    if lock(&DEFERRED_LIST).as_ref().is_some_and(|entry| picker.connection() == Some(entry.connection())) {
+        return;
+    }
+    picker.update_list(&store()).ok();
 }
 
 fn preferences() -> Panel {
@@ -339,12 +393,35 @@ fn panel() -> ToWindow {
 fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     let (process, is_new) = picker.load()?;
     if is_new {
+        *lock(&DEFERRED_LIST) = None;
         // Looking up every open program's name and counting files is only needed for settings.
         picker.send(ToWindow::Settings(preferences()))?;
     }
     // Load the list while the new window is hidden. Later presses need only check for changes.
     picker.update_list(&store())?;
+    #[cfg(target_os = "macos")]
+    system::release_picker_memory();
     Ok(process)
+}
+
+fn preload_first_page_previews(connection: u64, index_bytes: &[u8], size: (u16, u16)) {
+    let images = Index::first_page_images(index_bytes, f32::from(size.1));
+    if images.is_empty() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let scale = system::display_scale();
+    #[cfg(not(target_os = "macos"))]
+    let scale = 1.0_f32;
+    let side_by_side = (f32::from(size.0) / 560.0).floor().max(1.0);
+    let fit = ((160.0 * side_by_side * scale) as u32, (56.0 * scale) as u32);
+    if let Some(mut previews) = previews_for(connection) {
+        // Queue in reverse so `make_previews` (LIFO) decodes the top-most visible image first.
+        for (hash, time, pinned) in images.into_iter().rev() {
+            previews.ask(PreviewRequest { hash, time, pinned, fit }, true);
+        }
+        PREVIEW_READY.notify_one();
+    }
 }
 
 pub fn show_settings() {
@@ -357,11 +434,28 @@ pub fn show(page: impl FnOnce(u32) -> Page) {
         let mut picker = lock(&PICKER);
         let (process, is_new) = picker.load()?;
         if is_new {
+            *lock(&DEFERRED_LIST) = None;
             // Looking up every open program's name and counting files is only needed for settings.
             picker.send(ToWindow::Settings(preferences()))?;
-            picker.update_list(&store())?;
         }
         let page = page(process);
+        if is_new {
+            let full = picker.take_list_update(&store()).unwrap_or_default();
+            if matches!(page, Page::List { .. }) && let Some(connection) = picker.connection() {
+                preload_first_page_previews(connection, &full, settings().size);
+            }
+            if matches!(page, Page::List { .. })
+                && let Some(prefix) = Index::prefix_bytes(&full, PREFIX_ROWS)
+                && let Some(connection) = picker.connection()
+            {
+                picker.send(ToWindow::ListPrefix(prefix)).inspect_err(|_| picker.reset_list())?;
+                *lock(&DEFERRED_LIST) = Some(DeferredList::Pending(connection, full));
+            } else {
+                picker.send(ToWindow::List(full, 0)).inspect_err(|_| picker.reset_list())?;
+                #[cfg(target_os = "macos")]
+                system::release_picker_memory();
+            }
+        }
         if page == Page::Settings {
             if !is_new {
                 picker.update_list(&store())?;
@@ -389,8 +483,8 @@ pub fn show(page: impl FnOnce(u32) -> Page) {
 }
 
 /// At most one request per cached picture, including the one being decoded, and the connection to the window that
-/// asked.
-struct Previews(Vec<PreviewRequest>, u64);
+/// asked. The boolean marks proactive cold-start preloads.
+struct Previews(Vec<(PreviewRequest, bool)>, u64);
 
 /// The requests, for a message from this window. None when a newer one has asked: what the old one said last can
 /// come later, and both show the same pictures. Nobody waits for the requests of the old one any more. It answers
@@ -404,39 +498,43 @@ fn previews_for(connection: u64) -> Option<MutexGuard<'static, Previews>> {
 }
 
 impl Previews {
-    fn ask(&mut self, request: PreviewRequest) {
+    fn ask(&mut self, request: PreviewRequest, preloaded: bool) {
         self.cancel(&[request.hash]);
-        self.0.push(request);
+        self.0.push((request, preloaded));
     }
 
     fn cancel(&mut self, hashes: &[u64]) {
-        self.0.retain(|other| !hashes.contains(&other.hash));
+        self.0.retain(|(other, _)| !hashes.contains(&other.hash));
     }
 
-    fn finish(&mut self, request: PreviewRequest) -> bool {
-        let Some(at) = self.0.iter().position(|&pending| pending == request) else { return false };
-        self.0.remove(at);
-        true
+    fn finish(&mut self, request: PreviewRequest) -> Option<bool> {
+        let at = self.0.iter().position(|&(pending, _)| pending == request)?;
+        Some(self.0.remove(at).1)
     }
 }
 
 fn make_previews() {
     loop {
         // Take the newest request first. The reader can cancel it while the PNG decodes.
-        let request = {
+        let (request, _) = {
             let waiting = PREVIEW_READY.wait_while(lock(&PREVIEWS), |jobs| jobs.0.is_empty()).unwrap_or_else(PoisonError::into_inner);
             *waiting.0.last().unwrap()
         };
         let mut cancelled = false;
         let preview = store().with_image(request.hash, request.time, request.pinned, |png| {
             preview::preview(png, request.fit, || {
-                cancelled = !lock(&PREVIEWS).0.contains(&request);
+                cancelled = !lock(&PREVIEWS).0.iter().any(|&(pending, _)| pending == request);
                 cancelled
             })
         }).ok().flatten();
         // An identical request may have arrived after we stopped decoding the old one.
-        if !cancelled && lock(&PREVIEWS).finish(request) {
-            lock(&PICKER).send(ToWindow::Preview { request, preview }).ok();
+        if !cancelled && let Some(preloaded) = lock(&PREVIEWS).finish(request) {
+            let message = if preloaded {
+                ToWindow::PreloadPreview { request, preview }
+            } else {
+                ToWindow::Preview { request, preview }
+            };
+            lock(&PICKER).send(message).ok();
         }
     }
 }
@@ -631,22 +729,22 @@ fn only_the_latest_size_of_a_cached_picture_is_sent() {
     let first = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
     let second = PreviewRequest { hash: 8, ..first };
     let resized = PreviewRequest { fit: (240, 56), ..first };
-    jobs.ask(first);
-    jobs.ask(second);
-    jobs.ask(resized);
-    assert_eq!(jobs.0, [second, resized]);
-    assert!(!jobs.finish(first));
-    assert!(jobs.finish(resized));
-    jobs.ask(first);
+    jobs.ask(first, false);
+    jobs.ask(second, false);
+    jobs.ask(resized, true);
+    assert_eq!(jobs.0, [(second, false), (resized, true)]);
+    assert_eq!(jobs.finish(first), None);
+    assert_eq!(jobs.finish(resized), Some(true));
+    jobs.ask(first, false);
     jobs.cancel(&[7, 8]);
     assert!(jobs.0.is_empty());
-    assert!(!jobs.finish(second));
+    assert_eq!(jobs.finish(second), None);
 }
 
 /// Only this test uses PREVIEWS, and nothing decodes here.
 #[test]
 fn an_older_window_leaves_the_previews_of_the_next_one_alone() {
-    let waiting = || lock(&PREVIEWS).0.clone();
+    let waiting = || lock(&PREVIEWS).0.iter().map(|&(request, _)| request).collect::<Vec<_>>();
     let old = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
     let new = PreviewRequest { fit: (240, 56), ..old };
     let other = PreviewRequest { hash: 8, ..new };

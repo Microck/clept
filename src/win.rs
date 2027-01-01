@@ -65,7 +65,10 @@ pub fn ask(text: &str) -> bool {
 }
 
 pub fn run() {
-    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
     // Held until the process ends.
     unsafe { CreateMutexW(null(), 0, w!("Local\\Clept")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {

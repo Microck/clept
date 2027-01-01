@@ -350,6 +350,31 @@ fn a_history_in_memory_works_the_same() {
 }
 
 #[test]
+fn prefix_bytes_is_accepted_by_blood_core_and_matches_leading_rows() {
+    let store = Store::memory();
+    for n in 1..=10 {
+        let clip = if n % 3 == 0 {
+            Clip { kind: Kind::Image, size: (64, 32), text: String::new(), formats: vec![("png".into(), vec![n as u8; 8])] }
+        } else {
+            text(&format!("item {n}"))
+        };
+        store.save(clip, n * 100, LIMITS).unwrap();
+    }
+    let full = store.list().unwrap();
+    assert!(Index::prefix_bytes(&full, 10).is_none());
+    let prefix = Index::prefix_bytes(&full, 4).expect("10 > 4");
+    let full_idx = Index::from_bytes(full.clone());
+    let pref_idx = Index::from_bytes(prefix);
+    assert_eq!(pref_idx.matches().len(), 4);
+    for at in 0..4 {
+        assert_eq!(pref_idx.row(pref_idx.matches()[at]), full_idx.row(full_idx.matches()[at]));
+    }
+    let imgs = Index::first_page_images(&full, 420.0);
+    assert_eq!(imgs.len(), 3);
+    assert_eq!(imgs[0].0, full_idx.row(full_idx.matches()[1]).hash);
+}
+
+#[test]
 fn pasting_moves_the_encrypted_file_and_keeps_the_same_limits_as_copying() {
     let dir = folder("paste");
     let store = Store::open(&dir, &SECRET).unwrap();

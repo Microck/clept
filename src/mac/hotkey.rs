@@ -107,6 +107,21 @@ pub fn layout_notification() -> &'static NSString {
     unsafe { kTISNotifySelectedKeyboardInputSourceChanged }.as_ref()
 }
 
+/// Maps a macOS virtual key code to a [`HotkeyKey`] using the active keyboard layout (or ASCII
+/// fallback), matching [`set`].
+pub(crate) fn key_for_code(code: u16) -> Option<HotkeyKey> {
+    if let Some(index) = F_KEYS.iter().position(|&f| f == code) {
+        return Some(HotkeyKey::F((index + 1) as u8));
+    }
+    let sources = unsafe { [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()] };
+    let ch = sources.iter().filter(|source| !source.is_null()).find_map(|&source| {
+        let layout = unsafe { TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData).cast::<CFData>().as_ref() }?;
+        typed(layout, code, 0).filter(|c| c.is_ascii_graphic())
+    });
+    sources.iter().filter(|source| !source.is_null()).for_each(|&source| unsafe { CFRelease(source) });
+    ch.map(|c| HotkeyKey::Char(c.to_ascii_uppercase()))
+}
+
 /// The key that types a letter or a digit on the user's keyboard layout, with the first of `held` that
 /// works, or else on a layout with Latin letters.
 fn key_code(char: char, held: &[u32]) -> Option<u16> {

@@ -249,24 +249,33 @@ struct History {
     /// From the Show that opened the list until it hides, for `deliver` on another thread.
     shown: Option<Arc<()>>,
     into: i32,
+    /// True after a cold-start `ListPrefix` until Frame 1 asks the tray for the full index.
+    needs_full_list: Cell<bool>,
     #[cfg(target_os = "macos")]
-    interaction: Option<clept::mac::Interaction>,
+    interaction: RefCell<Option<clept::mac::Interaction>>,
+    #[cfg(target_os = "macos")]
+    last_pos: Cell<Option<(i32, i32)>>,
     #[cfg(windows)]
     focus_after_paint: Cell<bool>,
-    /// Snapshot of the last clean default frame painted into Windows' retained layered surface.
-    #[cfg(windows)]
+    /// Snapshot of the last clean default frame held in the retained window surface.
+    #[cfg(any(windows, target_os = "macos"))]
     clean_surface: RefCell<Option<CleanSurface>>,
     idle: Option<Idle>,
     /// Takes the list off the screen.
     close: Box<dyn Fn()>,
 }
 
-/// Exact state of the clean default frame held in Windows' retained `WS_EX_LAYERED` surface.
-/// When every field still matches on the next shortcut, the window reveals without cloaking or
-/// waiting for a redraw.
-#[cfg(windows)]
+/// Exact state of the clean default frame held in the retained surface (Windows `WS_EX_LAYERED`
+/// or macOS launcher `CALayer`). When every field still matches on the next shortcut, the window
+/// reveals without waiting for a redraw.
+#[cfg(any(windows, target_os = "macos"))]
 struct CleanSurface {
+    #[cfg(windows)]
     rect: [i32; 4],
+    #[cfg(target_os = "macos")]
+    pos: Option<(i32, i32)>,
+    #[cfg(target_os = "macos")]
+    size: (f32, f32),
     scale_bits: u32,
     dark: bool,
     found_version: u64,
@@ -302,11 +311,14 @@ impl History {
             open: false,
             shown: None,
             into: 0,
+            needs_full_list: Cell::new(false),
             #[cfg(target_os = "macos")]
-            interaction: None,
+            interaction: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            last_pos: Cell::new(None),
             #[cfg(windows)]
             focus_after_paint: Cell::new(false),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             clean_surface: RefCell::new(None),
             idle: None,
             close,
@@ -335,7 +347,8 @@ impl History {
         }
         match message {
             ToWindow::List(index, removed) => {
-                #[cfg(windows)]
+                self.needs_full_list.set(false);
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     *self.clean_surface.get_mut() = None;
                     if !self.open {
@@ -377,6 +390,17 @@ impl History {
                 #[cfg(windows)]
                 windows::prepare_emoji(self, tx);
             }
+            ToWindow::ListPrefix(index) => {
+                self.needs_full_list.set(true);
+                #[cfg(any(windows, target_os = "macos"))]
+                {
+                    *self.clean_surface.get_mut() = None;
+                }
+                self.replace_list(Index::from_bytes(index));
+                tx.instant();
+                #[cfg(windows)]
+                windows::prepare_emoji(self, tx);
+            }
             ToWindow::Prepare => {
                 prepare_fonts(font_sample(&self.index, self.panel.settings.size.1.into()));
                 return false;
@@ -385,6 +409,23 @@ impl History {
                 // The window may have closed since, or shown so many others that this one is gone.
                 let Some(asked) = self.previews.get_mut().iter_mut().find(|asked| asked.request == request) else { return false };
                 asked.picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+            }
+            ToWindow::PreloadPreview { request, preview } => {
+                let picture = preview.map(|Preview { size, rgba }| (Pixels::from_rgba(size.0, size.1, rgba), size));
+                let height = self.size.get().1.max(f32::from(self.panel.settings.size.1));
+                let previews = self.previews.get_mut();
+                if let Some(asked) = previews.iter_mut().find(|asked| asked.request == request) {
+                    asked.picture = picture;
+                    return self.open;
+                }
+                if picture.is_none() || previews.iter().any(|asked| asked.request.hash == request.hash) {
+                    return false;
+                }
+                if previews.len() >= previews_max(height) {
+                    previews.remove(0);
+                }
+                previews.push(Asked { request, picture });
+                return self.open;
             }
             ToWindow::Settings(panel) => {
                 if self.size.get() == (0.0, 0.0) {
@@ -402,7 +443,7 @@ impl History {
             ToWindow::Show(Page::List { into, .. }) => {
                 self.into = into;
                 #[cfg(target_os = "macos")]
-                self.interaction.get_or_insert_with(clept::mac::Interaction::begin);
+                self.interaction.borrow_mut().get_or_insert_with(clept::mac::Interaction::begin);
                 self.open = true;
                 let filtered = !self.query.text.is_empty();
                 self.query.clear();
@@ -466,8 +507,11 @@ impl History {
         // A closed list asks nothing. Rune would still build the question and give it the next key.
         self.over = None;
         self.shown = None;
+        if self.needs_full_list.replace(false) {
+            tell(ToTray::Ready);
+        }
         #[cfg(target_os = "macos")]
-        self.interaction.take();
+        self.interaction.borrow_mut().take();
         #[cfg(windows)]
         if self.clean_surface.get_mut().is_some() && windows::hide_retained() {
             // Keep already-decoded first-page thumbnails for the retained layered surface; cancel
@@ -490,7 +534,30 @@ impl History {
             // Drop the pixels and stop decoding rows that will never use them.
             self.drop_previews();
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            (self.close)();
+            if self.clean_surface.get_mut().is_some() {
+                // Keep already-decoded first-page thumbnails so the hidden launcher frame keeps
+                // them painted in its CALayer for zero-redraw cached reveals.
+                let previews = self.previews.get_mut();
+                let mut cancelled = Vec::new();
+                previews.retain(|asked| {
+                    if asked.picture.is_some() {
+                        true
+                    } else {
+                        cancelled.push(asked.request.hash);
+                        false
+                    }
+                });
+                if !cancelled.is_empty() {
+                    tell(ToTray::CancelPreviews(cancelled));
+                }
+            } else {
+                self.drop_previews();
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             (self.close)();
             // Drop the pixels and stop decoding rows that will never use them.
@@ -723,7 +790,7 @@ impl History {
     /// From here on the system moves the edge with the pointer, until the button is let go.
     fn resize(&mut self, edge: ResizeEdge, drag: &Drag, tx: &mut Tx) {
         if drag.phase == Phase::Down {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 *self.clean_surface.get_mut() = None;
             }
@@ -800,9 +867,9 @@ impl History {
         picture
     }
 
-    /// Returns an already-decoded preview without requesting a new decode. Used on Windows when
-    /// a hidden retained surface repaints for focus loss so thumbnails stay intact.
-    #[cfg(windows)]
+    /// Returns an already-decoded preview without requesting a new decode. Used on Windows and
+    /// macOS when a hidden retained surface repaints for focus loss so thumbnails stay intact.
+    #[cfg(any(windows, target_os = "macos"))]
     fn cached_preview(&self, clip: Row<'_>, scale: f32) -> Option<(Pixels, (u32, u32))> {
         let request = self.preview_request(clip, scale);
         self.previews
@@ -812,7 +879,7 @@ impl History {
             .and_then(|asked| asked.picture.clone())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn all_first_page_previews_ready(&self, scale: f32) -> bool {
         let previews = self.previews.borrow();
         first_page(&self.index, self.size.get().1)
@@ -821,6 +888,79 @@ impl History {
                 let request = self.preview_request(self.index.row(at), scale);
                 previews.iter().any(|asked| asked.request == request && asked.picture.is_some())
             })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn record_macos_surface(&self, env: rune::Env, scroll: Option<(f64, f64)>) {
+        if !self.open {
+            let mut slot = self.clean_surface.borrow_mut();
+            if let Some(clean) = slot.as_ref()
+                && (clean.dark != env.system_dark
+                    || clean.scale_bits != env.scale.to_bits()
+                    || clean.size != self.size.get()
+                    || scroll.is_some_and(|(_, y)| y != 0.0))
+            {
+                *slot = None;
+                drop(slot);
+                self.drop_previews();
+            }
+            return;
+        }
+        let size = self.size.get();
+        let clean = !self.needs_full_list.get()
+            && self.query.text.is_empty()
+            && self.picked == 0
+            && self.marked.is_empty()
+            && self.over.is_none()
+            && !self.pointing
+            && self.dragged_from.is_none_or(|before| before == size)
+            && scroll.is_none_or(|(_, y)| y == 0.0)
+            && self.all_first_page_previews_ready(env.scale);
+        let next = clean.then(|| CleanSurface {
+            pos: self.last_pos.get(),
+            size,
+            scale_bits: env.scale.to_bits(),
+            dark: env.system_dark,
+            found_version: self.found_version,
+            stripes: self.panel.settings.stripes,
+            ages: first_page_ages(&self.index, size.1, now_ms()),
+        });
+        *self.clean_surface.borrow_mut() = next;
+    }
+
+    #[cfg(target_os = "macos")]
+    fn try_macos_fast_reveal(&self, spot: Option<Spot>, current_scale: f32) -> Option<(i32, i32, (f32, f32), bool)> {
+        if self.needs_full_list.get() {
+            return None;
+        }
+        let mut slot = self.clean_surface.borrow_mut();
+        let clean = slot.as_mut()?;
+        if !self.query.text.is_empty()
+            || self.picked != 0
+            || !self.marked.is_empty()
+            || self.over.is_some()
+            || self.pointing
+            || self.dragged_from.is_some()
+            || clean.found_version != self.found_version
+            || clean.stripes != self.panel.settings.stripes
+            || clean.scale_bits != current_scale.to_bits()
+        {
+            return None;
+        }
+        let ([x, y, ..], size, _) = plan_placement(spot, &self.panel.settings)?;
+        if clean.size != size || self.size.get() != size {
+            return None;
+        }
+        if !self.all_first_page_previews_ready(current_scale) {
+            return None;
+        }
+        if clean.ages != first_page_ages(&self.index, size.1, now_ms()) {
+            return None;
+        }
+        let moved = clean.pos != Some((x, y));
+        clean.pos = Some((x, y));
+        self.last_pos.set(Some((x, y)));
+        Some((x, y, size, moved))
     }
 
     #[cfg(windows)]
@@ -839,6 +979,7 @@ impl History {
             return;
         }
         let clean = windows::is_layered()
+            && !self.needs_full_list.get()
             && self.query.text.is_empty()
             && self.picked == 0
             && self.marked.is_empty()
@@ -956,7 +1097,7 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn age_bucket(time: u64, now: u64) -> u64 {
     let minutes = now.saturating_sub(time) / 60_000;
     let days = minutes / (24 * 60);
@@ -968,7 +1109,7 @@ fn age_bucket(time: u64, now: u64) -> u64 {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn first_page_ages(index: &Index, height: f32, now: u64) -> Vec<(u64, u64)> {
     first_page(index, height)
         .map(|(at, _)| {
@@ -1220,7 +1361,6 @@ fn field(s: &History, colours: &Colours) -> El {
         .on_input_change(|s: &mut History, tx: &mut Tx| {
             s.search();
             s.move_to(0, tx);
-            #[cfg(target_os = "macos")]
             tx.request_urgent_frame();
         })
         .on_submit(|s: &mut History, _: &mut Tx| s.pick_chosen(false));
@@ -1374,11 +1514,11 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         let picture = if s.open {
             s.preview(clip, scale)
         } else {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 s.cached_preview(clip, scale)
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             None
         };
         if let Some((pixels, size)) = picture {
@@ -1442,14 +1582,19 @@ fn plan_placement(spot: Option<Spot>, settings: &Settings) -> Option<([i32; 4], 
 
 /// Moves the list to where the user types, and gives it its size. Only on the thread of the windows, as
 /// no other can ask for the screens. Answers with that size.
-fn put(list: &AppHandle<History>, tx: &mut Tx, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
+fn put(list: &AppHandle<History>, s: &History, tx: &mut Tx, spot: Option<Spot>, settings: &Settings) -> Option<(f32, f32)> {
     let ([x, y, ..], size, _) = plan_placement(spot, settings)?;
     // On the first shortcut the window doesn't have a scale yet. Keep the
     // position in desktop pixels on X11 and Windows, and in points on the Mac.
     tx.resize_window_instant(size);
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
+        s.last_pos.set(Some((x, y)));
         list.set_logical_position((x.into(), y.into()));
-    } else {
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = s;
         list.set_position((x, y));
     }
     Some(size)
@@ -1503,6 +1648,10 @@ fn place(spot: Option<Spot>, size: (u16, u16), work: Area, scale: f64) -> [i32; 
 
 /// Follows the tray until its pipe closes.
 fn listen(window: AppHandle<History>) {
+    #[cfg(target_os = "macos")]
+    clept::mac::promote_thread();
+    #[cfg(windows)]
+    windows::promote_pipe_thread();
     // On most Wayland desktops the list is not Rune's own window. That one then never opens.
     #[cfg(target_os = "linux")]
     let hosted = linux::List::start();
@@ -1526,6 +1675,26 @@ fn listen(window: AppHandle<History>) {
                     windows::preload_first_page(&index, size.1.into());
                     first_size = None;
                     window.update(move |s, tx| {
+                        s.needs_full_list.set(false);
+                        s.replace_list(index);
+                        #[cfg(windows)]
+                        windows::prepare_emoji(s, tx);
+                        #[cfg(not(windows))]
+                        let _ = tx;
+                    });
+                    continue;
+                }
+                ToWindow::ListPrefix(bytes) => {
+                    let index = Index::from_bytes(bytes);
+                    #[cfg(target_os = "linux")]
+                    linux::preload_text(font_sample(&index, size.1.into()));
+                    #[cfg(target_os = "macos")]
+                    prepare_fonts(font_sample(&index, size.1.into()));
+                    #[cfg(windows)]
+                    windows::preload_first_page(&index, size.1.into());
+                    first_size = None;
+                    window.update(move |s, tx| {
+                        s.needs_full_list.set(true);
                         s.replace_list(index);
                         #[cfg(windows)]
                         windows::prepare_emoji(s, tx);
@@ -1611,7 +1780,7 @@ fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>)
                 if was_open {
                     list.focus();
                 } else {
-                    let _ = put(&list, tx, spot, &s.panel.settings);
+                    let _ = put(&list, s, tx, spot, &s.panel.settings);
                     tx.request_urgent_frame();
                     *s.clean_surface.get_mut() = None;
                     if list.is_minimized() != Some(true) {
@@ -1626,20 +1795,57 @@ fn deliver(window: &AppHandle<History>, message: ToWindow, shown: &mut Weak<()>)
                 s.receive(message, tx)
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
             // hide() was called, but Rune has yet to do it. A mere focus() would lose this request then.
-            let closing = cfg!(target_os = "macos") && !s.open;
+            let closing = !s.open;
+            if let Some((spot, into, open)) = shows {
+                if list.is_visible() && !closing {
+                    let changed = s.receive(message, tx);
+                    s.shown = Some(open);
+                    list.focus();
+                    return changed;
+                }
+                if let Some((x, y, size, moved)) = s.try_macos_fast_reveal(spot, tx.scale()) {
+                    if let Some(idle) = &mut s.idle {
+                        idle.shows += 1;
+                    }
+                    s.into = into;
+                    s.interaction.borrow_mut().get_or_insert_with(clept::mac::Interaction::begin);
+                    s.open = true;
+                    s.shown = Some(open);
+                    s.query.focused = true;
+                    s.pointer = None;
+                    s.dragged_from = Some(size);
+                    if moved {
+                        list.set_logical_position((x.into(), y.into()));
+                    }
+                    list.open();
+                    return false;
+                }
+                let changed = s.receive(message, tx);
+                s.shown = Some(open);
+                let opened = put(&list, s, tx, spot, &s.panel.settings);
+                s.dragged_from = opened;
+                *s.clean_surface.get_mut() = None;
+                tx.request_urgent_frame();
+                list.open();
+                changed
+            } else {
+                s.receive(message, tx)
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
             let changed = s.receive(message, tx);
             if let Some((spot, _, open)) = shows {
                 s.shown = Some(open);
                 // Asked for again while it is open, it stays, as its own text cursor is the one in use.
                 // Rune's `open` would also give it back the size it had before a drag.
-                if list.is_visible() && !closing {
+                if list.is_visible() {
                     list.focus();
                 } else {
-                    let opened = put(&list, tx, spot, &s.panel.settings);
-                    s.dragged_from = opened.filter(|_| cfg!(target_os = "macos"));
+                    let _ = put(&list, s, tx, spot, &s.panel.settings);
                     tx.request_urgent_frame();
                     list.open();
                 }
@@ -1666,6 +1872,8 @@ fn main() {
         return objc2::rc::autoreleasepool(|_| clept::mac::run());
     }
     #[cfg(target_os = "macos")]
+    let launch = clept::mac::Interaction::begin();
+    #[cfg(target_os = "macos")]
     clept::mac::find_graphics();
     // On Linux a full fontconfig warm-up competes with the first layout.
     // Windows can warm just the system locale's CJK face.
@@ -1680,6 +1888,9 @@ fn main() {
     }
     // Let the reader drain the history pipe while Rune connects to the desktop.
     // AppHandle queues updates until the event loop starts.
+    #[cfg(target_os = "macos")]
+    let first = picker(launch);
+    #[cfg(not(target_os = "macos"))]
     let first = picker();
     // An accessory has no Dock icon and does not take over the menu bar. Only macOS has them.
     // The CPU draws a list this size as fast as the graphics card, whose driver would keep tens of
@@ -1691,9 +1902,7 @@ fn window_points((width, height): (u16, u16)) -> (f32, f32) {
     (width.into(), height.into())
 }
 
-fn picker() -> WindowSpec<History> {
-    #[cfg(target_os = "macos")]
-    let launch = clept::mac::Interaction::begin();
+fn picker(#[cfg(target_os = "macos")] launch: clept::mac::Interaction) -> WindowSpec<History> {
     // Until the settings come, and then it need not change for most.
     let mut spec = AppSpec::new("Clept", window_points(Settings::default().size), || unreachable!("App::init makes the state"), view);
     spec.fonts = FONTS;
@@ -1709,7 +1918,9 @@ fn picker() -> WindowSpec<History> {
                     report_closed(&me);
                 }));
                 #[cfg(target_os = "macos")]
-                drop(launch);
+                {
+                    *history.interaction.get_mut() = Some(launch);
+                }
                 history.idle = Idle::start();
                 history
             }
@@ -1736,17 +1947,32 @@ fn picker() -> WindowSpec<History> {
     #[cfg(target_os = "macos")]
     let app = app.script_fallback(*b"Hani", HAN_FONT);
     let app = app.keep_running().task_pool_keep_threads(0);
-    // Send the frame before focus starts text services. Waiting for presentation
-    // feedback can cost two seconds when the foreground program stops responding.
-    #[cfg(windows)]
+    // Request the full history once Frame 1 has painted from a cold-start prefix, and maintain
+    // retained reveal state on Windows and macOS.
     let app = app.on_frame_drawn({
+        #[cfg(windows)]
         let list = me.clone();
         move |rt| {
-            if rt.state.focus_after_paint.take() && rt.state.open {
-                unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
-                list.focus();
+            if rt.state.needs_full_list.replace(false) {
+                tell(ToTray::Ready);
             }
-            rt.state.record_windows_surface(rt.env(), rt.scroll_offset_f64("list"));
+            #[cfg(windows)]
+            {
+                if rt.state.focus_after_paint.take() && rt.state.open {
+                    unsafe { windows_sys::Win32::Graphics::Gdi::GdiFlush() };
+                    list.focus();
+                }
+                rt.state.record_windows_surface(rt.env(), rt.scroll_offset_f64("list"));
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if rt.state.open {
+                    rune_host::platform::macos::flush_present_transaction();
+                } else {
+                    rt.state.interaction.borrow_mut().take();
+                }
+                rt.state.record_macos_surface(rt.env(), rt.scroll_offset_f64("list"));
+            }
         }
     });
     std::thread::spawn(move || listen(me));
@@ -3174,5 +3400,24 @@ mod tests {
         }
         // The clock of the PC went back.
         assert_eq!(super::age(2, 1), "now");
+    }
+
+    #[test]
+    fn preloaded_preview_satisfies_open_without_duplicate_request() {
+        let store = Store::memory();
+        let clip = Clip { kind: Kind::Image, size: (64, 64), text: String::new(), formats: vec![("png".into(), vec![1, 2, 3])] };
+        store.save(clip, 10, Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX }).unwrap();
+        let mut list = Runtime::new(History::new(Box::new(|| ())), view, (560.0, 420.0), Env::default());
+        list.update_if(|s, tx| s.receive(ToWindow::ListPrefix(store.list().unwrap()), tx));
+        assert!(list.state.needs_full_list.get());
+        let row = list.state.row(0);
+        let request = super::PreviewRequest { hash: row.hash, time: row.time, pinned: row.pinned, fit: (160, 56) };
+        let preview = super::Preview { size: (1, 1), rgba: vec![10, 20, 30, 255] };
+        assert!(!list.update_if(|s, tx| s.receive(ToWindow::PreloadPreview { request, preview: Some(preview) }, tx)));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        assert_eq!(list.state.previews.borrow().len(), 1);
+        assert!(list.state.previews.borrow()[0].picture.is_some());
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+        assert!(!list.state.needs_full_list.get());
     }
 }

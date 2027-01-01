@@ -11,11 +11,12 @@ use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows_sys::Win32::UI::Controls::SetWindowTheme;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, LWA_ALPHA, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED,
 };
 use windows_sys::w;
@@ -201,6 +202,12 @@ pub fn hide_retained() -> bool {
     true
 }
 
+pub fn promote_pipe_thread() {
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
 /// Reveals the already-painted layered surface without cloaking or waiting for a redraw,
 /// then focuses it.
 pub fn show_retained(x: i32, y: i32, moved: bool) -> bool {
@@ -208,7 +215,7 @@ pub fn show_retained(x: i32, y: i32, moved: bool) -> bool {
     if hwnd.is_null() || !LAYERED.load(Ordering::Relaxed) {
         return false;
     }
-    let mut flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    let mut flags = SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOREDRAW;
     if !moved {
         flags |= SWP_NOMOVE;
     }

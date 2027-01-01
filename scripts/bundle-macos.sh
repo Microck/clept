@@ -17,7 +17,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 compiler=nightly-2026-12-26
 target=aarch64-apple-darwin
 rustup toolchain install "$compiler" --profile minimal -c rust-src --no-self-update
-cargo "+$compiler" build --release --locked --target "$target" -p clept-window -p clept-palette \
+cargo "+$compiler" build --release --locked --target "$target" -p clept -p clept-palette \
     -Zbuild-std=std,panic_abort -Zbuild-std-features=optimize_for_size \
     --config 'target.aarch64-apple-darwin.rustflags=["-Cpanic=immediate-abort","-Zunstable-options","-Zlocation-detail=none"]'
 
@@ -26,7 +26,7 @@ app=target/Clept.app
 palette="$app/Contents/Helpers/Clept Text Cursor.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$palette/Contents/"{MacOS,Resources}
-cp "target/$target/release/clept-window" "$app/Contents/MacOS/clept"
+cp "target/$target/release/clept" "$app/Contents/MacOS/clept"
 cp assets/icon.icns LICENSE THIRD-PARTY-NOTICES.md "$app/Contents/Resources"
 cp "target/$target/release/clept-palette" "$palette/Contents/MacOS"
 sips -s format tiff -z 16 16 assets/icon-1024.png --out "$palette/Contents/Resources/icon.tiff" > /dev/null

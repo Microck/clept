@@ -23,8 +23,17 @@ fn main() {
     tray::finish();
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 fn main() {
-    eprintln!("This tray executable is for Windows and Linux. Build Clept.app on macOS with scripts/bundle-macos.sh.");
+    if std::env::args().nth(1).as_deref() == Some(clept::picker::PICKER_ARGUMENT) {
+        objc2::rc::autoreleasepool(|_| clept::mac::picker::run());
+    } else {
+        objc2::rc::autoreleasepool(|_| clept::mac::run());
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn main() {
+    eprintln!("Unsupported platform.");
     std::process::exit(1);
 }

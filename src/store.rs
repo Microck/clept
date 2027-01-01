@@ -249,11 +249,128 @@ pub struct Row<'a> {
 }
 
 const ROW: usize = 40;
+const INDEX_HEAD: usize = 16;
+
+fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+/// Standard XXH64 with seed, matching `std.hash.xxh64` in the Blood core.
+fn xxh64(data: &[u8], seed: u64) -> u64 {
+    const P1: u64 = 0x9E37_79B1_85EB_CA87;
+    const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+    const P3: u64 = 0x1656_67B1_9E37_79F9;
+    const P4: u64 = 0x85EB_CA77_C2B2_AE63;
+    const P5: u64 = 0x27D4_EB2F_1656_67C5;
+    let round = |acc: u64, lane: u64| acc.wrapping_add(lane.wrapping_mul(P2)).rotate_left(31).wrapping_mul(P1);
+    let merge = |acc: u64, val: u64| (acc ^ round(0, val)).wrapping_mul(P1).wrapping_add(P4);
+
+    let mut i = 0;
+    let mut h = if data.len() >= 32 {
+        let mut v1 = seed.wrapping_add(P1).wrapping_add(P2);
+        let mut v2 = seed.wrapping_add(P2);
+        let mut v3 = seed;
+        let mut v4 = seed.wrapping_sub(P1);
+        while i + 32 <= data.len() {
+            v1 = round(v1, u64_at(data, i));
+            v2 = round(v2, u64_at(data, i + 8));
+            v3 = round(v3, u64_at(data, i + 16));
+            v4 = round(v4, u64_at(data, i + 24));
+            i += 32;
+        }
+        let h = v1
+            .rotate_left(1)
+            .wrapping_add(v2.rotate_left(7))
+            .wrapping_add(v3.rotate_left(12))
+            .wrapping_add(v4.rotate_left(18));
+        merge(merge(merge(merge(h, v1), v2), v3), v4)
+    } else {
+        seed.wrapping_add(P5)
+    };
+    h = h.wrapping_add(data.len() as u64);
+    while i + 8 <= data.len() {
+        h = (h ^ round(0, u64_at(data, i))).rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+        i += 8;
+    }
+    if i + 4 <= data.len() {
+        h = (h ^ (u64::from(u32_at(data, i)).wrapping_mul(P1))).rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        i += 4;
+    }
+    while i < data.len() {
+        h = (h ^ (u64::from(data[i]).wrapping_mul(P5))).rotate_left(11).wrapping_mul(P1);
+        i += 1;
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(P2);
+    h ^= h >> 29;
+    h = h.wrapping_mul(P3);
+    h ^ (h >> 32)
+}
 
 impl Index {
+    /// Builds a valid `CLX2` index holding only the first `max_rows` rows of `full`, so a cold
+    /// picker can paint its first page without waiting on a multi-megabyte pipe transfer or
+    /// thousands of off-screen virtual row keys. Returns `None` when `full` already has at most
+    /// `max_rows` rows or is malformed.
+    pub fn prefix_bytes(full: &[u8], max_rows: usize) -> Option<Vec<u8>> {
+        if max_rows == 0 || full.len() < INDEX_HEAD || &full[0..4] != b"CLX2" {
+            return None;
+        }
+        let total = u32_at(full, 4) as usize;
+        if total <= max_rows {
+            return None;
+        }
+        let mut at = INDEX_HEAD;
+        for _ in 0..max_rows {
+            if full.len().saturating_sub(at) < ROW {
+                return None;
+            }
+            let end = at + ROW + usize::from(u16_at(full, at + 38));
+            if end > full.len() {
+                return None;
+            }
+            at = end;
+        }
+        let mut out = Vec::with_capacity(at);
+        out.extend_from_slice(b"CLX2");
+        out.extend_from_slice(&(max_rows as u32).to_le_bytes());
+        out.extend_from_slice(&xxh64(&full[INDEX_HEAD..at], 0).to_le_bytes());
+        out.extend_from_slice(&full[INDEX_HEAD..at]);
+        Some(out)
+    }
+
+    /// Walks raw `CLX2` index bytes and returns `(hash, time, pinned)` for every image row that
+    /// fits on the first page of a list window of `height` points, without parsing the full index.
+    pub fn first_page_images(bytes: &[u8], height: f32) -> Vec<(u64, u64, bool)> {
+        let mut images = Vec::new();
+        if bytes.len() < INDEX_HEAD || &bytes[0..4] != b"CLX2" {
+            return images;
+        }
+        let count = u32_at(bytes, 4) as usize;
+        let mut room = height - 52.0;
+        let mut at = INDEX_HEAD;
+        for _ in 0..count {
+            if room <= 0.0 || bytes.len().saturating_sub(at) < ROW {
+                break;
+            }
+            let end = at + ROW + usize::from(u16_at(bytes, at + 38));
+            if end > bytes.len() {
+                break;
+            }
+            let kind = kind_of(bytes[at + 24]).unwrap_or(Kind::Text);
+            if kind == Kind::Image {
+                images.push((u64_at(bytes, at + 8), u64_at(bytes, at), bytes[at + 25] == 1));
+                room -= 64.0;
+            } else {
+                room -= 34.0;
+            }
+            at = end;
+        }
+        images
+    }
+
     /// What Store::list answered, here or in another process.
     pub fn from_bytes(bytes: Vec<u8>) -> Index {
-        const INDEX_HEAD: usize = 16;
         if bytes.len() < INDEX_HEAD || bytes.len() > u32::MAX as usize {
             return Index::default();
         }
@@ -500,5 +617,51 @@ fn filled(call: impl FnOnce(u64) -> i64) -> Result<Vec<u8>, Error> {
 unsafe extern "C" fn clept_answer(out: &mut Vec<u8>, bytes: *const u8, len: usize) {
     if len != 0 {
         out.extend_from_slice(unsafe { std::slice::from_raw_parts(bytes, len) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xxh64_matches_standard_vectors() {
+        assert_eq!(xxh64(b"", 0), 0xef46_db37_51d8_e999);
+        assert_eq!(xxh64(b"a", 0), 0xd24e_c4f1_a98c_6e5b);
+        assert_eq!(xxh64(b"abc", 0), 0x44bc_2cf5_ad77_0999);
+        assert_eq!(xxh64(b"The quick brown fox jumps over the lazy dog", 0), 0x0b24_2d36_1fda_71bc);
+    }
+
+    #[test]
+    fn prefix_and_first_page_images_validate_raw_bytes() {
+        let mut full = Vec::new();
+        full.extend_from_slice(b"CLX2");
+        full.extend_from_slice(&4u32.to_le_bytes());
+        full.extend_from_slice(&0u64.to_le_bytes());
+        for i in 0u64..4 {
+            let is_img = i % 2 == 0;
+            let text = if is_img { &b""[..] } else { &b"hello"[..] };
+            full.extend_from_slice(&(1000 + i).to_le_bytes()); // time
+            full.extend_from_slice(&(0x100 + i).to_le_bytes()); // hash
+            full.extend_from_slice(&10u64.to_le_bytes()); // size
+            full.push(if is_img { Kind::Image as u8 } else { Kind::Text as u8 });
+            full.push(u8::from(i == 2)); // pinned
+            full.extend_from_slice(&(text.len() as u16).to_le_bytes()); // preview len
+            full.extend_from_slice(&640u32.to_le_bytes());
+            full.extend_from_slice(&360u32.to_le_bytes());
+            full.extend_from_slice(&0u16.to_le_bytes()); // search offset
+            full.extend_from_slice(&(text.len() as u16).to_le_bytes()); // text len
+            full.extend_from_slice(text);
+        }
+        let sum = xxh64(&full[16..], 0);
+        full[8..16].copy_from_slice(&sum.to_le_bytes());
+
+        assert!(Index::prefix_bytes(&full, 4).is_none());
+        assert!(Index::prefix_bytes(&full, 5).is_none());
+        let prefix = Index::prefix_bytes(&full, 2).unwrap();
+        assert_eq!(u32_at(&prefix, 4), 2);
+        assert_eq!(u64_at(&prefix, 8), xxh64(&prefix[16..], 0));
+        assert_eq!(Index::first_page_images(&full, 420.0), vec![(0x100, 1000, false), (0x102, 1002, true)]);
+        assert_eq!(Index::first_page_images(&full, 120.0), vec![(0x100, 1000, false)]);
     }
 }
