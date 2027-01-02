@@ -1251,7 +1251,7 @@ impl History {
 /// Rune's `Chord::matches_tx`, which checks logical characters, layout base keys, and physical
 /// digit keys while rejecting Alt/AltGr/Super combinations.
 fn quick_paste_slot(press: &KeyEvent, tx: &Tx) -> Option<(usize, bool)> {
-    if !press.mods.primary() {
+    if !press.mods.primary() || tx.key_modifier_state().alt_graph() {
         return None;
     }
     let plain = press.mods.shift;
@@ -2304,7 +2304,9 @@ mod tests {
 
     use clept::picker::{Page, Spot, ToTray, ToWindow};
     use clept::store::{Change, Clip, Index, Kind, Limits, Store};
-    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerKind, ResizeEdge, Runtime, WheelEvent};
+    use rune::{
+        Cursor, Env, Key, KeyEvent, KeyModifierState, Mods, PhysicalInput, PhysicalKeyCode, PointerKind, ResizeEdge, Runtime, WheelEvent,
+    };
 
     use super::{History, view};
 
@@ -4241,7 +4243,7 @@ mod tests {
         let first_match = list.state.hash(0);
         let second_match = list.state.hash(1);
 
-        // Out-of-range digit, digit 0, Alt-modified chord, and key repeat all leave the list open.
+        // Out-of-range digit, digit 0, Alt/AltGr-modified chords, and key repeat all leave the list open.
         let (_, sent) = capture_sent(|| {
             list.key_with(KeyEvent { key: Key::Command('5'), mods: primary_mods() }, PhysicalKeyCode::Digit5, Some('5'));
             list.key_with(
@@ -4255,6 +4257,14 @@ mod tests {
                 PhysicalKeyCode::Digit1,
                 Some('1'),
             );
+            list.set_key_modifier_state(KeyModifierState::default().with_alt_graph(true));
+            list.key_with(KeyEvent { key: Key::Command('²'), mods: primary_mods() }, PhysicalKeyCode::Digit2, Some('2'));
+            list.key_with(
+                KeyEvent { key: Key::Command('²'), mods: primary_mods() | Mods::SHIFT },
+                PhysicalKeyCode::Digit2,
+                Some('2'),
+            );
+            list.set_key_modifier_state(KeyModifierState::default());
             list.physical_key_input(
                 PhysicalInput::Key {
                     key: PhysicalKeyCode::Digit1,
