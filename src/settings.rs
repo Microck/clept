@@ -117,7 +117,7 @@ impl Default for Settings {
             paste: true,
             at_cursor: true,
             stripes: false,
-            pins_on_top: false,
+            pins_on_top: true,
             ask_delete: true,
             size: (560, 420),
             skip_private: true,
@@ -180,7 +180,7 @@ impl Settings {
             paste: on(value("paste")?)?,
             at_cursor: on(value("at-cursor")?)?,
             stripes: on(value("stripes")?)?,
-            pins_on_top: false,
+            pins_on_top: true,
             ask_delete: on(value("ask-delete")?)?,
             size: value("size").and_then(|value| size(value).ok_or(value))?,
             skip_private: on(value("skip-private")?)?,
@@ -375,7 +375,7 @@ mod tests {
         let settings = Settings {
             hotkey: Hotkey { ctrl: true, alt: false, shift: true, win: true, key: HotkeyKey::F(12) },
             stripes: true,
-            pins_on_top: true,
+            pins_on_top: false,
             ask_delete: false,
             size: (1280, 240),
             memory_only: true,
@@ -407,10 +407,10 @@ mod tests {
             good.replace("560x420", "560x239"),
             good.replace("560x420", "560x-420"),
             good.replace("560x420", "560x70000"),
-            good.replace("pins-on-top off", "pins-on-top maybe"),
-            good.replace("pins-on-top off", "pins-on-top"),
-            good.replace("pins-on-top off\n", "pins-on-top on\npins-on-top off\n"),
-            format!("{good}pins-on-top on\n"),
+            good.replace("pins-on-top on", "pins-on-top maybe"),
+            good.replace("pins-on-top on", "pins-on-top"),
+            good.replace("pins-on-top on\n", "pins-on-top off\npins-on-top on\n"),
+            format!("{good}pins-on-top off\n"),
             good.replace("skip-secrets off", "skip-secrets maybe"),
             good.clone() + "skip-secrets on\n",
             good.clone() + "skip-secrets\n",
@@ -457,18 +457,24 @@ mod tests {
     fn pins_on_top_is_optional_for_twelve_line_files_and_strict_when_present() {
         let legacy = Settings::default()
             .to_string()
-            .replace("pins-on-top off\n", "")
+            .replace("pins-on-top on\n", "")
             .replace("skip-secrets off\n", "");
         assert_eq!(legacy.lines().count(), 12);
         assert_eq!(Settings::parse(&legacy), Ok(Settings::default()));
 
         let legacy_with_ignored = format!("{legacy}ignore KeePass\n");
         let parsed = Settings::parse(&legacy_with_ignored).unwrap();
-        assert!(!parsed.pins_on_top);
+        assert!(parsed.pins_on_top);
         assert_eq!(parsed.ignored, [Program::parse("KeePass")]);
 
-        let alongside = format!("{legacy}ignore KeePass\npins-on-top on\nignore ms-teams: Microsoft Teams\n");
-        let parsed = Settings::parse(&alongside).unwrap();
+        let alongside_off = format!("{legacy}ignore KeePass\npins-on-top off\nignore ms-teams: Microsoft Teams\n");
+        let parsed = Settings::parse(&alongside_off).unwrap();
+        assert!(!parsed.pins_on_top);
+        assert_eq!(parsed.ignored, ["KeePass", "ms-teams: Microsoft Teams"].map(Program::parse));
+        assert_eq!(Settings::parse(&parsed.to_string()), Ok(parsed));
+
+        let alongside_on = format!("{legacy}ignore KeePass\npins-on-top on\nignore ms-teams: Microsoft Teams\n");
+        let parsed = Settings::parse(&alongside_on).unwrap();
         assert!(parsed.pins_on_top);
         assert_eq!(parsed.ignored, ["KeePass", "ms-teams: Microsoft Teams"].map(Program::parse));
         assert_eq!(Settings::parse(&parsed.to_string()), Ok(parsed));

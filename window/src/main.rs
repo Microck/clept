@@ -2568,7 +2568,7 @@ mod tests {
             press(&mut list, Key::Down);
             assert!(list.state.picked > before, "the last row is highlighted and the list has not scrolled");
         }
-        for at in [list.state.picked - 1, 30] {
+        for (pinned_so_far, at) in [list.state.picked - 1, 30].into_iter().enumerate() {
             list.update(|s, tx| s.move_to(0, tx));
             list.frame(0.016);
             list.update(|s, tx| s.move_to(at, tx));
@@ -2580,12 +2580,11 @@ mod tests {
             send_list(&mut list, &store);
             assert_eq!(highlighted(&list), (at + 2, &*clip));
             assert!(in_view(&list), "{clip}");
-            // A pin moves no row, so the list stays where it is.
-            let before = offset(&list);
+            // With pins-on-top enabled by default, pinning moves the clip into the pinned section and keeps it in view.
             store.change(&[list.state.hash(list.state.picked)], Change::Pin).unwrap();
             send_list(&mut list, &store);
-            assert_eq!(highlighted(&list), (at + 2, &*clip));
-            assert_eq!(offset(&list), before);
+            assert_eq!(highlighted(&list), (pinned_so_far, &*clip));
+            assert!(in_view(&list), "{clip}");
         }
         // Scrolled away with the wheel, the user keeps the rows they look at.
         list.wheel(250.0, 140.0, -600.0);
@@ -2971,12 +2970,14 @@ mod tests {
         assert!(before[0] != before[1] && before[1] != before[2] && before[0] != before[2]);
         store.change(&[list.state.hash(1)], Change::Pin).unwrap();
         send_list(&mut list, &store);
-        assert_eq!(keys(&list), before);
+        assert_eq!(keys(&list), [before[1].clone(), before[0].clone(), before[2].clone()]);
         save(&store, "apple");
         send_list(&mut list, &store);
-        assert_eq!(list.state.row(0).preview, "apple");
-        assert!(!before.contains(&keys(&list)[0]));
-        assert_eq!(keys(&list)[1..], before[..2]);
+        assert_eq!(list.state.row(0).preview, "pear");
+        assert_eq!(list.state.row(1).preview, "apple");
+        assert_eq!(keys(&list)[0], before[1]);
+        assert!(!before.contains(&keys(&list)[1]));
+        assert_eq!(keys(&list)[2], before[0]);
     }
 
     #[test]
@@ -3032,6 +3033,7 @@ mod tests {
         let store = Store::memory();
         let mut state = History::new(Box::new(|| ()));
         let mut before: Vec<(u64, String)> = Vec::new();
+        let mut prev_newest: Option<u64> = None;
         let mut now = 1_000;
         for round in 0..400 {
             // The clock stands still, goes on, or goes back.
@@ -3051,20 +3053,23 @@ mod tests {
                     store.save(clip, now, limits).unwrap();
                 }
             }
-            state.replace_list(Index::from_bytes(store.list().unwrap()));
-            let rows: Vec<(u64, String)> = (0..state.index.matches().len()).map(|at| (state.hash(at), state.row_key(at))).collect();
+            let raw = Index::from_bytes(store.list().unwrap());
+            let newest = raw.matches().first().map(|&at| raw.hash(at));
             if copied.is_none() && matches!(round % 5, 0 | 4) {
-                copied = Some(rows[0].0);
+                copied = newest;
             }
+            state.replace_list(raw);
+            let rows: Vec<(u64, String)> = (0..state.index.matches().len()).map(|at| (state.hash(at), state.row_key(at))).collect();
             let keys: std::collections::HashSet<&str> = rows.iter().map(|row| &*row.1).collect();
             assert_eq!(keys.len(), rows.len());
             for (at, (hash, key)) in before.iter().enumerate() {
                 let Some((_, now)) = rows.iter().find(|row| row.0 == *hash) else { continue };
-                // The first row stays where it is when it is copied again, so its key does not matter.
-                if at > 0 || copied != Some(*hash) {
+                // The newest clip stays where it is when copied again at the same time, so its key does not matter.
+                if prev_newest != Some(*hash) || copied != Some(*hash) {
                     assert_eq!(now != key, copied == Some(*hash), "round {round}, row {at}");
                 }
             }
+            prev_newest = newest;
             before = rows;
         }
     }
@@ -3278,8 +3283,10 @@ mod tests {
         list.frame(0.016);
         let rows = list.state.index.matches().len();
         assert_eq!(rows, 41);
-        let tie = (1..rows).find(|&at| list.state.time(at) == list.state.time(at - 1)).unwrap();
-        assert_ne!(list.state.row_key(tie), list.state.row_key(tie - 1));
+        let tied: Vec<usize> = (0..rows).filter(|&at| list.state.time(at) == 1200).collect();
+        assert_eq!(tied.len(), 2);
+        assert_eq!(tied[0], 0);
+        assert_ne!(list.state.row_key(tied[0]), list.state.row_key(tied[1]));
         for key in [Key::Down, Key::Up] {
             for _ in 1..rows {
                 press(&mut list, key.clone());
@@ -3915,11 +3922,22 @@ mod tests {
         let alpha = list.state.hash(3);
         store.change(&[alpha, gamma], Change::Pin).unwrap();
         send_list(&mut list, &store);
-        assert_eq!(names(&list), ["delta", "gamma", "beta", "alpha"]);
+        assert!(list.state.panel.settings.pins_on_top);
+        assert_eq!(names(&list), ["gamma", "alpha", "delta", "beta"]);
+        assert_eq!(highlighted(&list), (0, "gamma"));
 
-        // Turn pins-on-top on while row 0 is highlighted: pinned rows move to the top, row 0 updates.
+        // Turn pins-on-top off while row 0 is highlighted: rows return to chronological order, row 0 updates.
         let version_before = list.state.found_version;
         let mut panel = super::Panel::default();
+        panel.settings.pins_on_top = false;
+        list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
+        list.frame(0.016);
+        assert!(list.state.found_version > version_before);
+        assert_eq!(names(&list), ["delta", "gamma", "beta", "alpha"]);
+        assert_eq!(highlighted(&list), (0, "delta"));
+
+        // Turn pins-on-top back on while row 0 is highlighted: pinned rows move to the top, row 0 updates.
+        let version_before = list.state.found_version;
         panel.settings.pins_on_top = true;
         list.update_if(|s, tx| s.receive(ToWindow::Settings(panel.clone()), tx));
         list.frame(0.016);

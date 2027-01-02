@@ -565,10 +565,17 @@ mod tests {
 
         let previews = |h: &History| (0..h.index.matches().len()).map(|i| h.row(i).preview.to_owned()).collect::<Vec<_>>();
         assert!(history.all().any(|s| s == Setting::PinsOnTop));
-        assert_eq!(previews(&history), ["gamma", "beta", "alpha"]);
+        assert!(history.panel.settings.pins_on_top);
+        assert_eq!(previews(&history), ["alpha", "gamma", "beta"]);
 
         let before = history.found_version;
         history.turn(Setting::PinsOnTop, Turn::Press);
+        assert!(!history.panel.settings.pins_on_top);
+        assert!(history.found_version > before);
+        assert_eq!(previews(&history), ["gamma", "beta", "alpha"]);
+
+        let before = history.found_version;
+        history.turn(Setting::PinsOnTop, Turn::More);
         assert!(history.panel.settings.pins_on_top);
         assert!(history.found_version > before);
         assert_eq!(previews(&history), ["alpha", "gamma", "beta"]);
