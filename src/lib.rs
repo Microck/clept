@@ -9,6 +9,7 @@ use mac as system;
 #[cfg(target_os = "macos")]
 mod tray;
 
+pub mod color;
 pub mod files;
 #[cfg(windows)]
 pub mod key;

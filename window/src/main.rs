@@ -92,6 +92,7 @@ static TICK_ICON: Icon = Icon::svg(
 /// The colours of both windows, from docs/design/palette.md and windows.html.
 struct Colours {
     ground: Color,
+    ground_srgb: [u8; 3],
     /// Every second row.
     stripe: Color,
     /// Key caps.
@@ -117,8 +118,10 @@ struct Colours {
 
 fn colours(dark: bool) -> Colours {
     let of = |on_dark: u32, on_light: u32| Color::srgb(if dark { on_dark } else { on_light });
+    let ground_srgb = if dark { [0x17, 0x17, 0x19] } else { [0xff, 0xff, 0xff] };
     Colours {
-        ground: of(0x171719, 0xffffff),
+        ground: Color::srgb_u8(ground_srgb[0], ground_srgb[1], ground_srgb[2]),
+        ground_srgb,
         stripe: of(0x1e1e21, 0xf6f5f7),
         raised: of(0x2a2a2e, 0xf1eff2),
         edge: Color::srgb(0x80808a).alpha(0.2),
@@ -1526,6 +1529,16 @@ fn prepare_fonts(sample: String) {
     });
 }
 
+/// A 14×14 rounded color swatch for standalone hex color clips.
+///
+/// Semi-transparent colors composite in sRGB over `colours.ground_srgb` so alpha stays legible
+/// even on a highlighted row and matches macOS and CSS compositing.
+fn color_swatch(rgba: [u8; 4], picked: bool, colours: &Colours) -> El {
+    let [r, g, b] = clept::color::composite_over_srgb(rgba, colours.ground_srgb);
+    let border = if picked { colours.on_picked.alpha(0.35) } else { colours.edge };
+    el().size(14.0, 14.0).radius(3.0).fill(Color::srgb_u8(r, g, b)).border(1.0, border)
+}
+
 /// What a clip is called, and what more there is to say when that is not its whole text.
 fn describe<'a>(clip: &Row<'a>) -> (&'a str, String) {
     match clip.kind {
@@ -1593,6 +1606,10 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
         if let Some((pixels, size)) = picture {
             line = line.child(el().size(size.0 as f32 / scale, size.1 as f32 / scale).pixels(&pixels));
         }
+    } else if clip.kind == Kind::Text
+        && let Some(rgba) = clept::color::parse_hex_color(clip.preview)
+    {
+        line = line.child(color_swatch(rgba, picked, colours));
     }
     line = line.child(text(label).font(TEXT).color(ink).truncate().grow(1.0));
     let marked = marked.map(|place| text(place.to_string()).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(ink));
@@ -3542,5 +3559,80 @@ mod tests {
         assert!(list.state.previews.borrow()[0].picture.is_some());
         list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
         assert!(!list.state.needs_full_list.get());
+    }
+
+    #[test]
+    fn hex_color_clips_render_swatches_while_other_clips_do_not() {
+        use rune::render::cpu_boot::{Scene, Target, paint};
+
+        let store = Store::memory();
+        let limits = Limits { items: 10, bytes: 65_536, age_ms: u64::MAX };
+        // Saved oldest to newest so row 0 is #ff0000 (picked), row 1 is #00000080,
+        // row 2 is #00ff0080, row 3 is plain text, and row 4 is a Files clip named #ff0000.
+        for (time, kind, size, text) in [
+            (1, Kind::Files, (1, 0), "#ff0000"),
+            (2, Kind::Text, (0, 0), "hello world"),
+            (3, Kind::Text, (0, 0), "#00ff0080"),
+            (4, Kind::Text, (0, 0), "#00000080"),
+            (5, Kind::Text, (0, 0), "#ff0000"),
+        ] {
+            let fmt = if kind == Kind::Files { "files" } else { "text" };
+            let clip = Clip { kind, size, text: text.into(), formats: vec![(fmt.into(), text.into())] };
+            store.save(clip, time, limits).unwrap();
+        }
+
+        let render = |dark: bool| {
+            let text = rune::text::TextSystem::for_window(super::FONTS, ("Inter", "ui-monospace"));
+            let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (560.0, 260.0), Env::new(dark, 1.0), text);
+            list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+            list.frame(0.0);
+            let core = list.core();
+            let (w, h) = (560u32, 260u32);
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            let scene = Scene::new(&core.instances, &core.text.atlas, &core.images, (w, h), [0.0; 4])
+                .spatial_nodes(core.spatial_nodes());
+            paint(&scene, &mut Target::new(&mut pixels, w, h), 1).unwrap();
+            pixels
+        };
+
+        let sample = |pixels: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 560 + x) * 4;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        let swatch_interior = |row: usize| {
+            let top = 52 + row * 34;
+            (18..28usize).flat_map(move |x| (top + 12..top + 22usize).map(move |y| (x, y)))
+        };
+
+        let light = render(false);
+        // Row 0 (#ff0000, picked): solid red interior and visible light border on picked row.
+        for (x, y) in swatch_interior(0) {
+            assert_eq!(sample(&light, x, y), [0, 0, 255, 255], "row 0 swatch pixel ({x},{y})");
+        }
+        let picked_border = sample(&light, 16, 52 + 17);
+        assert!(picked_border[2] == 255 && picked_border[0] > 0 && picked_border[1] > 0, "got {picked_border:?}");
+        // Row 1 (#00000080, unpicked): exact sRGB composite over white (#7f7f7f, not linear #bbbbbb).
+        for (x, y) in swatch_interior(1) {
+            assert_eq!(sample(&light, x, y), [127, 127, 127, 255], "row 1 swatch pixel ({x},{y})");
+        }
+        assert_ne!(sample(&light, 16, 52 + 34 + 17), [127, 127, 127, 255]);
+        // Row 2 (#00ff0080, unpicked): exact sRGB composite over white (#7fff7f -> BGRA [127, 255, 127, 255]).
+        for (x, y) in swatch_interior(2) {
+            assert_eq!(sample(&light, x, y), [127, 255, 127, 255], "row 2 swatch pixel ({x},{y})");
+        }
+        // Row 3 ("hello world"): no swatch; interior contains light ground pixels.
+        assert!(swatch_interior(3).any(|(x, y)| sample(&light, x, y) == [255, 255, 255, 255]));
+        // Row 4 (Files clip "#ff0000"): never renders a red color swatch.
+        assert!(swatch_interior(4).all(|(x, y)| {
+            let [b, g, r, _] = sample(&light, x, y);
+            !(r > 200 && g < 50 && b < 50)
+        }));
+
+        let dark = render(true);
+        // Row 2 (#00ff0080) in dark mode matches exact sRGB composite over #171719 ([11, 139, 12] -> BGRA [12, 139, 11, 255]).
+        for (x, y) in swatch_interior(2) {
+            assert_eq!(sample(&dark, x, y), [12, 139, 11, 255], "dark row 2 swatch pixel ({x},{y})");
+        }
     }
 }
