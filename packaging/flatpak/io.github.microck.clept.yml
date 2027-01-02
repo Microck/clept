@@ -8,8 +8,13 @@ sdk-extensions:
 command: clept
 finish-args:
   - --socket=wayland
-  - --socket=fallback-x11
+  # GNOME Wayland has no data-control protocol, so Clept uses XWayland alongside Wayland.
+  - --socket=x11
   - --share=ipc
+  # Read-only host desktop entries let Clept identify host terminals (Ctrl+Shift+V) and app names.
+  - --filesystem=host-os:ro
+  - --filesystem=xdg-data/applications:ro
+  - --filesystem=xdg-data/flatpak/exports/share/applications:ro
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=org.freedesktop.portal.Desktop

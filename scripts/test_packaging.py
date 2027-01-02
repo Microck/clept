@@ -88,15 +88,27 @@ class PackagingTest(unittest.TestCase):
 
         manifest = (ROOT / "packaging/flatpak/io.github.microck.clept.yml").read_text(encoding="utf-8")
         self.assertNotIn("--share=network", manifest)
+        self.assertNotIn("--socket=fallback-x11", manifest)
         for arg in [
             "--socket=wayland",
-            "--socket=fallback-x11",
+            "--socket=x11",
             "--share=ipc",
+            "--filesystem=host-os:ro",
+            "--filesystem=xdg-data/applications:ro",
+            "--filesystem=xdg-data/flatpak/exports/share/applications:ro",
             "--talk-name=org.freedesktop.secrets",
             "--talk-name=org.kde.StatusNotifierWatcher",
             "--talk-name=org.freedesktop.portal.Desktop",
         ]:
             self.assertIn(arg, manifest)
+
+    def test_windows_crt_config_covers_all_msvc_targets(self):
+        cfg = (ROOT / ".cargo/config.toml").read_text(encoding="utf-8")
+        self.assertNotIn("[target.x86_64-pc-windows-msvc]", cfg)
+        self.assertIn('target_os = "windows"', cfg)
+        self.assertIn('target_env = "msvc"', cfg)
+        self.assertIn("target-feature=+crt-static", cfg)
+        self.assertIn("/DEFAULTLIB:ucrt.lib", cfg)
 
     def test_desktop_entry_has_kde_interfaces_and_actions(self):
         desktop = (ROOT / "packaging/linux/io.github.microck.clept.desktop").read_text(encoding="utf-8")
