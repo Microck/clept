@@ -21,14 +21,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::inspect::{self, InspectRequest};
 use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
-use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::preview::Preview;
+use clept::quick_paste;
+use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
-    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent, KeyboardDispatch, Mods,
-    Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollAnchor, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
-    text_input,
+    App, AppHandle, AppSpec, Chord, ChordKey, ChordMod, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent,
+    KeyboardDispatch, Mods, Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollAnchor, ScrollSpec, Shadow, Spring, TextEdit,
+    Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text, text_input,
 };
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
 
@@ -68,6 +69,8 @@ const KEYS: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
 struct Keys {
     pick: &'static str,
     pick_plain: &'static str,
+    quick_pick: &'static str,
+    quick_pick_plain: &'static str,
     preview: &'static str,
     mark: &'static str,
     pin: &'static str,
@@ -77,11 +80,23 @@ struct Keys {
 
 const KEY: Keys = if cfg!(target_os = "macos") {
     // Few Macs have a Delete key.
-    Keys { pick: "↩", pick_plain: "⇧↩", preview: "Space / F3", mark: "⇥", pin: "⌘P", delete: "⇧⌫", settings: "⌘," }
+    Keys {
+        pick: "↩",
+        pick_plain: "⇧↩",
+        quick_pick: "⌘1–9",
+        quick_pick_plain: "⇧⌘1–9",
+        preview: "Space / F3",
+        mark: "⇥",
+        pin: "⌘P",
+        delete: "⇧⌫",
+        settings: "⌘,",
+    }
 } else {
     Keys {
         pick: "Enter",
         pick_plain: "Shift+Enter",
+        quick_pick: "Ctrl+1–9",
+        quick_pick_plain: "Ctrl+Shift+1–9",
         preview: "Space / F3",
         mark: "Tab",
         pin: "Ctrl+P",
@@ -114,6 +129,8 @@ struct Colours {
     text: Color,
     subtle: Color,
     quiet: Color,
+    /// Subtle 1–9 quick-paste digits beside rows 1–9.
+    hint: Color,
     problem: Color,
     /// The text cursor, the ground of selected text when it is faint, the focus ring, and a switch that is on.
     accent: Color,
@@ -125,6 +142,7 @@ struct Colours {
     picked: Color,
     on_picked: Color,
     on_picked_quiet: Color,
+    on_picked_hint: Color,
 }
 
 fn colours(dark: bool) -> Colours {
@@ -140,6 +158,7 @@ fn colours(dark: bool) -> Colours {
         text: of(0xfafafa, 0x18181b),
         subtle: of(0xababb4, 0x45454d),
         quiet: of(0x9696a0, 0x5c5c66),
+        hint: of(0x9696a0, 0x5c5c66).alpha(0.6),
         problem: of(0xff8a8a, 0xc42b1c),
         accent: of(0x5dcbd1, 0x02787d),
         off: of(0x3b3b40, 0xc9c6cc),
@@ -150,6 +169,7 @@ fn colours(dark: bool) -> Colours {
         on_picked: Color::WHITE,
         // Any fainter and small text has a contrast under 4.5 to 1.
         on_picked_quiet: Color::WHITE.alpha(0.9),
+        on_picked_hint: Color::WHITE.alpha(0.65),
     }
 }
 
@@ -754,6 +774,13 @@ impl History {
         }
     }
 
+    /// Pastes matching row `slot` (0..9) directly, ignoring any unrelated marked rows.
+    fn pick_slot(&mut self, slot: usize, plain: bool) {
+        if let Some(hash) = quick_paste::target_hash(&self.index, slot) {
+            self.pick(vec![hash], plain);
+        }
+    }
+
     fn mark(&mut self, hash: u64) {
         match self.marked.iter().position(|&marked| marked == hash) {
             Some(at) => _ = self.marked.remove(at),
@@ -939,10 +966,16 @@ impl History {
 
     fn key(&mut self, press: &KeyEvent, tx: &mut Tx) -> bool {
         // See while_open.
-        if !self.open {
+        if !self.open || self.over.is_some() {
             return true;
         }
         self.pointing = false;
+        if let Some((slot, plain)) = quick_paste_slot(press, tx) {
+            if !tx.key_repeat() {
+                self.pick_slot(slot, plain);
+            }
+            return true;
+        }
         match press.key {
             Key::Down => self.move_to(self.picked + 1, tx),
             Key::Up => self.move_to(self.picked.saturating_sub(1), tx),
@@ -1214,8 +1247,42 @@ impl History {
     }
 }
 
+/// Matches `Ctrl+1..9` / `Ctrl+Shift+1..9` (or `Cmd+...` on macOS) across keyboard layouts via
+/// Rune's `Chord::matches_tx`, which checks logical characters, layout base keys, and physical
+/// digit keys while rejecting Alt/AltGr/Super combinations.
+fn quick_paste_slot(press: &KeyEvent, tx: &Tx) -> Option<(usize, bool)> {
+    if !press.mods.primary() {
+        return None;
+    }
+    let plain = press.mods.shift;
+    quick_paste::DIGITS
+        .iter()
+        .position(|&digit| {
+            let chord = Chord::new(ChordKey::Char(digit)).with(ChordMod::Primary);
+            let chord = if plain { chord.with(ChordMod::Shift) } else { chord };
+            chord.matches_tx(press, tx)
+        })
+        .map(|slot| (slot, plain))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PIPE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
 /// When this fails the tray is gone, and the closed pipe ends this process too.
 fn tell(message: ToTray) {
+    #[cfg(test)]
+    if TEST_PIPE.with(|pipe| {
+        if let Some(bytes) = pipe.borrow_mut().as_mut() {
+            message.send(bytes).ok();
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
     message.send(&mut std::io::stdout().lock()).ok();
 }
 
@@ -1461,10 +1528,13 @@ fn panel(title: &str, space: f32, colours: &Colours) -> El {
 /// All keys. A click on it closes it too.
 fn shortcuts(s: &History, colours: &Colours) -> El {
     let (pick, plain) = picks(s);
-    let mut panel = panel("Keyboard shortcuts", 8.0, colours).on_press(History::close_over);
+    let (quick, quick_plain) = quick_paste::shortcut_labels(s.panel.settings.paste);
+    let mut panel = panel("Keyboard shortcuts", 6.0, colours).py(12.0).on_press(History::close_over);
     for (what, key) in [
         (pick, KEY.pick),
         (plain, KEY.pick_plain),
+        (quick, KEY.quick_pick),
+        (quick_plain, KEY.quick_pick_plain),
         ("Preview", KEY.preview),
         ("Select several", KEY.mark),
         ("Pin", KEY.pin),
@@ -1472,8 +1542,8 @@ fn shortcuts(s: &History, colours: &Colours) -> El {
         ("Settings", KEY.settings),
     ] {
         // A screen reader hears both together, so it must not hear them again one by one.
-        let line = row().role("group").label(format!("{what}, {key}")).h(24.0).w_full().center_y();
-        let what = text(what).font(PANEL.lh(24.0)).color(colours.text).grow(1.0).a11y_hidden();
+        let line = row().role("group").label(format!("{what}, {key}")).h(20.0).w_full().center_y();
+        let what = text(what).font(PANEL.lh(20.0)).color(colours.text).grow(1.0).a11y_hidden();
         panel = panel.child(line.child(what).child(text(key).font(KEYS).color(colours.subtle).a11y_hidden()));
     }
     panel
@@ -1683,12 +1753,12 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
     let hash = clip.hash;
     let picked = at == s.picked;
     let pointed = s.pointing && s.under == Some(hash);
-    let (fill, ink, quiet) = if picked {
-        (colours.picked, colours.on_picked, colours.on_picked_quiet)
+    let (fill, ink, quiet, hint) = if picked {
+        (colours.picked, colours.on_picked, colours.on_picked_quiet, colours.on_picked_hint)
     } else {
         let striped = s.panel.settings.stripes && at.is_multiple_of(2);
         let fill = if pointed { colours.hover } else if striped { colours.stripe } else { Color::TRANSPARENT };
-        (fill, colours.text, colours.quiet)
+        (fill, colours.text, colours.quiet, colours.hint)
     };
     let (label, detail) = describe(&clip);
     let marked = s.marked.iter().position(|&marked| marked == hash).map(|place| place + 1);
@@ -1749,7 +1819,10 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
     if !detail.is_empty() {
         line = line.child(text(detail).font(NUMBERS).color(quiet));
     }
-    line.children(marked)
+    let badge = marked.or_else(|| {
+        quick_paste::row_label(at, s.marked.is_empty()).map(|digit| text(digit).font(NUMBERS).color(hint).a11y_hidden())
+    });
+    line.children(badge)
         .child(row().w(AGE_WIDTH).justify_end().child(text(age(clip.time, now)).font(NUMBERS).color(quiet)))
 }
 
@@ -2229,9 +2302,9 @@ fn picker(#[cfg(target_os = "macos")] launch: clept::mac::Interaction) -> Window
 mod tests {
     use std::time::Instant;
 
-    use clept::picker::{Page, Spot, ToWindow};
+    use clept::picker::{Page, Spot, ToTray, ToWindow};
     use clept::store::{Change, Clip, Index, Kind, Limits, Store};
-    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PointerKind, ResizeEdge, Runtime, WheelEvent};
+    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerKind, ResizeEdge, Runtime, WheelEvent};
 
     use super::{History, view};
 
@@ -4016,5 +4089,330 @@ mod tests {
         list.update(|s, tx| s.delete(vec![alpha_hash], tx));
         assert_eq!(names(&list), ["gamma", "beta"]);
         assert_eq!(highlighted(&list), (1, "beta"));
+    }
+
+    /// Captures real wire-encoded `ToTray` messages sent via `tell` during `run` and decodes them
+    /// back through `ToTray::receive`.
+    fn capture_sent<R>(run: impl FnOnce() -> R) -> (R, Vec<ToTray>) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                super::TEST_PIPE.with(|pipe| *pipe.borrow_mut() = None);
+            }
+        }
+        super::TEST_PIPE.with(|pipe| *pipe.borrow_mut() = Some(Vec::new()));
+        let _reset = Reset;
+        let out = run();
+        let bytes = super::TEST_PIPE.with(|pipe| pipe.borrow_mut().take().unwrap_or_default());
+        let mut cursor = std::io::Cursor::new(bytes);
+        let mut messages = Vec::new();
+        while (cursor.position() as usize) < cursor.get_ref().len() {
+            messages.push(ToTray::receive(&mut cursor).expect("valid ToTray frame"));
+        }
+        (out, messages)
+    }
+
+    fn open_list_with(names: &[&str], into: i32) -> (Runtime<History>, Store) {
+        let store = Store::memory();
+        let limits = Limits { items: u64::MAX, bytes: u64::MAX, age_ms: u64::MAX };
+        for name in names {
+            let clip = Clip { kind: Kind::Text, size: (0, 0), text: (*name).into(), formats: vec![("text".into(), name.as_bytes().to_vec())] };
+            store.save(clip, 1, limits).unwrap();
+        }
+        let mut list = list((560.0, 420.0));
+        list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx));
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into }), tx));
+        list.frame(0.0);
+        (list, store)
+    }
+
+    const DIGIT_CODES: [PhysicalKeyCode; 9] = [
+        PhysicalKeyCode::Digit1,
+        PhysicalKeyCode::Digit2,
+        PhysicalKeyCode::Digit3,
+        PhysicalKeyCode::Digit4,
+        PhysicalKeyCode::Digit5,
+        PhysicalKeyCode::Digit6,
+        PhysicalKeyCode::Digit7,
+        PhysicalKeyCode::Digit8,
+        PhysicalKeyCode::Digit9,
+    ];
+
+    const US_SHIFTED: [char; 9] = ['!', '@', '#', '$', '%', '^', '&', '*', '('];
+
+    fn primary_mods() -> Mods {
+        if cfg!(target_os = "macos") { Mods::CMD | Mods::LOGO } else { Mods::CMD | Mods::CTRL }
+    }
+
+    #[test]
+    fn ctrl_1_through_9_quick_pastes_matching_row() {
+        let names: Vec<String> = (0..12).map(|i| format!("row {i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut list, _store) = open_list_with(&refs, 42);
+        let expected: Vec<u64> = (0..9).map(|i| list.state.hash(i)).collect();
+
+        for (slot, (&digit, &physical)) in clept::quick_paste::DIGITS.iter().zip(&DIGIT_CODES).enumerate() {
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 42 }), tx));
+            list.frame(0.0);
+            let (_, sent) = capture_sent(|| {
+                list.key_with(KeyEvent { key: Key::Command(digit), mods: primary_mods() }, physical, Some(digit));
+                list.frame(0.0);
+            });
+            assert!(!list.state.open, "slot {slot} should close list");
+            assert_eq!(
+                sent,
+                vec![ToTray::Pick { hashes: vec![expected[slot]], plain: false, into: 42 }],
+                "slot {slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_1_through_9_quick_pastes_plain_text_across_layouts() {
+        let names: Vec<String> = (0..12).map(|i| format!("row {i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut list, _store) = open_list_with(&refs, 17);
+        let expected: Vec<u64> = (0..9).map(|i| list.state.hash(i)).collect();
+        let shifted_mods = primary_mods() | Mods::SHIFT;
+
+        // US QWERTY: Ctrl+Shift+1..9 produces shifted symbols ('!'..'(') with Digit1..Digit9.
+        for slot in 0..9 {
+            list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 17 }), tx));
+            list.frame(0.0);
+            let (_, sent) = capture_sent(|| {
+                list.key_with(
+                    KeyEvent { key: Key::Command(US_SHIFTED[slot]), mods: shifted_mods },
+                    DIGIT_CODES[slot],
+                    Some(clept::quick_paste::DIGITS[slot]),
+                );
+                list.frame(0.0);
+            });
+            assert!(!list.state.open);
+            assert_eq!(
+                sent,
+                vec![ToTray::Pick { hashes: vec![expected[slot]], plain: true, into: 17 }],
+                "US shifted slot {slot}"
+            );
+        }
+
+        // German QWERTZ: Ctrl+Shift+7 produces '/' while base is '7' and physical is Digit7.
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 17 }), tx));
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('/'), mods: shifted_mods }, PhysicalKeyCode::Digit7, Some('7'));
+            list.frame(0.0);
+        });
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![expected[6]], plain: true, into: 17 }]);
+
+        // French AZERTY: unshifted Digit1 is '&', shifted Digit1 is '1'.
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 17 }), tx));
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('&'), mods: primary_mods() }, PhysicalKeyCode::Digit1, Some('&'));
+            list.frame(0.0);
+        });
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![expected[0]], plain: false, into: 17 }]);
+
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 17 }), tx));
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('1'), mods: shifted_mods }, PhysicalKeyCode::Digit1, Some('&'));
+            list.frame(0.0);
+        });
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![expected[0]], plain: true, into: 17 }]);
+
+        // Headless fallback without physical key (US shifted symbol only).
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 17 }), tx));
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key(KeyEvent { key: Key::Command('#'), mods: shifted_mods });
+            list.frame(0.0);
+        });
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![expected[2]], plain: true, into: 17 }]);
+    }
+
+    #[test]
+    fn quick_paste_uses_filtered_rows_and_ignores_out_of_range_and_extra_mods() {
+        let (mut list, _store) =
+            open_list_with(&["pear", "apple pie", "plum", "banana", "apple juice", "cherry"], 9);
+        list.key(KeyEvent { key: Key::Text("apple".into()), mods: Mods::NONE });
+        list.frame(0.0);
+        assert_eq!(list.state.index.matches().len(), 2);
+        let first_match = list.state.hash(0);
+        let second_match = list.state.hash(1);
+
+        // Out-of-range digit, digit 0, Alt-modified chord, and key repeat all leave the list open.
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('5'), mods: primary_mods() }, PhysicalKeyCode::Digit5, Some('5'));
+            list.key_with(
+                KeyEvent { key: Key::Command('#'), mods: primary_mods() | Mods::SHIFT },
+                PhysicalKeyCode::Digit3,
+                Some('3'),
+            );
+            list.key_with(KeyEvent { key: Key::Command('0'), mods: primary_mods() }, PhysicalKeyCode::Digit0, Some('0'));
+            list.key_with(
+                KeyEvent { key: Key::Command('1'), mods: primary_mods() | Mods::ALT },
+                PhysicalKeyCode::Digit1,
+                Some('1'),
+            );
+            list.physical_key_input(
+                PhysicalInput::Key {
+                    key: PhysicalKeyCode::Digit1,
+                    mods: primary_mods(),
+                    pressed: true,
+                    repeat: true,
+                    text: None,
+                    consumed_mods: Default::default(),
+                },
+                KeyEvent { key: Key::Command('1'), mods: primary_mods() },
+                Some('1'),
+            );
+            list.frame(0.0);
+        });
+        assert!(list.state.open);
+        assert_eq!(list.state.query.text, "apple");
+        assert!(sent.is_empty(), "unexpected messages: {sent:?}");
+
+        // Ctrl+2 pastes the second *filtered* row, not the second unfiltered row.
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('2'), mods: primary_mods() }, PhysicalKeyCode::Digit2, Some('2'));
+            list.frame(0.0);
+        });
+        assert!(!list.state.open);
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![second_match], plain: false, into: 9 }]);
+
+        // Reopen, filter again, and quick-paste row 1 as plain text.
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 9 }), tx));
+        list.frame(0.0);
+        list.key(KeyEvent { key: Key::Text("apple".into()), mods: Mods::NONE });
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(
+                KeyEvent { key: Key::Command('!'), mods: primary_mods() | Mods::SHIFT },
+                PhysicalKeyCode::Digit1,
+                Some('1'),
+            );
+            list.frame(0.0);
+        });
+        assert!(!list.state.open);
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![first_match], plain: true, into: 9 }]);
+    }
+
+    #[test]
+    fn quick_paste_ignores_unrelated_marked_rows() {
+        let (mut list, _store) = open_list_with(&["one", "two", "three", "four", "five"], 7);
+        let target_hash = list.state.hash(3);
+
+        // Mark rows 0 and 1.
+        list.key(KeyEvent { key: Key::Tab, mods: Mods::NONE });
+        list.key(KeyEvent { key: Key::Tab, mods: Mods::NONE });
+        list.frame(0.0);
+        assert_eq!(list.state.marked.len(), 2);
+        assert!(!list.state.marked.contains(&target_hash));
+
+        // Ctrl+4 must paste ONLY row 3, ignoring the two marked rows.
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('4'), mods: primary_mods() }, PhysicalKeyCode::Digit4, Some('4'));
+            list.frame(0.0);
+        });
+        assert!(!list.state.open);
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![target_hash], plain: false, into: 7 }]);
+
+        // Same with Ctrl+Shift+4 (plain text).
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 7 }), tx));
+        list.frame(0.0);
+        list.key(KeyEvent { key: Key::Tab, mods: Mods::NONE });
+        list.frame(0.0);
+        assert_eq!(list.state.marked.len(), 1);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(
+                KeyEvent { key: Key::Command('$'), mods: primary_mods() | Mods::SHIFT },
+                PhysicalKeyCode::Digit4,
+                Some('4'),
+            );
+            list.frame(0.0);
+        });
+        assert!(!list.state.open);
+        assert_eq!(sent, vec![ToTray::Pick { hashes: vec![target_hash], plain: true, into: 7 }]);
+    }
+
+    #[test]
+    fn quick_paste_is_blocked_while_modal_overlay_is_open() {
+        let (mut list, _store) = open_list_with(&["alpha", "beta", "gamma"], 3);
+
+        // Shortcuts overlay open.
+        list.update(|s, _| s.over = Some(super::Over::Shortcuts));
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('1'), mods: primary_mods() }, PhysicalKeyCode::Digit1, Some('1'));
+            list.key_with(
+                KeyEvent { key: Key::Command('!'), mods: primary_mods() | Mods::SHIFT },
+                PhysicalKeyCode::Digit1,
+                Some('1'),
+            );
+            list.frame(0.0);
+        });
+        assert!(list.state.open);
+        assert!(matches!(list.state.over, Some(super::Over::Shortcuts)));
+        assert!(sent.is_empty());
+
+        // Close shortcuts cleanly before opening the delete confirmation overlay.
+        list.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+        list.frame(0.0);
+        assert!(list.state.over.is_none());
+
+        // Delete confirmation overlay open.
+        let hash = list.state.hash(0);
+        list.update(|s, _| s.over = Some(super::Over::Delete { hashes: vec![hash], preview: Some("gamma".into()), pause: false }));
+        list.frame(0.0);
+        let (_, sent) = capture_sent(|| {
+            list.key_with(KeyEvent { key: Key::Command('1'), mods: primary_mods() }, PhysicalKeyCode::Digit1, Some('1'));
+            list.frame(0.0);
+        });
+        assert!(list.state.open);
+        assert!(matches!(list.state.over, Some(super::Over::Delete { .. })));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn shortcuts_overlay_fits_inside_minimum_window_size() {
+        let min = (f32::from(clept::settings::SIZE_MIN.0), f32::from(clept::settings::SIZE_MIN.1));
+        let mut list = list(min);
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.update(|s, _| s.over = Some(super::Over::Shortcuts));
+        list.frame(0.0);
+        // Every shortcut row (including Paste 1–9 and Paste 1–9 plain text) sits inside the 240px floor.
+        let elements = list.elements();
+        for label in [
+            format!("Paste 1–9, {}", super::KEY.quick_pick),
+            format!("Paste 1–9 plain text, {}", super::KEY.quick_pick_plain),
+            format!("Settings, {}", super::KEY.settings),
+        ] {
+            let el = elements.iter().find(|el| el.label.as_deref() == Some(&label)).expect(&label);
+            assert!(el.rect[1] >= 0.0 && el.rect[1] + el.rect[3] <= min.1, "{label} overflowed min window: {:?}", el.rect);
+        }
+    }
+
+    #[test]
+    fn quick_paste_row_hints_appear_on_rows_1_to_9_and_hide_while_marking() {
+        let names: Vec<String> = (0..11).map(|i| format!("entry-{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut list, _store) = open_list_with(&refs, 0);
+
+        let digit_texts = |rt: &Runtime<History>| -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter_map(|el| el.text)
+                .filter(|t| t.len() == 1 && t.bytes().all(|b| b.is_ascii_digit()))
+                .collect()
+        };
+
+        // Unmarked list: rows 0..9 show hints "1".."9" (row 10 has none).
+        assert_eq!(digit_texts(&list), ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+
+        // Once a row is marked, quick-paste hints hide so only the mark number ("1") appears.
+        list.key(KeyEvent { key: Key::Tab, mods: Mods::NONE });
+        list.frame(0.0);
+        assert_eq!(digit_texts(&list), ["1"]);
     }
 }
