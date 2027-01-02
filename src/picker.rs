@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, TryLockError};
 
+use crate::inspect::{InspectRequest, InspectedClip, InspectedContent};
 use crate::preview::Preview;
 use crate::settings::{Program, Settings};
 use crate::store::{Change, ListCursor, Store};
@@ -24,6 +25,8 @@ pub enum ToWindow {
     Preview { request: PreviewRequest, preview: Option<Preview> },
     /// A first-page preview decoded proactively by the tray during cold start.
     PreloadPreview { request: PreviewRequest, preview: Option<Preview> },
+    /// The answer to ToTray::Inspect for the on-demand preview overlay.
+    Inspected(InspectedClip),
     Settings(Panel),
     /// The user pressed Win+V as the new hotkey. Windows tells no window about that.
     WinV,
@@ -100,6 +103,8 @@ pub enum ToTray {
     Preview(PreviewRequest),
     /// The window no longer has these rows in its preview cache.
     CancelPreviews(Vec<u64>),
+    /// Asks the tray to lazily read and inspect one clip for the full preview overlay.
+    Inspect(InspectRequest),
     /// Asks for ToWindow::Show(Page::Settings), with a new Panel before it.
     OpenSettings,
     Settings(Settings),
@@ -140,10 +145,27 @@ impl Words<'_> {
         self.0.next().and_then(|word| u64::from_str_radix(word, 16).ok()).ok_or(ErrorKind::InvalidData.into())
     }
 
+    fn flag(&mut self) -> Result<bool, Error> {
+        match self.number::<u8>()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(ErrorKind::InvalidData.into()),
+        }
+    }
+
     fn preview_request(&mut self) -> Result<PreviewRequest, Error> {
         Ok(PreviewRequest {
             hash: self.hash()?, time: self.number()?, pinned: self.number()?, fit: (self.number()?, self.number()?),
         })
+    }
+
+    fn preview(&mut self, input: &mut impl Read) -> Result<Preview, Error> {
+        let size = (self.number::<u32>()?, self.number::<u32>()?);
+        let length = usize::try_from(size.0)
+            .ok()
+            .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
+            .ok_or(ErrorKind::InvalidData)?;
+        Ok(Preview { size, rgba: read(input, length)? })
     }
 
     /// All that are left.
@@ -194,6 +216,29 @@ impl ToWindow {
             ToWindow::PreloadPreview { request, preview: Some(Preview { size, rgba }) } => {
                 send(out, format!("preload-preview {request} {} {}", size.0, size.1), rgba)
             }
+            ToWindow::Inspected(InspectedClip { hash, content }) => match content {
+                InspectedContent::Text { text, total_chars, total_lines, total_bytes, truncated } => send(
+                    out,
+                    format!(
+                        "inspected-text {hash:x} {total_chars} {total_lines} {total_bytes} {} {}",
+                        u8::from(*truncated),
+                        text.len()
+                    ),
+                    text.as_bytes(),
+                ),
+                InspectedContent::Files { paths, count, truncated } => send(
+                    out,
+                    format!("inspected-files {hash:x} {count} {} {}", u8::from(*truncated), paths.len()),
+                    paths.as_bytes(),
+                ),
+                InspectedContent::Image { original_size: (ow, oh), preview: Some(Preview { size: (pw, ph), rgba }) } => {
+                    send(out, format!("inspected-image {hash:x} {ow} {oh} {pw} {ph}"), rgba)
+                }
+                InspectedContent::Image { original_size: (ow, oh), preview: None } => {
+                    send(out, format!("inspected-no-image {hash:x} {ow} {oh}"), &[])
+                }
+                InspectedContent::Missing => send(out, format!("inspected-missing {hash:x}"), &[]),
+            },
             ToWindow::Settings(panel) => {
                 let settings = panel.settings.to_string();
                 let programs: String = panel.programs.iter().map(|program| format!("{program}\n")).collect();
@@ -223,25 +268,46 @@ impl ToWindow {
             Some("prepare") => ToWindow::Prepare,
             Some("no-preview") => ToWindow::Preview { request: words.preview_request()?, preview: None },
             Some("preview") => {
-                let request = words.preview_request()?;
-                let size = (words.number::<u32>()?, words.number::<u32>()?);
-                let length = usize::try_from(size.0)
-                    .ok()
-                    .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
-                    .ok_or(ErrorKind::InvalidData)?;
-                let rgba = read(input, length)?;
-                ToWindow::Preview { request, preview: Some(Preview { size, rgba }) }
+                ToWindow::Preview { request: words.preview_request()?, preview: Some(words.preview(input)?) }
             }
             Some("no-preload-preview") => ToWindow::PreloadPreview { request: words.preview_request()?, preview: None },
             Some("preload-preview") => {
-                let request = words.preview_request()?;
-                let size = (words.number::<u32>()?, words.number::<u32>()?);
-                let length = usize::try_from(size.0)
-                    .ok()
-                    .and_then(|width| usize::try_from(size.1).ok()?.checked_mul(width)?.checked_mul(4))
-                    .ok_or(ErrorKind::InvalidData)?;
-                let rgba = read(input, length)?;
-                ToWindow::PreloadPreview { request, preview: Some(Preview { size, rgba }) }
+                ToWindow::PreloadPreview { request: words.preview_request()?, preview: Some(words.preview(input)?) }
+            }
+            Some("inspected-text") => ToWindow::Inspected(InspectedClip {
+                hash: words.hash()?,
+                content: InspectedContent::Text {
+                    total_chars: words.number()?,
+                    total_lines: words.number()?,
+                    total_bytes: words.number()?,
+                    truncated: words.flag()?,
+                    text: words.text(input)?,
+                },
+            }),
+            Some("inspected-files") => ToWindow::Inspected(InspectedClip {
+                hash: words.hash()?,
+                content: InspectedContent::Files {
+                    count: words.number()?,
+                    truncated: words.flag()?,
+                    paths: words.text(input)?,
+                },
+            }),
+            Some("inspected-image") => ToWindow::Inspected(InspectedClip {
+                hash: words.hash()?,
+                content: InspectedContent::Image {
+                    original_size: (words.number()?, words.number()?),
+                    preview: Some(words.preview(input)?),
+                },
+            }),
+            Some("inspected-no-image") => ToWindow::Inspected(InspectedClip {
+                hash: words.hash()?,
+                content: InspectedContent::Image {
+                    original_size: (words.number()?, words.number()?),
+                    preview: None,
+                },
+            }),
+            Some("inspected-missing") => {
+                ToWindow::Inspected(InspectedClip { hash: words.hash()?, content: InspectedContent::Missing })
             }
             Some("settings") => {
                 let left_on_disk = words.number()?;
@@ -288,6 +354,7 @@ impl ToTray {
             }
             ToTray::Preview(request) => send(out, format!("preview {request}"), &[]),
             ToTray::CancelPreviews(hashes) => send(out, about("cancel-previews", hashes), &[]),
+            ToTray::Inspect(request) => send(out, format!("inspect {request}"), &[]),
             ToTray::OpenSettings => send(out, "open-settings".into(), &[]),
             ToTray::Settings(settings) => {
                 let settings = settings.to_string();
@@ -314,6 +381,9 @@ impl ToTray {
             Some("unpin") => ToTray::Change { hashes: words.hashes()?, change: Change::Unpin },
             Some("preview") => ToTray::Preview(words.preview_request()?),
             Some("cancel-previews") => ToTray::CancelPreviews(words.hashes()?),
+            Some("inspect") => {
+                ToTray::Inspect(InspectRequest { hash: words.hash()?, fit: (words.number()?, words.number()?) })
+            }
             Some("open-settings") => ToTray::OpenSettings,
             Some("settings") => ToTray::Settings(words.settings(input)?),
             Some("recording") => ToTray::Recording(true),
@@ -956,6 +1026,36 @@ mod tests {
             ToWindow::Preview { request, preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n1234".to_vec() }) },
             ToWindow::PreloadPreview { request, preview: None },
             ToWindow::PreloadPreview { request, preview: Some(Preview { size: (1, 1), rgba: b"abcd".to_vec() }) },
+            ToWindow::Inspected(InspectedClip {
+                hash: 0x1234_abcd,
+                content: InspectedContent::Text {
+                    text: "line 1\nline 2 — café".into(),
+                    total_chars: 19,
+                    total_lines: 2,
+                    total_bytes: 22,
+                    truncated: true,
+                },
+            }),
+            ToWindow::Inspected(InspectedClip {
+                hash: 0x55,
+                content: InspectedContent::Files {
+                    paths: "/tmp/a.txt\n/tmp/b.txt".into(),
+                    count: 2,
+                    truncated: false,
+                },
+            }),
+            ToWindow::Inspected(InspectedClip {
+                hash: u64::MAX,
+                content: InspectedContent::Image {
+                    original_size: (1920, 1080),
+                    preview: Some(Preview { size: (2, 1), rgba: b"\n\n\n\n5678".to_vec() }),
+                },
+            }),
+            ToWindow::Inspected(InspectedClip {
+                hash: 9,
+                content: InspectedContent::Image { original_size: (800, 600), preview: None },
+            }),
+            ToWindow::Inspected(InspectedClip { hash: 0, content: InspectedContent::Missing }),
             ToWindow::Settings(panel),
             ToWindow::Settings(Panel { hotkey_by_desktop: true, ..Panel::default() }),
             ToWindow::WinV,
@@ -980,6 +1080,7 @@ mod tests {
             ToTray::Change { hashes: vec![3], change: Change::Unpin },
             ToTray::Preview(request),
             ToTray::CancelPreviews(vec![request.hash, 7]),
+            ToTray::Inspect(InspectRequest { hash: u64::MAX, fit: (976, 568) }),
             ToTray::OpenSettings,
             ToTray::Settings(Settings {
                 skip_secrets: true,
@@ -1014,7 +1115,11 @@ mod tests {
 
     #[test]
     fn nonsense_is_an_error() {
-        for line in ["", "\n", "closed\n", "closed x\n", "pick 0 xyz\n", "pick xyz\n", "remove xyz\n", "settings 3\nabc", "settings 99\nabc", "preview 1 2\n"] {
+        for line in [
+            "", "\n", "closed\n", "closed x\n", "pick 0 xyz\n", "pick xyz\n", "remove xyz\n",
+            "settings 3\nabc", "settings 99\nabc", "preview 1 2\n",
+            "inspect\n", "inspect xyz 100 100\n", "inspect 1 100\n", "inspect 1 -5 100\n",
+        ] {
             assert!(ToTray::receive(&mut line.as_bytes()).is_err(), "{line}");
         }
         for line in [
@@ -1024,8 +1129,20 @@ mod tests {
             "preview 1 1000 false 240 84 99999999 99999999\n",
             "preview 0 1000 true 240 84 4294967295 4294967295\n",
             "preview 0 1000 false 240 84 1073741824 4\n",
+            "inspected-text 1 5 1 5 2 5\nhello",
+            "inspected-text 1 5 1 5 0 9\nhello",
+            "inspected-text xyz 5 1 5 0 5\nhello",
+            "inspected-files 1 2 2 3\nabc",
+            "inspected-files 1 2 0 9\nabc",
+            "inspected-image 1 10 10 4294967295 4294967295\n",
+            "inspected-image 1 10 10 1073741824 4\n",
+            "inspected-no-image 1 10\n",
+            "inspected-missing\n",
+            "inspected-missing zzz\n",
         ] {
             assert!(ToWindow::receive(&mut line.as_bytes()).is_err(), "{line}");
         }
+        let mut bad_utf8 = b"inspected-text 1 2 1 2 0 2\n\xff\xfe".as_slice();
+        assert!(ToWindow::receive(&mut bad_utf8).is_err());
     }
 }

@@ -35,6 +35,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSString};
 
 use crate::color::{composite_over_srgb, parse_hex_color};
+use crate::inspect::{self, InspectRequest, PreviewBody, PreviewOverlay};
 use crate::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use crate::preview::Preview;
 use crate::settings::{Hotkey, Program, SIZE_MIN, Settings};
@@ -63,6 +64,7 @@ const KEY_TAB: u16 = 48;
 const KEY_SPACE: u16 = 49;
 const KEY_BACKSPACE: u16 = 51;
 const KEY_ESCAPE: u16 = 53;
+const KEY_F3: u16 = 99;
 const KEY_HOME: u16 = 115;
 const KEY_PAGE_UP: u16 = 116;
 const KEY_DELETE: u16 = 117;
@@ -445,6 +447,19 @@ fn make_cg_image(preview: Preview) -> Option<(CFRetained<CGImage>, (u32, u32))> 
     Some((image, (w, h)))
 }
 
+const PREVIEW_LINE_HEIGHT: f64 = 18.0;
+
+struct MacPreview {
+    overlay: PreviewOverlay<(CFRetained<CGImage>, (u32, u32))>,
+    scroll_y: f64,
+}
+
+impl MacPreview {
+    fn loading(hash: u64, kind: Kind) -> Self {
+        Self { overlay: PreviewOverlay::loading(hash, kind), scroll_y: 0.0 }
+    }
+}
+
 enum Over {
     Shortcuts,
     Delete {
@@ -452,6 +467,34 @@ enum Over {
         preview: Option<String>,
         pause: bool,
     },
+    Preview(MacPreview),
+}
+
+fn preview_card_rect(w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let (cw, ch) = inspect::overlay_size((w as f32, h as f32));
+    let (card_w, card_h) = (f64::from(cw), f64::from(ch));
+    (((w - card_w) / 2.0).floor(), ((h - card_h) / 2.0).floor(), card_w, card_h)
+}
+
+fn preview_max_cols(card_w: f64) -> usize {
+    ((card_w - 40.0).max(80.0) / 7.2).floor().max(8.0) as usize
+}
+
+fn preview_body_height(card_h: f64) -> f64 {
+    // Header (40) + dividers (2) + footer (30) + top/bottom body padding (16).
+    (card_h - 88.0).max(40.0)
+}
+
+fn preview_max_scroll(preview: &MacPreview, w: f64, h: f64) -> f64 {
+    let (_, _, card_w, card_h) = preview_card_rect(w, h);
+    let PreviewBody::Text { content, truncation_note, .. } = &preview.overlay.body else {
+        return 0.0;
+    };
+    let mut total_lines = inspect::wrap_lines(content, preview_max_cols(card_w)).len();
+    if truncation_note.is_some() {
+        total_lines += 2;
+    }
+    (total_lines as f64 * PREVIEW_LINE_HEIGHT - preview_body_height(card_h)).max(0.0)
 }
 
 #[derive(Default)]
@@ -1627,6 +1670,23 @@ impl Ui {
                     self.redraw_list();
                 }
             }
+            ToWindow::Inspected(inspected) => {
+                let changed = {
+                    let mut s = self.state.borrow_mut();
+                    if let Some(Over::Preview(preview)) = &mut s.over
+                        && preview.overlay.hash == inspected.hash
+                    {
+                        preview.overlay.apply(inspected.content, make_cg_image);
+                        preview.scroll_y = 0.0;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.redraw_list();
+                }
+            }
             ToWindow::Settings(panel) => {
                 {
                     let mut s = self.state.borrow_mut();
@@ -1644,23 +1704,19 @@ impl Ui {
         }
     }
 
-    fn pick_chosen(&self, plain: bool) {
-        let pick = {
+    fn pick_hashes(&self, hashes: Vec<u64>, plain: bool) {
+        if hashes.is_empty() {
+            return;
+        }
+        let into = {
             let mut s = self.state.borrow_mut();
-            let hashes = if !s.marked.is_empty() {
-                std::mem::take(&mut s.marked)
-            } else if s.picked < s.row_count() {
-                vec![s.hash(s.picked)]
-            } else {
-                return;
-            };
             let into = s.into;
             s.open = false;
             s.over = None;
             s.interaction = None;
-            (hashes, into)
+            into
         };
-        tell(ToTray::Pick { hashes: pick.0, plain, into: pick.1 });
+        tell(ToTray::Pick { hashes, plain, into });
         if QUITTING.load(Ordering::Acquire) {
             return;
         }
@@ -1674,6 +1730,38 @@ impl Ui {
             }
         }
         self.schedule_report_closed();
+    }
+
+    fn pick_chosen(&self, plain: bool) {
+        let hashes = {
+            let mut s = self.state.borrow_mut();
+            if !s.marked.is_empty() {
+                std::mem::take(&mut s.marked)
+            } else if s.picked < s.row_count() {
+                vec![s.hash(s.picked)]
+            } else {
+                return;
+            }
+        };
+        self.pick_hashes(hashes, plain);
+    }
+
+    fn open_preview(&self) {
+        let scale = self.list_panel.backingScaleFactor() as f32;
+        let request = {
+            let mut s = self.state.borrow_mut();
+            if s.picked >= s.row_count() {
+                return;
+            }
+            let row = s.row(s.picked);
+            let (hash, kind) = (row.hash, row.kind);
+            let fit = inspect::image_fit((s.size.0 as f32, s.size.1 as f32), scale);
+            s.over = Some(Over::Preview(MacPreview::loading(hash, kind)));
+            s.clean_surface = None;
+            InspectRequest { hash, fit }
+        };
+        tell(ToTray::Inspect(request));
+        self.redraw_list();
     }
 
     fn delete_hashes(&self, hashes: Vec<u64>) {
@@ -1754,12 +1842,16 @@ impl Ui {
         let shift = mods.contains(NSEventModifierFlags::Shift);
         let cmd = mods.contains(NSEventModifierFlags::Command);
         let ctrl = mods.contains(NSEventModifierFlags::Control);
+        let alt = mods.contains(NSEventModifierFlags::Option);
         let repeat = event.isARepeat();
+        let scale = self.list_panel.backingScaleFactor() as f32;
 
         enum OverlayAction {
             None,
             Redraw,
             Delete(Vec<u64>),
+            Pick { hash: u64, plain: bool },
+            Inspect(InspectRequest),
             Handled,
         }
         let overlay = {
@@ -1792,6 +1884,60 @@ impl Ui {
                             OverlayAction::Handled
                         }
                     },
+                    Over::Preview(mut preview) => match code {
+                        KEY_ESCAPE => OverlayAction::Redraw,
+                        KEY_SPACE | KEY_F3 if !cmd && !ctrl && !alt => {
+                            if repeat {
+                                s.over = Some(Over::Preview(preview));
+                                OverlayAction::Handled
+                            } else {
+                                OverlayAction::Redraw
+                            }
+                        }
+                        KEY_RETURN if !cmd && !ctrl && !alt => {
+                            if !repeat && !preview.overlay.is_missing() {
+                                OverlayAction::Pick { hash: preview.overlay.hash, plain: shift }
+                            } else {
+                                s.over = Some(Over::Preview(preview));
+                                OverlayAction::Handled
+                            }
+                        }
+                        KEY_DOWN | KEY_UP => {
+                            let count = s.row_count();
+                            let target = if code == KEY_UP {
+                                s.picked.saturating_sub(1)
+                            } else {
+                                (s.picked + 1).min(count.saturating_sub(1))
+                            };
+                            if count > 0 && target != s.picked {
+                                s.picked = target;
+                                s.ensure_picked_visible();
+                                let row = s.row(target);
+                                let (hash, kind) = (row.hash, row.kind);
+                                let fit = inspect::image_fit((s.size.0 as f32, s.size.1 as f32), scale);
+                                s.over = Some(Over::Preview(MacPreview::loading(hash, kind)));
+                                s.clean_surface = None;
+                                OverlayAction::Inspect(InspectRequest { hash, fit })
+                            } else {
+                                s.over = Some(Over::Preview(preview));
+                                OverlayAction::Handled
+                            }
+                        }
+                        KEY_PAGE_DOWN | KEY_PAGE_UP => {
+                            let (w, h) = s.size;
+                            let (_, _, _, card_h) = preview_card_rect(w, h);
+                            let step = (preview_body_height(card_h) * 0.85).max(PREVIEW_LINE_HEIGHT);
+                            let max_s = preview_max_scroll(&preview, w, h);
+                            let delta = if code == KEY_PAGE_DOWN { step } else { -step };
+                            preview.scroll_y = (preview.scroll_y + delta).clamp(0.0, max_s);
+                            s.over = Some(Over::Preview(preview));
+                            OverlayAction::Redraw
+                        }
+                        _ => {
+                            s.over = Some(Over::Preview(preview));
+                            OverlayAction::Handled
+                        }
+                    },
                 }
             } else {
                 OverlayAction::None
@@ -1806,6 +1952,15 @@ impl Ui {
             }
             OverlayAction::Delete(hashes) => {
                 self.delete_hashes(hashes);
+                return;
+            }
+            OverlayAction::Pick { hash, plain } => {
+                self.pick_hashes(vec![hash], plain);
+                return;
+            }
+            OverlayAction::Inspect(request) => {
+                tell(ToTray::Inspect(request));
+                self.redraw_list();
                 return;
             }
         }
@@ -1900,6 +2055,19 @@ impl Ui {
 
         match code {
             KEY_ESCAPE => self.hide_list(true),
+            KEY_F3 => {
+                if !alt && !repeat {
+                    self.open_preview();
+                }
+            }
+            KEY_SPACE if !alt && {
+                let s = self.state.borrow();
+                s.query.text.is_empty() && s.picked < s.row_count()
+            } => {
+                if !repeat {
+                    self.open_preview();
+                }
+            }
             KEY_RETURN => {
                 if !repeat {
                     self.pick_chosen(shift);
@@ -2099,11 +2267,23 @@ impl Ui {
         }
         let action = {
             let mut s = self.state.borrow_mut();
+            let (w, h) = s.size;
             if !s.open {
                 ClickAction::None
-            } else if s.over.is_some() {
-                s.over = None;
-                ClickAction::Redraw
+            } else if let Some(over) = &s.over {
+                let close = match over {
+                    Over::Preview(_) => {
+                        let (cx, cy, card_w, card_h) = preview_card_rect(w, h);
+                        point.x < cx || point.x > cx + card_w || point.y < cy || point.y > cy + card_h
+                    }
+                    Over::Shortcuts | Over::Delete { .. } => true,
+                };
+                if close {
+                    s.over = None;
+                    ClickAction::Redraw
+                } else {
+                    ClickAction::None
+                }
             } else if point.y < FIELD_HEIGHT {
                 let w = s.size.0;
                 if point.x >= w - 36.0 {
@@ -2144,7 +2324,16 @@ impl Ui {
     fn handle_list_scroll(&self, delta_y: f64) {
         let changed = {
             let mut s = self.state.borrow_mut();
-            if !s.open || s.over.is_some() {
+            let (w, h) = s.size;
+            if !s.open {
+                false
+            } else if let Some(Over::Preview(preview)) = &mut s.over {
+                let max_s = preview_max_scroll(preview, w, h);
+                let next = (preview.scroll_y - delta_y).clamp(0.0, max_s);
+                let moved = (next - preview.scroll_y).abs() > 0.01;
+                preview.scroll_y = next;
+                moved
+            } else if s.over.is_some() {
                 false
             } else {
                 s.scroll_y -= delta_y;
@@ -2872,36 +3061,43 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
 
     CGContext::restore_g_state(Some(cg));
 
-    // Overlays (Shortcuts / Delete confirmation)
+    // Overlays (Shortcuts / Delete confirmation / Full item preview)
     if let Some(over) = &state.over {
         fill_rect(cg, 0.0, 0.0, w, h, c.dim);
-        let card_w = (w - 64.0).clamp(260.0, 360.0);
-        let card_h = match over {
-            Over::Shortcuts => 200.0,
-            Over::Delete { .. } => 140.0,
+        let draw_card = |card_w: f64, card_h: f64| {
+            let cx = ((w - card_w) / 2.0).floor();
+            let cy = ((h - card_h) / 2.0).floor();
+            fill_rounded_rect(cg, cx, cy, card_w, card_h, 10.0, c.ground);
+            stroke_rounded_rect(cg, cx, cy, card_w, card_h, 10.0, c.edge);
+            (cx, cy)
         };
-        let cx = ((w - card_w) / 2.0).floor();
-        let cy = ((h - card_h) / 2.0).floor();
-        fill_rounded_rect(cg, cx, cy, card_w, card_h, 10.0, c.ground);
-        stroke_rounded_rect(cg, cx, cy, card_w, card_h, 10.0, c.edge);
-
         match over {
+            Over::Preview(preview) => {
+                draw_preview_overlay(cg, f, c, (w, h), scale, state.panel.settings.paste, preview);
+            }
             Over::Shortcuts => {
+                let card_w = (w - 64.0).clamp(260.0, 360.0);
+                let (cx, cy) = draw_card(card_w, 210.0);
                 let lines = [
                     ("Paste", "↩"),
                     ("Paste plain text", "⇧↩"),
+                    ("Preview", "Space / F3"),
                     ("Mark multiple", "⇥"),
                     ("Pin or unpin", "⌘P"),
                     ("Delete", "⇧⌫"),
                     ("Settings", "⌘,"),
                 ];
                 for (idx, (label, key)) in lines.iter().enumerate() {
-                    let y = cy + 16.0 + idx as f64 * 28.0;
-                    draw_ct_text(cg, label, cx + 18.0, y, card_w - 80.0, 20.0, f.row, &c.text_cg, true);
-                    draw_ct_text(cg, key, cx + card_w - 56.0, y, 40.0, 20.0, f.small, &c.subtle_cg, false);
+                    let y = cy + 14.0 + idx as f64 * 26.0;
+                    let key_w = measure_ct_text(key, f.small, &c.subtle_cg);
+                    let label_w = (card_w - 36.0 - key_w - 12.0).max(40.0);
+                    draw_ct_text(cg, label, cx + 18.0, y, label_w, 20.0, f.row, &c.text_cg, true);
+                    draw_ct_text(cg, key, cx + card_w - 18.0 - key_w, y, key_w + 4.0, 20.0, f.small, &c.subtle_cg, false);
                 }
             }
             Over::Delete { hashes, preview, pause } => {
+                let card_w = (w - 64.0).clamp(260.0, 360.0);
+                let (cx, cy) = draw_card(card_w, 140.0);
                 let title = if hashes.len() == 1 {
                     "Delete this clip?".into()
                 } else {
@@ -2931,6 +3127,104 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
             }
         }
     }
+}
+
+fn draw_preview_overlay(
+    cg: &CGContext,
+    f: &Fonts,
+    c: &Theme,
+    size: (f64, f64),
+    scale: f32,
+    paste: bool,
+    preview: &MacPreview,
+) {
+    let (w, h) = size;
+    let (cx, cy, card_w, card_h) = preview_card_rect(w, h);
+    fill_rounded_rect(cg, cx, cy, card_w, card_h, 10.0, c.ground);
+    stroke_rounded_rect(cg, cx, cy, card_w, card_h, 10.0, c.edge);
+
+    let title = preview.overlay.title();
+    let meta = preview.overlay.meta();
+    let meta_w = measure_ct_text(meta, f.small, &c.subtle_cg);
+    let title_w = (card_w - 32.0 - meta_w - 12.0).max(40.0);
+    draw_ct_text(cg, title, cx + 16.0, cy + 10.0, title_w, 20.0, f.row, &c.text_cg, true);
+    if !meta.is_empty() {
+        draw_ct_text(cg, meta, cx + card_w - 16.0 - meta_w, cy + 11.0, meta_w + 4.0, 18.0, f.small, &c.subtle_cg, false);
+    }
+    fill_rect(cg, cx, cy + 40.0, card_w, 1.0, c.line);
+
+    let body_top = cy + 41.0;
+    let body_h = (card_h - 72.0).max(40.0);
+    let draw_status = |msg: &str| {
+        draw_ct_text(cg, msg, cx + 16.0, body_top + (body_h - 20.0) / 2.0, card_w - 32.0, 20.0, f.row, &c.quiet_cg, true);
+    };
+
+    CGContext::save_g_state(Some(cg));
+    CGContext::clip_to_rect(Some(cg), CGRect::new(CGPoint::new(cx, body_top), CGSize::new(card_w, body_h)));
+
+    match &preview.overlay.body {
+        PreviewBody::Loading => draw_status("Loading…"),
+        PreviewBody::Missing => draw_status("This item is no longer in the history."),
+        PreviewBody::Image { image: None, .. } => draw_status("Preview unavailable"),
+        PreviewBody::Text { content, truncation_note, .. } => {
+            let lines = inspect::wrap_lines(content, preview_max_cols(card_w));
+            let inner_top = body_top + 8.0;
+            let inner_h = preview_body_height(card_h);
+            let total_lines = lines.len() + if truncation_note.is_some() { 2 } else { 0 };
+            let total_h = total_lines as f64 * PREVIEW_LINE_HEIGHT;
+            let scroll = preview.scroll_y.clamp(0.0, (total_h - inner_h).max(0.0));
+            let first = (scroll / PREVIEW_LINE_HEIGHT).floor().max(0.0) as usize;
+            let visible = (inner_h / PREVIEW_LINE_HEIGHT).ceil().max(1.0) as usize + 2;
+            let text_w = (card_w - 40.0).max(40.0);
+
+            for (idx, line) in lines.iter().enumerate().take((first + visible).min(lines.len())).skip(first) {
+                if !line.is_empty() {
+                    let ly = inner_top + idx as f64 * PREVIEW_LINE_HEIGHT - scroll;
+                    draw_ct_text(cg, line, cx + 16.0, ly, text_w, PREVIEW_LINE_HEIGHT, f.small, &c.text_cg, true);
+                }
+            }
+            if let Some(note) = truncation_note {
+                let note_y = inner_top + (lines.len() + 1) as f64 * PREVIEW_LINE_HEIGHT - scroll;
+                if note_y + PREVIEW_LINE_HEIGHT >= body_top && note_y <= body_top + body_h {
+                    draw_ct_text(cg, note, cx + 16.0, note_y, text_w, PREVIEW_LINE_HEIGHT, f.small, &c.quiet_cg, true);
+                }
+            }
+            if total_h > inner_h && inner_h > 20.0 {
+                let thumb_h = ((inner_h / total_h) * body_h).clamp(24.0, body_h);
+                let max_s = (total_h - inner_h).max(1.0);
+                let thumb_y = body_top + (scroll / max_s) * (body_h - thumb_h);
+                fill_rounded_rect(cg, cx + card_w - 8.0, thumb_y, 4.0, thumb_h, 2.0, c.edge);
+            }
+        }
+        PreviewBody::Image { image: Some((img, px)), .. } => {
+            let room = ((card_w - 32.0).max(64.0) as f32, (body_h - 16.0).max(64.0) as f32);
+            let (dw_f, dh_f) = inspect::fit_within(*px, scale, room);
+            let (dw, dh) = (f64::from(dw_f), f64::from(dh_f));
+            let ix = cx + ((card_w - dw) / 2.0).floor();
+            let iy = body_top + ((body_h - dh) / 2.0).floor();
+            CGContext::save_g_state(Some(cg));
+            CGContext::translate_ctm(Some(cg), ix, iy + dh);
+            CGContext::scale_ctm(Some(cg), 1.0, -1.0);
+            CGContext::draw_image(
+                Some(cg),
+                CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(dw, dh)),
+                Some(&**img),
+            );
+            CGContext::restore_g_state(Some(cg));
+        }
+    }
+
+    CGContext::restore_g_state(Some(cg));
+
+    let footer_y = cy + card_h - 30.0;
+    fill_rect(cg, cx, footer_y - 1.0, card_w, 1.0, c.line);
+    if !preview.overlay.is_missing() {
+        let left = if paste { "Paste  ↩" } else { "Copy  ↩" };
+        draw_ct_text(cg, left, cx + 16.0, footer_y + 6.0, 140.0, 18.0, f.small, &c.quiet_cg, false);
+    }
+    let right = "Close  Esc / Space / F3";
+    let right_w = measure_ct_text(right, f.small, &c.quiet_cg);
+    draw_ct_text(cg, right, cx + card_w - 16.0 - right_w, footer_y + 6.0, right_w + 4.0, 18.0, f.small, &c.quiet_cg, false);
 }
 
 fn settings_layout(state: &PickerState) -> Vec<(Setting, NSRect)> {

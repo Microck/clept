@@ -10,6 +10,7 @@
 mod linux;
 #[cfg(windows)]
 mod windows;
+mod preview;
 mod settings;
 
 use std::cell::{Cell, RefCell};
@@ -18,6 +19,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use clept::inspect::{self, InspectRequest};
 use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::preview::Preview;
@@ -66,6 +68,7 @@ const KEYS: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
 struct Keys {
     pick: &'static str,
     pick_plain: &'static str,
+    preview: &'static str,
     mark: &'static str,
     pin: &'static str,
     delete: &'static str,
@@ -74,9 +77,17 @@ struct Keys {
 
 const KEY: Keys = if cfg!(target_os = "macos") {
     // Few Macs have a Delete key.
-    Keys { pick: "↩", pick_plain: "⇧↩", mark: "⇥", pin: "⌘P", delete: "⇧⌫", settings: "⌘," }
+    Keys { pick: "↩", pick_plain: "⇧↩", preview: "Space / F3", mark: "⇥", pin: "⌘P", delete: "⇧⌫", settings: "⌘," }
 } else {
-    Keys { pick: "Enter", pick_plain: "Shift+Enter", mark: "Tab", pin: "Ctrl+P", delete: "Del", settings: "Ctrl+," }
+    Keys {
+        pick: "Enter",
+        pick_plain: "Shift+Enter",
+        preview: "Space / F3",
+        mark: "Tab",
+        pin: "Ctrl+P",
+        delete: "Del",
+        settings: "Ctrl+,",
+    }
 };
 
 static DELETE_ICON: Icon = Icon::svg("delete", include_str!("../../assets/icons/delete.svg"));
@@ -158,6 +169,7 @@ enum Over {
         /// The user does not want to be asked again for a while.
         pause: bool,
     },
+    Preview(preview::PreviewOverlay),
 }
 
 /// While it runs, deletes need no question. Only this process knows of it.
@@ -433,6 +445,13 @@ impl History {
                 }
                 previews.push(Asked { request, picture });
                 return self.open;
+            }
+            ToWindow::Inspected(inspected) => {
+                let Some(Over::Preview(overlay)) = &mut self.over else { return false };
+                if overlay.hash != inspected.hash {
+                    return false;
+                }
+                preview::apply(overlay, inspected.content);
             }
             ToWindow::Settings(panel) => {
                 if self.size.get() == (0.0, 0.0) {
@@ -773,6 +792,39 @@ impl History {
         self.query.focused = true;
     }
 
+    fn open_preview(&mut self, scale: f32) {
+        if self.index.matches().is_empty() {
+            return;
+        }
+        let Row { hash, kind, .. } = self.row(self.picked);
+        let fit = inspect::image_fit(self.size.get(), scale);
+        self.over = Some(Over::Preview(preview::PreviewOverlay::loading(hash, kind)));
+        tell(ToTray::Inspect(InspectRequest { hash, fit }));
+    }
+
+    fn step_preview(&mut self, delta: isize, tx: &mut Tx) {
+        let len = self.index.matches().len();
+        if len == 0 {
+            return;
+        }
+        let target = if delta < 0 { self.picked.saturating_sub(1) } else { (self.picked + 1).min(len - 1) };
+        if target == self.picked {
+            return;
+        }
+        self.move_to(target, tx);
+        self.open_preview(tx.scale());
+        tx.scroll_to_instant(preview::BODY_KEY, 0.0, 0.0);
+    }
+
+    fn pick_previewed(&mut self, plain: bool) {
+        let Some(Over::Preview(overlay)) = &self.over else { return };
+        if overlay.is_missing() {
+            return;
+        }
+        let hash = overlay.hash;
+        self.pick(vec![hash], plain);
+    }
+
     fn confirm_delete(&mut self, tx: &mut Tx) {
         if let Some(Over::Delete { hashes, pause, .. }) = self.over.take() {
             if pause {
@@ -856,6 +908,24 @@ impl History {
             // It may still be held from the question before a delete, and would paste the next row.
             Key::Enter if tx.key_repeat() => {}
             Key::Enter if press.mods.shift => self.pick_chosen(true),
+            Key::Function(3) if !press.mods.ctrl && !press.mods.alt && !press.mods.logo => {
+                if !tx.key_repeat() {
+                    self.open_preview(tx.scale());
+                }
+            }
+            Key::Text(ref t)
+                if t == " "
+                    && !press.mods.ctrl
+                    && !press.mods.alt
+                    && !press.mods.logo
+                    && self.query.text.is_empty()
+                    && !self.query.is_composing()
+                    && !self.index.matches().is_empty() =>
+            {
+                if !tx.key_repeat() {
+                    self.open_preview(tx.scale());
+                }
+            }
             Key::Tab => self.mark_picked(tx),
             Key::Command('p') => self.pin_picked(),
             Key::Command(',') => tell(ToTray::OpenSettings),
@@ -1244,15 +1314,16 @@ fn view(s: &History, cx: &mut Cx<History>) -> El {
         .child(top)
         .child(el().h(1.0).w_full().fill(colours.line))
         .child(list(s, cx));
+    let scale = cx.env().scale;
     let panel = s.over.as_ref().map(|over| match over {
         Over::Shortcuts => shortcuts(s, &colours),
         Over::Delete { hashes, preview, pause } => question(hashes.len(), preview.as_deref(), *pause, &colours),
+        Over::Preview(overlay) => preview::panel(s, overlay, &colours, scale),
     });
     let whole = || el().absolute(0.0, 0.0).size(width, height);
-    let dimmed = panel.map(|panel| whole().center().fill(Color::BLACK.alpha(0.55)).child(panel));
+    let dimmed = panel.map(|panel| whole().key("over").center().fill(Color::BLACK.alpha(0.55)).child(panel));
     // Cover the rows at the edges without making the CPU painter visit the whole window
     // for a transparent border. Snap like Rune and blend each corner only once.
-    let scale = cx.env().scale;
     let edge = rune::runtime::paint::state::pixel_snap::line_width(scale) / scale;
     let strip = |x, y, w, h| el().absolute(x, y).size(w, h).fill(colours.edge).inert();
     window.children(dimmed).children([
@@ -1341,13 +1412,19 @@ fn panel(title: &str, space: f32, colours: &Colours) -> El {
 /// All keys. A click on it closes it too.
 fn shortcuts(s: &History, colours: &Colours) -> El {
     let (pick, plain) = picks(s);
-    let mut panel = panel("Keyboard shortcuts", 10.0, colours).on_press(History::close_over);
-    for (what, key) in
-        [(pick, KEY.pick), (plain, KEY.pick_plain), ("Select several", KEY.mark), ("Pin", KEY.pin), ("Delete", KEY.delete), ("Settings", KEY.settings)]
-    {
+    let mut panel = panel("Keyboard shortcuts", 8.0, colours).on_press(History::close_over);
+    for (what, key) in [
+        (pick, KEY.pick),
+        (plain, KEY.pick_plain),
+        ("Preview", KEY.preview),
+        ("Select several", KEY.mark),
+        ("Pin", KEY.pin),
+        ("Delete", KEY.delete),
+        ("Settings", KEY.settings),
+    ] {
         // A screen reader hears both together, so it must not hear them again one by one.
-        let line = row().role("group").label(format!("{what}, {key}")).h(26.0).w_full().center_y();
-        let what = text(what).font(PANEL.lh(26.0)).color(colours.text).grow(1.0).a11y_hidden();
+        let line = row().role("group").label(format!("{what}, {key}")).h(24.0).w_full().center_y();
+        let what = text(what).font(PANEL.lh(24.0)).color(colours.text).grow(1.0).a11y_hidden();
         panel = panel.child(line.child(what).child(text(key).font(KEYS).color(colours.subtle).a11y_hidden()));
     }
     panel
@@ -3634,5 +3711,126 @@ mod tests {
         for (x, y) in swatch_interior(2) {
             assert_eq!(sample(&dark, x, y), [12, 139, 11, 255], "dark row 2 swatch pixel ({x},{y})");
         }
+    }
+
+    #[test]
+    fn preview_opens_with_space_when_empty_and_f3_anytime_and_restores_focus() {
+        let (mut list, _store) = open_list(420.0, &["apple", "pear", "plum"]);
+        let plum = list.state.hash(0);
+
+        // Space on empty search opens preview without typing into search.
+        press(&mut list, Key::Text(" ".into()));
+        assert!(list.state.query.text.is_empty());
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == plum));
+
+        // Space again closes preview and restores focus to search.
+        press(&mut list, Key::Text(" ".into()));
+        assert!(list.state.over.is_none());
+        press(&mut list, Key::Down);
+        assert_eq!(list.state.picked, 1);
+
+        // Typing into search lets Space insert a literal space instead of opening preview.
+        list.paste("apple");
+        list.frame(0.016);
+        press(&mut list, Key::Text(" ".into()));
+        assert_eq!(list.state.query.text, "apple ");
+        assert!(list.state.over.is_none());
+
+        // F3 opens preview even while search has text, and F3 closes it back to search.
+        let apple = list.state.hash(0);
+        press(&mut list, Key::Function(3));
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == apple));
+        press(&mut list, Key::Function(3));
+        assert!(list.state.over.is_none());
+
+        // Clicking inside the preview keeps it open; clicking outside closes it and restores focus.
+        press(&mut list, Key::Function(3));
+        assert!(list.state.over.is_some());
+        list.pointer_down_with(280.0, 210.0, PointerKind::Mouse, 0, None);
+        list.frame(0.016);
+        list.pointer_up_with(280.0, 210.0, PointerKind::Mouse, 0, None);
+        list.frame(0.016);
+        assert!(list.state.over.is_some());
+
+        list.pointer_down_with(4.0, 4.0, PointerKind::Mouse, 0, None);
+        list.frame(0.016);
+        list.pointer_up_with(4.0, 4.0, PointerKind::Mouse, 0, None);
+        list.frame(0.016);
+        assert!(list.state.over.is_none());
+
+        // Escape also closes preview and returns focus cleanly.
+        press(&mut list, Key::Function(3));
+        assert!(list.state.over.is_some());
+        press(&mut list, Key::Escape);
+        assert!(list.state.over.is_none());
+        press(&mut list, Key::Text("z".into()));
+        assert_eq!(list.state.query.text, "apple z");
+    }
+
+    #[test]
+    fn preview_navigation_drops_stale_replies_and_handles_enter_and_missing() {
+        use clept::inspect::{InspectedClip, InspectedContent};
+
+        let (mut list, _store) = open_list(420.0, &["first", "second", "third"]);
+        let third = list.state.hash(0);
+        let second = list.state.hash(1);
+
+        // Open preview on row 0 ("third"), then step down to row 1 ("second").
+        press(&mut list, Key::Text(" ".into()));
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == third));
+        press(&mut list, Key::Down);
+        assert_eq!(list.state.picked, 1);
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == second));
+
+        // Stale reply for "third" is dropped cleanly without repaint.
+        let stale = ToWindow::Inspected(InspectedClip {
+            hash: third,
+            content: InspectedContent::Text {
+                text: "stale".into(),
+                total_chars: 5,
+                total_lines: 1,
+                total_bytes: 5,
+                truncated: false,
+            },
+        });
+        assert!(!list.update_if(|s, tx| s.receive(stale, tx)));
+
+        // Matching reply for "second" populates the overlay and renders cleanly.
+        let fresh = ToWindow::Inspected(InspectedClip {
+            hash: second,
+            content: InspectedContent::Text {
+                text: "line 1\nline 2".into(),
+                total_chars: 13,
+                total_lines: 2,
+                total_bytes: 13,
+                truncated: false,
+            },
+        });
+        assert!(list.update_if(|s, tx| s.receive(fresh, tx)));
+        list.frame(0.016);
+        assert!(matches!(
+            &list.state.over,
+            Some(super::Over::Preview(p)) if matches!(&p.body, clept::inspect::PreviewBody::Text { content, .. } if content == "line 1\nline 2")
+        ));
+
+        // Missing reply leaves Enter as a safe no-op rather than closing/pasting.
+        let missing = ToWindow::Inspected(InspectedClip { hash: second, content: InspectedContent::Missing });
+        assert!(list.update_if(|s, tx| s.receive(missing, tx)));
+        list.frame(0.016);
+        press(&mut list, Key::Enter);
+        assert!(list.state.open);
+        assert!(list.state.over.is_some());
+
+        // Stepping up to "third" (Loading) and pressing Shift+Enter pastes and closes the list.
+        press(&mut list, Key::Up);
+        assert_eq!(list.state.picked, 0);
+        list.key(KeyEvent { key: Key::Enter, mods: Mods::SHIFT });
+        list.frame(0.016);
+        assert!(!list.state.open);
+        assert!(list.state.over.is_none());
+
+        // Reply arriving after close is dropped cleanly.
+        let late = ToWindow::Inspected(InspectedClip { hash: third, content: InspectedContent::Missing });
+        assert!(!list.update_if(|s, tx| s.receive(late, tx)));
     }
 }
