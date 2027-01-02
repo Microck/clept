@@ -38,6 +38,7 @@ use crate::color::{composite_over_srgb, parse_hex_color};
 use crate::inspect::{self, InspectRequest, PreviewBody, PreviewOverlay};
 use crate::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use crate::preview::Preview;
+use crate::quick_paste;
 use crate::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use crate::store::{Change, Index, Kind, Row};
 
@@ -277,11 +278,13 @@ struct Theme {
     text_cg: CfColor,
     subtle_cg: CfColor,
     quiet_cg: CfColor,
+    hint_cg: CfColor,
     problem_cg: CfColor,
     accent_cg: CfColor,
     picked_cg: CfColor,
     on_picked_cg: CfColor,
     on_picked_quiet_cg: CfColor,
+    on_picked_hint_cg: CfColor,
 }
 
 impl Theme {
@@ -290,11 +293,13 @@ impl Theme {
         let text = of(0xfafafa, 0x18181b);
         let subtle = of(0xababb4, 0x45454d);
         let quiet = of(0x9696a0, 0x5c5c66);
+        let hint = hex_rgba(if dark { 0x9696a0 } else { 0x5c5c66 }, 0.6);
         let problem = of(0xff8a8a, 0xc42b1c);
         let accent = of(0x5dcbd1, 0x02787d);
         let picked = hex_rgba(0x02787d, 1.0);
         let on_picked = hex_rgba(0xffffff, 1.0);
         let on_picked_quiet = hex_rgba(0xffffff, 0.9);
+        let on_picked_hint = hex_rgba(0xffffff, 0.65);
         let ground_srgb = if dark { [0x17, 0x17, 0x19] } else { [0xff, 0xff, 0xff] };
         Self {
             ground: srgb_rgba(ground_srgb),
@@ -312,11 +317,13 @@ impl Theme {
             text_cg: CfColor::new(text),
             subtle_cg: CfColor::new(subtle),
             quiet_cg: CfColor::new(quiet),
+            hint_cg: CfColor::new(hint),
             problem_cg: CfColor::new(problem),
             accent_cg: CfColor::new(accent),
             picked_cg: CfColor::new(picked),
             on_picked_cg: CfColor::new(on_picked),
             on_picked_quiet_cg: CfColor::new(on_picked_quiet),
+            on_picked_hint_cg: CfColor::new(on_picked_hint),
         }
     }
 }
@@ -1782,7 +1789,12 @@ impl Ui {
             let into = s.into;
             s.open = false;
             s.over = None;
+            s.marked.clear();
             s.interaction = None;
+            if s.needs_full_list {
+                s.needs_full_list = false;
+                tell(ToTray::Ready);
+            }
             into
         };
         tell(ToTray::Pick { hashes, plain, into });
@@ -1813,6 +1825,14 @@ impl Ui {
             }
         };
         self.pick_hashes(hashes, plain);
+    }
+
+    /// Pastes matching row `slot` (0..9) directly, ignoring any unrelated marked rows.
+    fn pick_slot(&self, slot: usize, plain: bool) {
+        let hash = quick_paste::target_hash(&self.state.borrow().index, slot);
+        if let Some(hash) = hash {
+            self.pick_hashes(vec![hash], plain);
+        }
     }
 
     fn open_preview(&self) {
@@ -2036,6 +2056,15 @@ impl Ui {
         }
 
         if cmd {
+            if !ctrl
+                && !alt
+                && let Some(slot) = quick_paste::slot_from_macos_keycode(code)
+            {
+                if !repeat {
+                    self.pick_slot(slot, shift);
+                }
+                return;
+            }
             match code {
                 KEY_A => {
                     self.state.borrow_mut().query.select_all();
@@ -2959,6 +2988,13 @@ fn draw_list_chrome(cg: &CGContext, w: f64, h: f64, f: &Fonts, c: &Theme, query:
     fill_rect(cg, 0.0, FIELD_HEIGHT, w, 1.0, c.line);
 }
 
+/// Mutually exclusive per-row index indicator: either a multi-select mark or a subtle 1–9 hint.
+enum RowBadge {
+    None,
+    Marked(usize),
+    QuickPaste(&'static str),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_list_row(
     cg: &CGContext,
@@ -2970,7 +3006,7 @@ fn draw_list_row(
     row_h: f64,
     is_picked: bool,
     stripes: bool,
-    mark_pos: Option<usize>,
+    badge: RowBadge,
     clip: Row<'_>,
     now: u64,
     preview_img: Option<(&CGImage, (u32, u32))>,
@@ -2986,7 +3022,7 @@ fn draw_list_row(
     let fg_quiet = if is_picked { &c.on_picked_quiet_cg } else { &c.quiet_cg };
 
     let mut left_x = 16.0;
-    if let Some(m) = mark_pos {
+    if let RowBadge::Marked(m) = badge {
         let num = format!("{}", m + 1);
         let badge_bg = if is_picked { c.on_picked } else { c.picked };
         let badge_fg = if is_picked { &c.picked_cg } else { &c.on_picked_cg };
@@ -3005,11 +3041,18 @@ fn draw_list_row(
         left_x += 26.0;
     }
 
+    const AGE_WIDTH: f64 = 44.0;
     let age = format_age(clip.time, now);
     let age_w = measure_ct_text(&age, f.small, fg_quiet);
     let right_x = w - 16.0 - age_w;
     draw_ct_text(cg, &age, right_x, draw_y, age_w + 4.0, row_h, f.small, fg_quiet, false);
-    let mut text_right = right_x - 10.0;
+    let mut text_right = w - 16.0 - AGE_WIDTH.max(age_w) - 10.0;
+    if let RowBadge::QuickPaste(digit) = badge {
+        let fg_hint = if is_picked { &c.on_picked_hint_cg } else { &c.hint_cg };
+        let digit_w = measure_ct_text(digit, f.small, fg_hint);
+        draw_ct_text(cg, digit, text_right - digit_w, draw_y, digit_w + 2.0, row_h, f.small, fg_hint, false);
+        text_right -= digit_w + 12.0;
+    }
     if clip.pinned {
         fill_circle(
             cg,
@@ -3144,6 +3187,7 @@ fn render_initial_frame(
             for (i, &at) in index.matches().iter().enumerate() {
                 let row_h = if index.kind(at) == Kind::Image { PICTURE_ROW_HEIGHT } else { ROW_HEIGHT };
                 if total_height < list_h {
+                    let badge = quick_paste::row_label(i, true).map_or(RowBadge::None, RowBadge::QuickPaste);
                     draw_list_row(
                         cg,
                         fonts,
@@ -3154,7 +3198,7 @@ fn render_initial_frame(
                         row_h,
                         i == 0,
                         settings.stripes,
-                        None,
+                        badge,
                         index.row(at),
                         now,
                         None,
@@ -3229,7 +3273,13 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
                 let clip = state.row(i);
                 (clip.hash, clip.time, clip.pinned, clip.kind)
             };
-            let mark_pos = state.marked.iter().position(|&h| h == hash);
+            let badge = if let Some(m) = state.marked.iter().position(|&h| h == hash) {
+                RowBadge::Marked(m)
+            } else if let Some(digit) = quick_paste::row_label(i, state.marked.is_empty()) {
+                RowBadge::QuickPaste(digit)
+            } else {
+                RowBadge::None
+            };
             let preview = if kind == Kind::Image {
                 state.preview_for(hash, time, pinned, scale)
             } else {
@@ -3246,7 +3296,7 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
                 row_h,
                 is_picked,
                 stripes,
-                mark_pos,
+                badge,
                 clip,
                 now,
                 preview.as_ref().map(|(img, size)| (&**img, *size)),
@@ -3265,6 +3315,7 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
     CGContext::restore_g_state(Some(cg));
 
     // Overlays (Shortcuts / Delete confirmation / Full item preview)
+    let paste = state.panel.settings.paste;
     if let Some(over) = &state.over {
         fill_rect(cg, 0.0, 0.0, w, h, c.dim);
         let draw_card = |card_w: f64, card_h: f64| {
@@ -3276,14 +3327,18 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
         };
         match over {
             Over::Preview(preview) => {
-                draw_preview_overlay(cg, f, c, (w, h), scale, state.panel.settings.paste, preview);
+                draw_preview_overlay(cg, f, c, (w, h), scale, paste, preview);
             }
             Over::Shortcuts => {
                 let card_w = (w - 64.0).clamp(260.0, 360.0);
-                let (cx, cy) = draw_card(card_w, 210.0);
+                let (cx, cy) = draw_card(card_w, 224.0);
+                let (pick, plain) = if paste { ("Paste", "Paste plain text") } else { ("Copy", "Copy plain text") };
+                let (quick, quick_plain) = quick_paste::shortcut_labels(paste);
                 let lines = [
-                    ("Paste", "↩"),
-                    ("Paste plain text", "⇧↩"),
+                    (pick, "↩"),
+                    (plain, "⇧↩"),
+                    (quick, "⌘1–9"),
+                    (quick_plain, "⇧⌘1–9"),
                     ("Preview", "Space / F3"),
                     ("Mark multiple", "⇥"),
                     ("Pin or unpin", "⌘P"),
@@ -3291,11 +3346,21 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
                     ("Settings", "⌘,"),
                 ];
                 for (idx, (label, key)) in lines.iter().enumerate() {
-                    let y = cy + 14.0 + idx as f64 * 26.0;
+                    let y = cy + 14.0 + idx as f64 * 22.0;
                     let key_w = measure_ct_text(key, f.small, &c.subtle_cg);
                     let label_w = (card_w - 36.0 - key_w - 12.0).max(40.0);
                     draw_ct_text(cg, label, cx + 18.0, y, label_w, 20.0, f.row, &c.text_cg, true);
-                    draw_ct_text(cg, key, cx + card_w - 18.0 - key_w, y, key_w + 4.0, 20.0, f.small, &c.subtle_cg, false);
+                    draw_ct_text(
+                        cg,
+                        key,
+                        cx + card_w - 18.0 - key_w,
+                        y,
+                        key_w + 4.0,
+                        20.0,
+                        f.small,
+                        &c.subtle_cg,
+                        false,
+                    );
                 }
             }
             Over::Delete { hashes, preview, pause } => {
