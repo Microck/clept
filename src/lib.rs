@@ -25,6 +25,7 @@ pub mod key;
 pub mod palette;
 pub mod picker;
 pub mod preview;
+pub mod search;
 pub mod settings;
 pub mod store;
 

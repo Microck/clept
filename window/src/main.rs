@@ -21,13 +21,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::inspect::{self, InspectRequest};
 use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
-use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::preview::Preview;
+use clept::search::{KindFilter, match_ranges};
+use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
     App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent, KeyboardDispatch, Mods,
-    Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollAnchor, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
+    Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollAnchor, ScrollSpec, Shadow, Spring, TextEdit, TextHighlight, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
     text_input,
 };
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
@@ -70,6 +71,7 @@ struct Keys {
     pick_plain: &'static str,
     preview: &'static str,
     mark: &'static str,
+    filter: &'static str,
     pin: &'static str,
     delete: &'static str,
     settings: &'static str,
@@ -77,13 +79,23 @@ struct Keys {
 
 const KEY: Keys = if cfg!(target_os = "macos") {
     // Few Macs have a Delete key.
-    Keys { pick: "↩", pick_plain: "⇧↩", preview: "Space / F3", mark: "⇥", pin: "⌘P", delete: "⇧⌫", settings: "⌘," }
+    Keys {
+        pick: "↩",
+        pick_plain: "⇧↩",
+        preview: "Space / F3",
+        mark: "⇥",
+        filter: "⌃⇥",
+        pin: "⌘P",
+        delete: "⇧⌫",
+        settings: "⌘,",
+    }
 } else {
     Keys {
         pick: "Enter",
         pick_plain: "Shift+Enter",
         preview: "Space / F3",
         mark: "Tab",
+        filter: "Ctrl+Tab",
         pin: "Ctrl+P",
         delete: "Del",
         settings: "Ctrl+,",
@@ -125,11 +137,19 @@ struct Colours {
     picked: Color,
     on_picked: Color,
     on_picked_quiet: Color,
+    /// Search match highlight fills and ink on normal and highlighted rows.
+    match_bg: Color,
+    match_fg: Color,
+    match_picked_bg: Color,
+    /// Active type-filter pill fill and ink.
+    chip_bg: Color,
+    chip_ink: Color,
 }
 
 fn colours(dark: bool) -> Colours {
     let of = |on_dark: u32, on_light: u32| Color::srgb(if dark { on_dark } else { on_light });
     let ground_srgb = if dark { [0x17, 0x17, 0x19] } else { [0xff, 0xff, 0xff] };
+    let accent = of(0x5dcbd1, 0x02787d);
     Colours {
         ground: Color::srgb_u8(ground_srgb[0], ground_srgb[1], ground_srgb[2]),
         ground_srgb,
@@ -141,7 +161,7 @@ fn colours(dark: bool) -> Colours {
         subtle: of(0xababb4, 0x45454d),
         quiet: of(0x9696a0, 0x5c5c66),
         problem: of(0xff8a8a, 0xc42b1c),
-        accent: of(0x5dcbd1, 0x02787d),
+        accent,
         off: of(0x3b3b40, 0xc9c6cc),
         knob_on: of(0x202023, 0xffffff),
         knob_off: of(0xababb4, 0xffffff),
@@ -150,6 +170,11 @@ fn colours(dark: bool) -> Colours {
         on_picked: Color::WHITE,
         // Any fainter and small text has a contrast under 4.5 to 1.
         on_picked_quiet: Color::WHITE.alpha(0.9),
+        match_bg: accent.alpha(if dark { 0.26 } else { 0.18 }),
+        match_fg: of(0xd4f7f9, 0x014f52),
+        match_picked_bg: Color::BLACK.alpha(0.28),
+        chip_bg: accent.alpha(if dark { 0.16 } else { 0.12 }),
+        chip_ink: of(0x5dcbd1, 0x016064),
     }
 }
 
@@ -226,6 +251,7 @@ impl Idle {
 struct History {
     index: Index,
     query: TextEdit,
+    kind_filter: KindFilter,
     /// Goes up whenever the set of matching rows changes.
     found_version: u64,
     /// The highlighted one of them.
@@ -306,6 +332,7 @@ impl History {
         History {
             index: Index::default(),
             query,
+            kind_filter: KindFilter::All,
             found_version: 0,
             picked: 0,
             marked: Vec::new(),
@@ -344,6 +371,7 @@ impl History {
     fn replace_list(&mut self, mut index: Index) {
         if !self.open {
             self.query.clear();
+            self.kind_filter = KindFilter::All;
         }
         if !self.removing.is_empty() {
             // Sorted once, so each row can look up its hash.
@@ -352,7 +380,7 @@ impl History {
             index.retain(|hash| removing.binary_search(&hash).is_err());
         }
         index.set_pins_on_top(self.panel.settings.pins_on_top);
-        index.filter(&self.query.text);
+        index.filter_with(self.kind_filter, &self.query.text);
         self.index = index;
         self.rows_changed();
     }
@@ -508,8 +536,9 @@ impl History {
                 #[cfg(target_os = "macos")]
                 self.interaction.borrow_mut().get_or_insert_with(clept::mac::Interaction::begin);
                 self.open = true;
-                let filtered = !self.query.text.is_empty();
+                let filtered = !self.is_default_view();
                 self.query.clear();
+                self.kind_filter = KindFilter::All;
                 self.query.focused = true;
                 self.marked.clear();
                 self.pointing = false;
@@ -581,7 +610,7 @@ impl History {
         if let Some((rect, scale_bits)) = retained
             && windows::hide_retained()
         {
-            if self.query.text.is_empty()
+            if self.is_default_view()
                 && self.picked == 0
                 && self.marked.is_empty()
                 && !self.pointing
@@ -677,8 +706,48 @@ impl History {
         }
     }
 
+    fn effective_kind(&self) -> KindFilter {
+        self.kind_filter.effective(&self.query.text)
+    }
+
+    fn is_default_view(&self) -> bool {
+        self.query.text.is_empty() && self.kind_filter == KindFilter::All
+    }
+
+    fn replace_query(&mut self, text: &str) {
+        self.query.clear();
+        if !text.is_empty() {
+            self.query.insert(text);
+        }
+    }
+
+    fn cycle_kind_filter(&mut self, forward: bool, tx: &mut Tx) {
+        let (next, stripped) = self.kind_filter.cycled(&self.query.text, forward);
+        if let Some(text) = stripped {
+            self.replace_query(&text);
+        }
+        self.kind_filter = next;
+        self.search();
+        self.move_to(0, tx);
+        tx.request_urgent_frame();
+    }
+
+    fn clear_kind_filter(&mut self, tx: &mut Tx) -> bool {
+        let Some(stripped) = self.kind_filter.cleared(&self.query.text) else {
+            return false;
+        };
+        if let Some(text) = stripped {
+            self.replace_query(&text);
+        }
+        self.kind_filter = KindFilter::All;
+        self.search();
+        self.move_to(0, tx);
+        tx.request_urgent_frame();
+        true
+    }
+
     fn search(&mut self) {
-        if self.index.filter(&self.query.text) {
+        if self.index.filter_with(self.kind_filter, &self.query.text) {
             self.rows_changed();
         }
     }
@@ -948,7 +1017,11 @@ impl History {
             Key::Up => self.move_to(self.picked.saturating_sub(1), tx),
             Key::PageDown if !self.index.matches().is_empty() => self.move_to(self.page_from(self.picked + 1..self.index.matches().len()), tx),
             Key::PageUp if !self.index.matches().is_empty() => self.move_to(self.page_from((0..self.picked).rev()), tx),
-            Key::Escape => self.hide(),
+            Key::Escape => {
+                if !self.clear_kind_filter(tx) {
+                    self.hide();
+                }
+            }
             // It may still be held from the question before a delete, and would paste the next row.
             Key::Enter if tx.key_repeat() => {}
             Key::Enter if press.mods.shift => self.pick_chosen(true),
@@ -970,6 +1043,7 @@ impl History {
                     self.open_preview(tx.scale());
                 }
             }
+            Key::Tab if press.mods.ctrl => self.cycle_kind_filter(!press.mods.shift, tx),
             Key::Tab => self.mark_picked(tx),
             Key::Command('p') => self.pin_picked(),
             Key::Command(',') => tell(ToTray::OpenSettings),
@@ -1054,7 +1128,7 @@ impl History {
         }
         let size = self.size.get();
         let clean = !self.needs_full_list.get()
-            && self.query.text.is_empty()
+            && self.is_default_view()
             && self.picked == 0
             && self.marked.is_empty()
             && self.over.is_none()
@@ -1082,7 +1156,7 @@ impl History {
         }
         let mut slot = self.clean_surface.borrow_mut();
         let clean = slot.as_mut()?;
-        if !self.query.text.is_empty()
+        if !self.is_default_view()
             || self.picked != 0
             || !self.marked.is_empty()
             || self.over.is_some()
@@ -1129,7 +1203,7 @@ impl History {
         }
         let clean = windows::is_layered()
             && !self.needs_full_list.get()
-            && self.query.text.is_empty()
+            && self.is_default_view()
             && self.picked == 0
             && self.marked.is_empty()
             && self.over.is_none()
@@ -1160,7 +1234,7 @@ impl History {
         }
         let slot = self.clean_surface.borrow();
         let Some(clean) = slot.as_ref() else { return false };
-        self.query.text.is_empty()
+        self.is_default_view()
             && self.picked == 0
             && self.marked.is_empty()
             && self.over.is_none()
@@ -1180,7 +1254,7 @@ impl History {
         }
         let slot = self.clean_surface.borrow();
         let clean = slot.as_ref()?;
-        if !self.query.text.is_empty()
+        if !self.is_default_view()
             || self.picked != 0
             || !self.marked.is_empty()
             || self.over.is_some()
@@ -1349,6 +1423,7 @@ fn view(s: &History, cx: &mut Cx<History>) -> El {
         .gap(2.0)
         .center_y()
         .child(field(s, &colours))
+        .child(filter_chip(s, &colours))
         .child(button(&KEYBOARD_ICON, 32.0, "Keyboard shortcuts", "", colours.text, &colours).on_press(while_open(|s, _| s.over = Some(Over::Shortcuts))))
         .child(button(&SETTINGS_ICON, 32.0, "Settings", KEY.settings, colours.text, &colours).on_press(while_open(|_, _| tell(ToTray::OpenSettings))));
     let window = col()
@@ -1458,6 +1533,65 @@ fn panel(title: &str, space: f32, colours: &Colours) -> El {
         .child(row().pb(space).child(text(title).font(TextStyle::new(14.0, 600.0).lh(20.0)).color(colours.text)))
 }
 
+/// Subtle type-filter chip in the top bar: quiet "All" by default, active pill with cycle and clear when filtered.
+fn filter_chip(s: &History, colours: &Colours) -> El {
+    let kind = s.effective_kind();
+    if kind == KindFilter::All {
+        return row()
+            .key("filter")
+            .role("button")
+            .label("Filter by type: All")
+            .help("Filter by type")
+            .help_keys([KEY.filter])
+            .h(26.0)
+            .px(8.0)
+            .center()
+            .radius(6.0)
+            .hover_fill(colours.hover)
+            .on_press(while_open(|s, tx| s.cycle_kind_filter(true, tx)))
+            .child(text(kind.label()).font(SMALL).color(colours.quiet));
+    }
+    let cycle = row()
+        .key("filter-cycle")
+        .role("button")
+        .label(format!("Filter by type: {}", kind.label()))
+        .help("Next type filter")
+        .help_keys([KEY.filter])
+        .h(24.0)
+        .pl(8.0)
+        .pr(4.0)
+        .center_y()
+        .radius(5.0)
+        .hover_fill(colours.hover)
+        .on_press(while_open(|s, tx| s.cycle_kind_filter(true, tx)))
+        .child(text(kind.label()).font(TextStyle::new(12.0, 500.0).lh(16.0)).color(colours.chip_ink));
+    let clear = row()
+        .key("filter-clear")
+        .role("button")
+        .label("Clear type filter")
+        .help("Clear filter")
+        .help_keys(["Esc"])
+        .h(24.0)
+        .pl(4.0)
+        .pr(7.0)
+        .center_y()
+        .radius(5.0)
+        .hover_fill(colours.hover)
+        .on_press(while_open(|s, tx| {
+            s.clear_kind_filter(tx);
+        }))
+        .child(text("×").font(TextStyle::new(13.0, 500.0).lh(16.0)).color(colours.chip_ink));
+    row()
+        .key("filter")
+        .h(26.0)
+        .radius(6.0)
+        .fill(colours.chip_bg)
+        .border(1.0, colours.accent.alpha(0.32))
+        .center_y()
+        .child(cycle)
+        .child(clear)
+}
+
 /// All keys. A click on it closes it too.
 fn shortcuts(s: &History, colours: &Colours) -> El {
     let (pick, plain) = picks(s);
@@ -1467,13 +1601,14 @@ fn shortcuts(s: &History, colours: &Colours) -> El {
         (plain, KEY.pick_plain),
         ("Preview", KEY.preview),
         ("Select several", KEY.mark),
+        ("Filter by type", KEY.filter),
         ("Pin", KEY.pin),
         ("Delete", KEY.delete),
         ("Settings", KEY.settings),
     ] {
         // A screen reader hears both together, so it must not hear them again one by one.
-        let line = row().role("group").label(format!("{what}, {key}")).h(24.0).w_full().center_y();
-        let what = text(what).font(PANEL.lh(24.0)).color(colours.text).grow(1.0).a11y_hidden();
+        let line = row().role("group").label(format!("{what}, {key}")).h(22.0).w_full().center_y();
+        let what = text(what).font(PANEL.lh(22.0)).color(colours.text).grow(1.0).a11y_hidden();
         panel = panel.child(line.child(what).child(text(key).font(KEYS).color(colours.subtle).a11y_hidden()));
     }
     panel
@@ -1572,7 +1707,7 @@ fn list(s: &History, cx: &mut Cx<History>) -> El {
     if s.index.matches().is_empty() {
         let quiet = |line: &str| text(line).font(TEXT).color(colours(dark).quiet);
         let empty = col().grow(1.0).w_full().center().gap(4.0);
-        return if s.query.text.is_empty() {
+        return if s.is_default_view() {
             let opens = (!s.panel.hotkey_by_desktop).then(|| format!("{} opens this list", s.panel.settings.hotkey.shown()));
             empty.child(quiet("Nothing copied yet")).children(opens.map(|opens| quiet(&opens)))
         } else {
@@ -1737,7 +1872,17 @@ fn clip_row(s: &History, at: usize, colours: &Colours, scale: f32, now: u64) -> 
     {
         line = line.child(color_swatch(rgba, picked, colours));
     }
-    line = line.child(text(label).font(TEXT).color(ink).truncate().grow(1.0));
+    let mut label_el = text(label).font(TEXT).color(ink).truncate().grow(1.0);
+    if clip.kind != Kind::Image && !s.query.text.is_empty() {
+        let ranges = match_ranges(label, &s.query.text);
+        if !ranges.is_empty() {
+            let (bg, fg) = if picked { (colours.match_picked_bg, colours.on_picked) } else { (colours.match_bg, colours.match_fg) };
+            label_el = label_el.text_highlights(
+                ranges.into_iter().map(|r| TextHighlight::new(r, bg).color(fg).pad(1.0).vpad(0.5).radius(3.0)),
+            );
+        }
+    }
+    line = line.child(label_el);
     let marked = marked.map(|place| text(place.to_string()).font(TextStyle::new(12.0, 600.0).lh(16.0)).color(ink));
     if pointed {
         // So the last icon ends where the ages do.
@@ -4016,5 +4161,158 @@ mod tests {
         list.update(|s, tx| s.delete(vec![alpha_hash], tx));
         assert_eq!(names(&list), ["gamma", "beta"]);
         assert_eq!(highlighted(&list), (1, "beta"));
+    }
+
+    #[test]
+    fn type_filter_cycles_with_ctrl_tab_resets_on_esc_and_reopen_and_inline_prefix() {
+        use clept::search::KindFilter;
+
+        let store = Store::memory();
+        let limits = Limits { items: 20, bytes: 65_536, age_ms: 60_000 };
+        store.save(Clip { kind: Kind::Text, size: (0, 0), text: "Café notes".into(), formats: vec![("text".into(), b"Cafe notes".to_vec())] }, 1, limits).unwrap();
+        store.save(Clip { kind: Kind::Image, size: (640, 480), text: String::new(), formats: vec![("png".into(), vec![1, 2, 3])] }, 2, limits).unwrap();
+        store.save(Clip { kind: Kind::Files, size: (1, 0), text: "résumé.pdf /docs/résumé.pdf".into(), formats: vec![("files".into(), b"/docs/resume.pdf".to_vec())] }, 3, limits).unwrap();
+
+        let mut list = list((560.0, 420.0));
+        send_list(&mut list, &store);
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::All);
+        assert_eq!(list.state.index.matches().len(), 3);
+
+        let ctrl_tab = Mods { ctrl: true, ..Mods::default() };
+        let ctrl_shift_tab = Mods { ctrl: true, shift: true, ..Mods::default() };
+
+        // Forward cycle: All -> Text -> Images -> Files -> All.
+        list.key(KeyEvent { key: Key::Tab, mods: ctrl_tab });
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::Text);
+        assert_eq!(list.state.index.matches().len(), 1);
+        assert_eq!(list.state.row(0).kind, Kind::Text);
+
+        list.key(KeyEvent { key: Key::Tab, mods: ctrl_tab });
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::Image);
+        assert_eq!(list.state.index.matches().len(), 1);
+        assert_eq!(list.state.row(0).kind, Kind::Image);
+
+        list.key(KeyEvent { key: Key::Tab, mods: ctrl_tab });
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::Files);
+        assert_eq!(list.state.index.matches().len(), 1);
+        assert_eq!(list.state.row(0).kind, Kind::Files);
+
+        // Backward cycle: Files -> Images.
+        list.key(KeyEvent { key: Key::Tab, mods: ctrl_shift_tab });
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::Image);
+        assert_eq!(list.state.row(0).kind, Kind::Image);
+
+        // First Esc clears the active type filter without hiding the list; second Esc hides it.
+        press(&mut list, Key::Escape);
+        assert!(list.state.open);
+        assert_eq!(list.state.effective_kind(), KindFilter::All);
+        assert_eq!(list.state.index.matches().len(), 3);
+
+        press(&mut list, Key::Escape);
+        assert!(!list.state.open);
+
+        // Reopen with an active filter resets to All.
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.frame(0.016);
+        list.key(KeyEvent { key: Key::Tab, mods: ctrl_tab });
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::Text);
+        list.state.hide();
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::All);
+        assert_eq!(list.state.index.matches().len(), 3);
+
+        // Inline prefix filters seamlessly; Esc strips the inline prefix and keeps remaining words.
+        list.paste("type:files resume");
+        list.frame(0.016);
+        assert_eq!(list.state.effective_kind(), KindFilter::Files);
+        assert_eq!(list.state.index.matches().len(), 1);
+        assert_eq!(list.state.row(0).kind, Kind::Files);
+        press(&mut list, Key::Escape);
+        assert!(list.state.open);
+        assert_eq!(list.state.effective_kind(), KindFilter::All);
+        assert_eq!(list.state.query.text, "resume");
+        assert_eq!(list.state.index.matches().len(), 1);
+    }
+
+    #[test]
+    fn filter_chip_clicks_cycle_and_clear_type_filter() {
+        use clept::search::KindFilter;
+
+        let store = Store::memory();
+        let limits = Limits { items: 20, bytes: 65_536, age_ms: 60_000 };
+        store.save(Clip { kind: Kind::Text, size: (0, 0), text: "hello".into(), formats: vec![("text".into(), b"hello".to_vec())] }, 1, limits).unwrap();
+        store.save(Clip { kind: Kind::Image, size: (64, 64), text: String::new(), formats: vec![("png".into(), vec![1, 2])] }, 2, limits).unwrap();
+
+        let mut list = list((560.0, 420.0));
+        send_list(&mut list, &store);
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.frame(0.016);
+
+        let click_key = |list: &mut Runtime<History>, key: &str| {
+            list.click(key);
+            list.frame(0.016);
+        };
+
+        click_key(&mut list, "filter");
+        assert_eq!(list.state.effective_kind(), KindFilter::Text);
+        assert_eq!(list.state.index.matches().len(), 1);
+
+        click_key(&mut list, "filter-cycle");
+        assert_eq!(list.state.effective_kind(), KindFilter::Image);
+        assert_eq!(list.state.index.matches().len(), 1);
+        assert_eq!(list.state.row(0).kind, Kind::Image);
+
+        click_key(&mut list, "filter-clear");
+        assert_eq!(list.state.effective_kind(), KindFilter::All);
+        assert_eq!(list.state.index.matches().len(), 2);
+    }
+
+    #[test]
+    fn accent_folded_search_renders_text_highlights_and_shortcuts_fit_min_window() {
+        use rune::render::cpu_boot::{Scene, Target, paint};
+
+        let store = Store::memory();
+        let limits = Limits { items: 20, bytes: 65_536, age_ms: 60_000 };
+        store.save(Clip { kind: Kind::Text, size: (0, 0), text: "Café menu with extra espresso".into(), formats: vec![("text".into(), b"1".to_vec())] }, 1, limits).unwrap();
+        store.save(Clip { kind: Kind::Text, size: (0, 0), text: "Second cafe\u{0301} line with very long trailing text that truncates cleanly past the right edge of the window".into(), formats: vec![("text".into(), b"2".to_vec())] }, 2, limits).unwrap();
+
+        let text = rune::text::TextSystem::for_window(super::FONTS, ("Inter", "ui-monospace"));
+        let mut list = Runtime::with_text_hosted(History::new(Box::new(|| ())), view, (360.0, 240.0), Env::new(false, 1.0), text);
+        send_list(&mut list, &store);
+        list.update_if(|s, tx| s.receive(ToWindow::Show(Page::List { spot: None, into: 0 }), tx));
+        list.frame(0.016);
+
+        let paint_rows = |list: &mut Runtime<History>| {
+            let core = list.core();
+            let (w, h) = (360u32, 240u32);
+            let mut pixels = vec![0; (w * h * 4) as usize];
+            let scene = Scene::new(&core.instances, &core.text.atlas, &core.images, (w, h), [0.0; 4])
+                .spatial_nodes(core.spatial_nodes());
+            paint(&scene, &mut Target::new(&mut pixels, w, h), 1).unwrap();
+            // Slice only the rows region (below FIELD_HEIGHT + 1 = 52) so top-bar query text doesn't mask row highlight diffs.
+            pixels[(52 * w as usize * 4)..].to_vec()
+        };
+
+        let plain_rows = paint_rows(&mut list);
+        list.paste("cafe");
+        list.frame(0.016);
+        assert_eq!(list.state.index.matches().len(), 2);
+        let highlighted_rows = paint_rows(&mut list);
+        // Both rows still appear in the same positions, but their matched "cafe"/"Café" words now paint highlights.
+        assert_ne!(plain_rows, highlighted_rows);
+
+        // Verify the shortcuts panel fits inside SIZE_MIN (360x240).
+        list.update(|s, _| s.over = Some(super::Over::Shortcuts));
+        list.frame(0.016);
+        let panel = list.elements().into_iter().find(|e| e.key.as_deref() == Some("panel")).expect("shortcuts panel").rect;
+        assert!(panel[3] <= 240.0, "shortcuts panel height {} exceeds SIZE_MIN 240", panel[3]);
     }
 }

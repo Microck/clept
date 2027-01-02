@@ -66,6 +66,7 @@ fn search_extends_past_the_preview_and_keeps_its_original_spelling() {
     }
     assert_eq!(previews(&store, "PLAIN"), ["plain text"]);
     assert_eq!(previews(&store, "café münchen"), ["Café MÜNCHEN"]);
+    assert_eq!(previews(&store, "cafe munchen"), ["Café MÜNCHEN"]);
     assert_eq!(previews(&store, "\n"), ["", "Café MÜNCHEN"]);
     assert_eq!(previews(&store, "a語la WORDS"), [prefix]);
 }
@@ -365,7 +366,7 @@ fn files_on_disk_give_nothing_away() {
     assert_eq!(written.len(), 4);
     for path in written {
         let bytes = std::fs::read(&path).unwrap();
-        for secret in ["horse", "staple", "text", "CLP1", "CLX2"] {
+        for secret in ["horse", "staple", "text", "CLP1", "CLX3"] {
             assert!(!bytes.windows(secret.len()).any(|part| part == secret.as_bytes()), "{secret} is in {}", path.display());
         }
     }
@@ -564,6 +565,7 @@ fn malformed_index_and_high_timestamps_are_handled_safely() {
         vec![0; 4],
         vec![0; 7],
         b"CLX2\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
+        b"CLX3\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
         b"XXXX\xff\xff\xff\x7f\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(),
     ] {
         assert!(Index::from_bytes(bad).search("anything").is_empty());
@@ -582,6 +584,44 @@ fn malformed_index_and_high_timestamps_are_handled_safely() {
     reopened.save(clip.clone(), high, LIMITS).unwrap();
     assert_eq!(reopened.read(index.row(rows[0]).hash).unwrap(), clip);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Proves `core/src/clip.blood::fold_latin` and `src/search.rs::fold_latin` stay in lockstep
+/// across every Latin-1 Supplement (U+00C0..=U+00FF) and Latin Extended-A (U+0100..=U+017F)
+/// codepoint plus decomposed NFD combining marks, and that `match_ranges` / `match_ranges_utf16`
+/// stay aligned with Blood search hits.
+#[test]
+fn accent_folding_parity_between_blood_and_rust() {
+    use clept::search::{fold, match_ranges, match_ranges_utf16};
+
+    let store = Store::memory();
+    let roomy = Limits { items: 512, bytes: 1 << 20, age_ms: 100_000 };
+    let mut time = 1_000u64;
+    let mut cases = Vec::new();
+    for cp in (0x00C0u32..=0x00FF).chain(0x0100..=0x017F) {
+        let ch = char::from_u32(cp).unwrap();
+        let token = format!("k{cp:04x}{ch}z");
+        store.save(text(&token), time, roomy).unwrap();
+        time += 1;
+        let folded = fold(&token);
+        cases.push((token, folded));
+    }
+    let nfd = "nfd_cafe\u{0301}_pin\u{0303}ata_u\u{0308}ber".to_string();
+    store.save(text(&nfd), time, roomy).unwrap();
+    let nfd_folded = fold(&nfd);
+    cases.push((nfd, nfd_folded));
+
+    let index = Index::from_bytes(store.list().unwrap());
+    for (original, folded_query) in &cases {
+        let hits = index.search(folded_query);
+        assert_eq!(hits.len(), 1, "Blood/Rust fold mismatch for {original:?} -> {folded_query:?}");
+        let preview = index.row(hits[0]).preview;
+        assert_eq!(preview, original);
+        let ranges = match_ranges(preview, folded_query);
+        assert_eq!(ranges, vec![0..preview.len()], "match_ranges mismatch for {original:?}");
+        let r16 = match_ranges_utf16(preview, folded_query);
+        assert_eq!(r16, vec![0..preview.encode_utf16().count()], "UTF-16 range mismatch for {original:?}");
+    }
 }
 
 /// `cargo test --release -- --ignored --nocapture` prints how long 10,000 clips take.

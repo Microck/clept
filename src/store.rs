@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::files::{Files, Revision, Secret};
+use crate::search::{KindFilter, parse_query};
 
 /// Bumped on every in-process store creation or mutation so a running picker can tell in one
 /// atomic load whether its last delivered list is already up to date with this process.
@@ -231,6 +232,7 @@ pub struct Index {
     bytes: Vec<u8>,
     offsets: Vec<u32>,
     pins_on_top: bool,
+    kind: KindFilter,
     query: String,
     filtered: Vec<u32>,
     /// Where the final word first matched in each filtered row, in bytes.
@@ -250,6 +252,7 @@ pub struct Row<'a> {
     pub preview: &'a str,
 }
 
+const INDEX_MAGIC: &[u8; 4] = b"CLX3";
 const ROW: usize = 40;
 const INDEX_HEAD: usize = 16;
 const PINNED_AT: usize = 25;
@@ -259,7 +262,7 @@ fn u16_at(bytes: &[u8], at: usize) -> u16 {
 }
 
 fn raw_row_count(bytes: &[u8]) -> Option<usize> {
-    (bytes.len() >= INDEX_HEAD && &bytes[0..4] == b"CLX2").then(|| u32_at(bytes, 4) as usize)
+    (bytes.len() >= INDEX_HEAD && &bytes[0..4] == INDEX_MAGIC).then(|| u32_at(bytes, 4) as usize)
 }
 
 fn raw_row_end(bytes: &[u8], at: usize) -> Option<usize> {
@@ -332,7 +335,7 @@ fn xxh64(data: &[u8], seed: u64) -> u64 {
 }
 
 impl Index {
-    /// Builds a valid `CLX2` index holding only the first `max_rows` visible rows of `full`, so a
+    /// Builds a valid `CLX3` index holding only the first `max_rows` visible rows of `full`, so a
     /// cold picker can paint its first page without waiting on a multi-megabyte pipe transfer or
     /// thousands of off-screen virtual row keys. Returns `None` when `full` already has at most
     /// `max_rows` rows or is malformed.
@@ -364,7 +367,7 @@ impl Index {
                 at = end;
             }
             unpinned.truncate(max_rows - pinned.len());
-            // Preserve chronological CLX2 row order so byte offsets remain monotonic under toggle.
+            // Preserve chronological CLX3 row order so byte offsets remain monotonic under toggle.
             pinned.extend(unpinned);
             pinned.sort_unstable_by_key(|&(start, _)| start);
             let payload_len: usize = pinned.iter().map(|&(start, end)| end - start).sum();
@@ -381,7 +384,7 @@ impl Index {
         Some(out)
     }
 
-    /// Walks raw `CLX2` index bytes and returns `(hash, time, pinned)` for every image row that
+    /// Walks raw `CLX3` index bytes and returns `(hash, time, pinned)` for every image row that
     /// fits on the first page of a list window of `height` points, without parsing the full index.
     pub fn first_page_images(bytes: &[u8], height: f32, pins_on_top: bool) -> Vec<(u64, u64, bool)> {
         let mut images = Vec::new();
@@ -437,11 +440,30 @@ impl Index {
     }
 
     /// Where the rows that hold every word of the query start, newest first. All of them when
-    /// the query is empty.
+    /// the query is empty. Recognizes inline `type:` prefixes (`type:images`, `type:files`, `type:text`).
     pub fn search(&self, query: &str) -> Vec<u32> {
-        let mut found = self.offsets.clone();
-        Self::filter_rows(&self.bytes, query, &mut found, &mut Vec::new(), 0);
+        self.search_with(KindFilter::All, query)
+    }
+
+    /// Same as `search`, scoped by `kind` unless `query` carries an inline `type:` prefix.
+    pub fn search_with(&self, kind: KindFilter, query: &str) -> Vec<u32> {
+        let parsed = parse_query(query);
+        let effective_kind = parsed.kind.unwrap_or(kind);
+        let mut found = Vec::new();
+        Self::collect_for_kind(&self.bytes, &self.offsets, effective_kind, &mut found);
+        Self::filter_rows(&self.bytes, &parsed.text, &mut found, &mut Vec::new(), 0);
         found
+    }
+
+    fn collect_for_kind(bytes: &[u8], offsets: &[u32], kind: KindFilter, out: &mut Vec<u32>) {
+        out.clear();
+        if kind == KindFilter::All {
+            out.extend_from_slice(offsets);
+        } else {
+            out.extend(
+                offsets.iter().copied().filter(|&at| kind.matches(kind_of(bytes[at as usize + 24]).unwrap_or(Kind::Text))),
+            );
+        }
     }
 
     fn filter_rows(bytes: &[u8], query: &str, found: &mut Vec<u32>, starts: &mut Vec<u16>, known: usize) {
@@ -458,34 +480,53 @@ impl Index {
         found.truncate(count.max(0) as usize);
     }
 
-    /// Appending to an ASCII query can only exclude rows. For other edits start
-    /// from the whole list, since lowercasing can depend on the following letter.
-    /// Returns whether the ordered set of matches may have changed.
+    /// Appending to an ASCII query can only exclude rows. For other edits or kind changes,
+    /// start from the kind-filtered list. Returns whether the ordered set of matches may have changed.
     pub fn filter(&mut self, query: &str) -> bool {
+        self.filter_with(KindFilter::All, query)
+    }
+
+    /// Same as `filter`, scoped by `kind` unless `query` carries an inline `type:` prefix.
+    pub fn filter_with(&mut self, kind: KindFilter, query: &str) -> bool {
+        let parsed = parse_query(query);
+        let effective_kind = parsed.kind.unwrap_or(kind);
+        let text = parsed.text.as_ref();
         let before = self.matches().len();
-        let narrows = self.query.is_ascii() && query.starts_with(&self.query);
-        if !query.is_empty() {
-            let mut terms = query;
+        let same_kind = effective_kind == self.kind;
+        let narrows = same_kind && self.query.is_ascii() && text.is_ascii() && text.starts_with(&self.query);
+        if text.is_empty() {
+            if effective_kind == KindFilter::All {
+                self.filtered.clear();
+            } else if !same_kind || !self.query.is_empty() {
+                Self::collect_for_kind(&self.bytes, &self.offsets, effective_kind, &mut self.filtered);
+            }
+            self.starts.clear();
+        } else {
+            let mut terms = text;
             let mut known = 0;
-            if self.query.is_empty() || !narrows {
-                self.filtered.clone_from(&self.offsets);
+            if !narrows {
+                Self::collect_for_kind(&self.bytes, &self.offsets, effective_kind, &mut self.filtered);
                 self.starts.clear();
-            } else if self.query.ends_with(' ') || query[self.query.len()..].starts_with(' ') {
-                terms = query[self.query.len()..].trim_start_matches(' ');
+            } else if self.query.is_empty() {
+                if self.kind == KindFilter::All {
+                    self.filtered.clone_from(&self.offsets);
+                }
+                self.starts.clear();
+            } else if self.query.ends_with(' ') || text[self.query.len()..].starts_with(' ') {
+                terms = text[self.query.len()..].trim_start_matches(' ');
                 self.starts.clear();
             } else {
                 let start = self.query.rfind(' ').map_or(0, |space| space + 1);
-                terms = &query[start..];
+                terms = &text[start..];
                 // Removing a row discards the positions, even if the query stays the same.
                 if !self.starts.is_empty() {
                     known = self.query.len() - start;
                 }
             }
             Self::filter_rows(&self.bytes, terms, &mut self.filtered, &mut self.starts, known);
-        } else {
-            self.filtered.clear();
         }
-        query.clone_into(&mut self.query);
+        self.kind = effective_kind;
+        text.clone_into(&mut self.query);
         !narrows || self.matches().len() != before
     }
 
@@ -497,7 +538,7 @@ impl Index {
         }
         self.pins_on_top = pins_on_top;
         let offsets_changed = sort_rows(&self.bytes, &mut self.offsets, pins_on_top);
-        if self.query.is_empty() {
+        if self.kind == KindFilter::All && self.query.is_empty() {
             offsets_changed
         } else {
             let filtered_changed = sort_rows(&self.bytes, &mut self.filtered, pins_on_top);
@@ -513,7 +554,7 @@ impl Index {
     }
 
     pub fn matches(&self) -> &[u32] {
-        if self.query.is_empty() { &self.offsets } else { &self.filtered }
+        if self.kind == KindFilter::All && self.query.is_empty() { &self.offsets } else { &self.filtered }
     }
 
     /// Keep a deletion visible even if the user edits the search before the new list arrives.
@@ -716,7 +757,7 @@ mod tests {
     #[test]
     fn prefix_and_first_page_images_validate_raw_bytes() {
         let mut full = Vec::new();
-        full.extend_from_slice(b"CLX2");
+        full.extend_from_slice(INDEX_MAGIC);
         full.extend_from_slice(&4u32.to_le_bytes());
         full.extend_from_slice(&0u64.to_le_bytes());
         for i in 0u64..4 {
@@ -810,5 +851,71 @@ mod tests {
         assert_eq!(previews(&index), ["alpha two", "alpha one", "alpha three", "gamma one", "beta one"]);
         assert!(index.set_pins_on_top(false));
         assert_eq!(previews(&index), ["alpha three", "gamma one", "alpha two", "beta one", "alpha one"]);
+    }
+
+    #[test]
+    fn kind_filter_and_inline_prefixes_scope_matches() {
+        let store = Store::memory();
+        let limits = Limits { items: 10, bytes: 10_000, age_ms: 100_000 };
+        store.save(Clip { kind: Kind::Text, size: (0, 0), text: "Café notes".into(), formats: vec![(TEXT.into(), b"Cafe notes".to_vec())] }, 1, limits).unwrap();
+        store.save(Clip { kind: Kind::Image, size: (640, 480), text: String::new(), formats: vec![(PNG.into(), vec![1, 2, 3])] }, 2, limits).unwrap();
+        store.save(Clip { kind: Kind::Files, size: (1, 0), text: "résumé.pdf /docs/résumé.pdf".into(), formats: vec![(FILES.into(), b"/docs/resume.pdf".to_vec())] }, 3, limits).unwrap();
+        store.save(Clip { kind: Kind::Text, size: (0, 0), text: "résumé draft".into(), formats: vec![(TEXT.into(), b"resume draft".to_vec())] }, 4, limits).unwrap();
+
+        let mut index = Index::from_bytes(store.list().unwrap());
+        assert_eq!(index.matches().len(), 4);
+
+        // Image filter shows ONLY images even with an empty text query.
+        assert!(index.filter_with(KindFilter::Image, ""));
+        assert_eq!(index.matches().len(), 1);
+        assert_eq!(index.row(index.matches()[0]).kind, Kind::Image);
+        assert_eq!(index.matches(), index.search_with(KindFilter::Image, ""));
+        // Re-filtering with identical kind & empty query reports unchanged.
+        assert!(!index.filter_with(KindFilter::Image, ""));
+
+        // Files filter + accent-folded text query matches only the file row, not the text row.
+        assert!(index.filter_with(KindFilter::Files, "resume"));
+        assert_eq!(index.matches().len(), 1);
+        assert_eq!(index.row(index.matches()[0]).kind, Kind::Files);
+        assert_eq!(index.matches(), index.search_with(KindFilter::Files, "resume"));
+
+        // Narrowing incrementally under Files filter preserves exact parity with fresh search.
+        assert!(!index.filter_with(KindFilter::Files, "resume.p"));
+        assert_eq!(index.matches().len(), 1);
+        assert!(index.filter_with(KindFilter::Files, "resume.png"));
+        assert!(index.matches().is_empty());
+
+        // Inline prefixes work through filter() and override the active KindFilter.
+        assert!(index.filter("type:images"));
+        assert_eq!(index.matches().len(), 1);
+        assert_eq!(index.row(index.matches()[0]).kind, Kind::Image);
+
+        assert!(index.filter_with(KindFilter::Image, "type:text cafe"));
+        assert_eq!(index.matches().len(), 1);
+        assert_eq!(index.row(index.matches()[0]).preview, "Café notes");
+
+        // Returning to All + empty restores every row.
+        assert!(index.filter_with(KindFilter::All, ""));
+        assert_eq!(index.matches().len(), 4);
+
+        // Pin the older text clip ("Café notes") and verify pins_on_top works across type filters and search.
+        let older_text = index.row(index.matches()[3]).hash;
+        store.change(&[older_text], Change::Pin).unwrap();
+        let mut pinned = Index::from_bytes(store.list().unwrap());
+        assert!(pinned.filter_with(KindFilter::Text, ""));
+        assert_eq!(pinned.matches().iter().map(|&at| pinned.row(at).preview).collect::<Vec<_>>(), ["résumé draft", "Café notes"]);
+        // Toggling pins_on_top with an active type filter and empty query reorders filtered matches live.
+        assert!(pinned.set_pins_on_top(true));
+        assert_eq!(pinned.matches().iter().map(|&at| pinned.row(at).preview).collect::<Vec<_>>(), ["Café notes", "résumé draft"]);
+        assert_eq!(pinned.matches(), pinned.search_with(KindFilter::Text, ""));
+        // Toggling off restores chronological order inside the active type filter.
+        assert!(pinned.set_pins_on_top(false));
+        assert_eq!(pinned.matches().iter().map(|&at| pinned.row(at).preview).collect::<Vec<_>>(), ["résumé draft", "Café notes"]);
+        // Inline prefix + accent-folded search + pins_on_top preserves pinned-first order.
+        assert!(pinned.filter(""));
+        assert!(pinned.set_pins_on_top(true));
+        assert!(pinned.filter("type:text e"));
+        assert_eq!(pinned.matches().iter().map(|&at| pinned.row(at).preview).collect::<Vec<_>>(), ["Café notes", "résumé draft"]);
+        assert_eq!(pinned.matches(), pinned.search("type:text e"));
     }
 }
