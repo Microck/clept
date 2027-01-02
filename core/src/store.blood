@@ -14,7 +14,7 @@
 /// Where the files are is Rust's business (src/files.rs): a folder, or memory. It also lets only
 /// one caller in at a time.
 ///
-/// Index: "CLX2", the number of rows (4), the xxh64 of the rest (8), then the rows.
+/// Index: "CLX3", the number of rows (4), the xxh64 of the rest (8), then the rows.
 /// After ROW bytes of numbers the preview starts at byte zero of the text. The search
 /// text runs to the end and starts at zero if it already includes the preview.
 namespace clept
@@ -131,7 +131,7 @@ fn push_row(mut rows: std.bytes.Bytes, clip: Clip, time: u64, size: u64, pinned:
 
 /// Check the lengths once and, for the window, record the offsets as we go.
 fn check_rows(index: [u8], mut offsets: [u32]) -> bool {
-    if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX2") { return false }
+    if index.len() < INDEX_HEAD || !std.slice.eq(index[0..4], b"CLX3") { return false }
     let count = std.bytes.load_u32_le(index, 4).to_u64()
     if !offsets.is_empty() && count != offsets.len() { return false }
     if std.hash.xxh64(index[INDEX_HEAD..], 0) != std.bytes.load_u64_le(index, 8) { return false }
@@ -156,7 +156,7 @@ fn is_whole(index: [u8]) -> bool {
 /// Reserve the header before adding rows so the final count and checksum need no second buffer.
 fn new_index(capacity: u64) -> std.bytes.Bytes {
     let index = std.bytes.Bytes.with_capacity(capacity)
-    index.push_bytes(b"CLX2")
+    index.push_bytes(b"CLX3")
     index.resize(INDEX_HEAD, 0)
     index
 }

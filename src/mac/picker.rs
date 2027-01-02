@@ -27,7 +27,7 @@ use objc2_app_kit::{
     NSPasteboardTypeString, NSResponder, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
     NSWindowCollectionBehavior, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_core_foundation::{CGAffineTransform, CFData, CGPoint, CGRect, CFRetained, CGSize};
+use objc2_core_foundation::{CGAffineTransform, CFData, CGPoint, CFRange, CGRect, CFRetained, CGSize};
 use objc2_core_graphics::{
     CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGContext, CGDataProvider, CGImage,
     CGImageAlphaInfo,
@@ -38,6 +38,7 @@ use crate::color::{composite_over_srgb, parse_hex_color};
 use crate::inspect::{self, InspectRequest, PreviewBody, PreviewOverlay};
 use crate::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use crate::preview::Preview;
+use crate::search::{KindFilter, match_ranges_utf16};
 use crate::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use crate::store::{Change, Index, Kind, Row};
 
@@ -82,14 +83,17 @@ const MEGABYTES: [u64; 4] = [50, 200, 1000, 5000];
 const DAYS: [u64; 5] = [1, 7, 30, 90, 365];
 
 const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 const K_CT_FONT_UI_SYSTEM: u32 = 2;
 const K_CT_FONT_UI_EMPHASIZED_SYSTEM: u32 = 3;
 const K_CT_LINE_TRUNCATION_END: u32 = 1;
+const K_CT_UNDERLINE_STYLE_SINGLE: i32 = 1;
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
     static kCTFontAttributeName: *const c_void;
     static kCTForegroundColorAttributeName: *const c_void;
+    static kCTUnderlineStyleAttributeName: *const c_void;
     fn CTFontCreateUIFontForLanguage(
         ui_type: u32,
         size: f64,
@@ -139,6 +143,22 @@ unsafe extern "C" {
         allocator: *const c_void,
         str_: *const c_void,
         attributes: *const c_void,
+    ) -> *const c_void;
+    fn CFAttributedStringCreateMutableCopy(
+        allocator: *const c_void,
+        max_length: isize,
+        a_str: *const c_void,
+    ) -> *const c_void;
+    fn CFAttributedStringSetAttribute(
+        a_str: *const c_void,
+        range: CFRange,
+        attr_name: *const c_void,
+        value: *const c_void,
+    );
+    fn CFNumberCreate(
+        allocator: *const c_void,
+        the_type: isize,
+        value_ptr: *const c_void,
     ) -> *const c_void;
     fn CFStringCreateWithBytes(
         allocator: *const c_void,
@@ -270,6 +290,7 @@ struct Theme {
     subtle: Rgba,
     accent: Rgba,
     accent_fill: Rgba,
+    chip_bg: Rgba,
     picked: Rgba,
     on_picked: Rgba,
     dim: Rgba,
@@ -279,6 +300,7 @@ struct Theme {
     quiet_cg: CfColor,
     problem_cg: CfColor,
     accent_cg: CfColor,
+    chip_ink_cg: CfColor,
     picked_cg: CfColor,
     on_picked_cg: CfColor,
     on_picked_quiet_cg: CfColor,
@@ -292,6 +314,8 @@ impl Theme {
         let quiet = of(0x9696a0, 0x5c5c66);
         let problem = of(0xff8a8a, 0xc42b1c);
         let accent = of(0x5dcbd1, 0x02787d);
+        // Darker teal ink on the tinted chip surface keeps light-mode contrast above WCAG AA (6.23:1).
+        let chip_ink = of(0x5dcbd1, 0x016064);
         let picked = hex_rgba(0x02787d, 1.0);
         let on_picked = hex_rgba(0xffffff, 1.0);
         let on_picked_quiet = hex_rgba(0xffffff, 0.9);
@@ -306,6 +330,7 @@ impl Theme {
             subtle,
             accent,
             accent_fill: hex_rgba(if dark { 0x5dcbd1 } else { 0x02787d }, 0.24),
+            chip_bg: hex_rgba(if dark { 0x5dcbd1 } else { 0x02787d }, if dark { 0.16 } else { 0.12 }),
             picked,
             on_picked,
             dim: hex_rgba(0x000000, if dark { 0.52 } else { 0.30 }),
@@ -314,6 +339,7 @@ impl Theme {
             quiet_cg: CfColor::new(quiet),
             problem_cg: CfColor::new(problem),
             accent_cg: CfColor::new(accent),
+            chip_ink_cg: CfColor::new(chip_ink),
             picked_cg: CfColor::new(picked),
             on_picked_cg: CfColor::new(on_picked),
             on_picked_quiet_cg: CfColor::new(on_picked_quiet),
@@ -324,22 +350,31 @@ impl Theme {
 struct Fonts {
     field: *const c_void,
     row: *const c_void,
+    row_bold: *const c_void,
     small: *const c_void,
     badge: *const c_void,
+    underline_single: *const c_void,
 }
 
-// Apple documents CTFontRef as immutable and thread-safe across queues/threads.
+// Apple documents CTFontRef and CFNumberRef as immutable and thread-safe across queues/threads.
 unsafe impl Send for Fonts {}
 unsafe impl Sync for Fonts {}
 
 impl Fonts {
     fn new() -> Self {
         unsafe {
+            let single = K_CT_UNDERLINE_STYLE_SINGLE;
             Self {
                 field: CTFontCreateUIFontForLanguage(K_CT_FONT_UI_SYSTEM, 16.0, null()),
                 row: CTFontCreateUIFontForLanguage(K_CT_FONT_UI_SYSTEM, 14.0, null()),
+                row_bold: CTFontCreateUIFontForLanguage(K_CT_FONT_UI_EMPHASIZED_SYSTEM, 14.0, null()),
                 small: CTFontCreateUIFontForLanguage(K_CT_FONT_UI_SYSTEM, 12.0, null()),
                 badge: CTFontCreateUIFontForLanguage(K_CT_FONT_UI_EMPHASIZED_SYSTEM, 11.0, null()),
+                underline_single: CFNumberCreate(
+                    null(),
+                    K_CF_NUMBER_SINT32_TYPE,
+                    (&raw const single).cast::<c_void>(),
+                ),
             }
         }
     }
@@ -759,6 +794,7 @@ struct CleanSurface {
 struct PickerState {
     index: Index,
     query: Query,
+    kind_filter: KindFilter,
     found_version: u64,
     picked: usize,
     scroll_y: f64,
@@ -792,6 +828,7 @@ impl PickerState {
         Self {
             index: Index::default(),
             query: Query::default(),
+            kind_filter: KindFilter::All,
             found_version: 0,
             picked: 0,
             scroll_y: 0.0,
@@ -893,8 +930,44 @@ impl PickerState {
         pos.checked_sub(1)
     }
 
+    fn effective_kind(&self) -> KindFilter {
+        self.kind_filter.effective(&self.query.text)
+    }
+
+    fn is_default_view(&self) -> bool {
+        self.query.text.is_empty() && self.kind_filter == KindFilter::All
+    }
+
+    fn replace_query(&mut self, text: &str) {
+        self.query.clear();
+        if !text.is_empty() {
+            self.query.insert(text);
+        }
+    }
+
+    fn cycle_kind_filter(&mut self, forward: bool) {
+        let (next, stripped) = self.kind_filter.cycled(&self.query.text, forward);
+        if let Some(text) = stripped {
+            self.replace_query(&text);
+        }
+        self.kind_filter = next;
+        self.search();
+    }
+
+    fn clear_kind_filter(&mut self) -> bool {
+        let Some(stripped) = self.kind_filter.cleared(&self.query.text) else {
+            return false;
+        };
+        if let Some(text) = stripped {
+            self.replace_query(&text);
+        }
+        self.kind_filter = KindFilter::All;
+        self.search();
+        true
+    }
+
     fn search(&mut self) {
-        self.index.filter(&self.query.text);
+        self.index.filter_with(self.kind_filter, &self.query.text);
         self.found_version += 1;
         self.picked = 0;
         self.scroll_y = 0.0;
@@ -935,8 +1008,12 @@ impl PickerState {
             removing.sort_unstable();
             index.retain(|hash| removing.binary_search(&hash).is_err());
         }
+        if !self.open {
+            self.query.clear();
+            self.kind_filter = KindFilter::All;
+        }
         index.set_pins_on_top(self.panel.settings.pins_on_top);
-        index.filter(&self.query.text);
+        index.filter_with(self.kind_filter, &self.query.text);
         self.index = index;
         self.found_version += 1;
         if !self.marked.is_empty() {
@@ -1055,7 +1132,7 @@ impl PickerState {
             return;
         }
         let clean = !self.needs_full_list
-            && self.query.text.is_empty()
+            && self.is_default_view()
             && self.picked == 0
             && self.scroll_y == 0.0
             && self.marked.is_empty()
@@ -1077,7 +1154,7 @@ impl PickerState {
             return None;
         }
         let clean = self.clean_surface.as_ref()?;
-        if !self.query.text.is_empty()
+        if !self.is_default_view()
             || self.picked != 0
             || self.scroll_y != 0.0
             || !self.marked.is_empty()
@@ -1526,8 +1603,9 @@ impl Ui {
                 s.open = true;
                 s.over = None;
                 s.marked.clear();
-                if !s.query.text.is_empty() {
+                if !s.is_default_view() {
                     s.query.clear();
+                    s.kind_filter = KindFilter::All;
                     s.search();
                 } else {
                     s.picked = 0;
@@ -1597,7 +1675,7 @@ impl Ui {
                 && frame.pins_on_top == s.panel.settings.pins_on_top
                 && frame.count == count
                 && frame.first_hash == first_hash
-                && s.query.text.is_empty()
+                && s.is_default_view()
                 && s.over.is_none()
                 && s.marked.is_empty()
                 && s.picked == 0
@@ -2120,11 +2198,21 @@ impl Ui {
             return;
         }
         if ctrl {
+            if code == KEY_TAB {
+                self.state.borrow_mut().cycle_kind_filter(!shift);
+                self.redraw_list();
+            }
             return;
         }
 
         match code {
-            KEY_ESCAPE => self.hide_list(true),
+            KEY_ESCAPE => {
+                if self.state.borrow_mut().clear_kind_filter() {
+                    self.redraw_list();
+                } else {
+                    self.hide_list(true);
+                }
+            }
             KEY_F3 => {
                 if !alt && !repeat {
                     self.open_preview();
@@ -2356,10 +2444,23 @@ impl Ui {
                 }
             } else if point.y < FIELD_HEIGHT {
                 let w = s.size.0;
+                let (chip_x, chip_y, chip_w, chip_h, clear_split) =
+                    filter_chip_layout(w, s.effective_kind());
                 if point.x >= w - 36.0 {
                     ClickAction::OpenSettings
                 } else if point.x >= w - 68.0 {
                     s.over = Some(Over::Shortcuts);
+                    ClickAction::Redraw
+                } else if point.x >= chip_x
+                    && point.x <= chip_x + chip_w
+                    && point.y >= chip_y
+                    && point.y <= chip_y + chip_h
+                {
+                    if clear_split.is_some_and(|split| point.x >= split) {
+                        s.clear_kind_filter();
+                    } else {
+                        s.cycle_kind_filter(true);
+                    }
                     ClickAction::Redraw
                 } else {
                     ClickAction::None
@@ -2844,31 +2945,68 @@ fn measure_ct_text(text: &str, font: *const c_void, color: &CfColor) -> f64 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_ct_text(
-    cg: &CGContext,
+fn make_ct_line_highlighted(
     text: &str,
+    attrs: *const c_void,
+    ranges: &[std::ops::Range<usize>],
+    bold_font: *const c_void,
+    highlight_color: Option<&CfColor>,
+    underline: *const c_void,
+) -> *const c_void {
+    unsafe {
+        let cf_str = CFStringCreateWithBytes(
+            null(),
+            text.as_ptr(),
+            text.len() as isize,
+            K_CF_STRING_ENCODING_UTF8,
+            0,
+        );
+        if cf_str.is_null() {
+            return null();
+        }
+        let base = CFAttributedStringCreate(null(), cf_str, attrs);
+        CFRelease(cf_str);
+        if base.is_null() {
+            return null();
+        }
+        let mutable = CFAttributedStringCreateMutableCopy(null(), 0, base);
+        CFRelease(base);
+        if mutable.is_null() {
+            return null();
+        }
+        for r in ranges {
+            let range = CFRange {
+                location: r.start as isize,
+                length: (r.end - r.start) as isize,
+            };
+            if !bold_font.is_null() {
+                CFAttributedStringSetAttribute(mutable, range, kCTFontAttributeName, bold_font);
+            }
+            if let Some(color) = highlight_color {
+                CFAttributedStringSetAttribute(mutable, range, kCTForegroundColorAttributeName, color.0);
+            }
+            if !underline.is_null() {
+                CFAttributedStringSetAttribute(mutable, range, kCTUnderlineStyleAttributeName, underline);
+            }
+        }
+        let line = CTLineCreateWithAttributedString(mutable);
+        CFRelease(mutable);
+        line
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_ct_line(
+    cg: &CGContext,
+    mut line: *const c_void,
+    attrs: *const c_void,
     x: f64,
     y: f64,
     max_w: f64,
     box_h: f64,
-    font: *const c_void,
-    color: &CfColor,
     truncate: bool,
 ) {
-    if text.is_empty() || max_w <= 0.0 {
-        return;
-    }
     unsafe {
-        let attrs = make_ct_attrs(font, color);
-        if attrs.is_null() {
-            return;
-        }
-        let mut line = make_ct_line(text, attrs);
-        if line.is_null() {
-            CFRelease(attrs);
-            return;
-        }
         let mut ascent = 0.0;
         let mut descent = 0.0;
         let mut leading = 0.0;
@@ -2892,6 +3030,71 @@ fn draw_ct_text(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_ct_text(
+    cg: &CGContext,
+    text: &str,
+    x: f64,
+    y: f64,
+    max_w: f64,
+    box_h: f64,
+    font: *const c_void,
+    color: &CfColor,
+    truncate: bool,
+) {
+    if text.is_empty() || max_w <= 0.0 {
+        return;
+    }
+    unsafe {
+        let attrs = make_ct_attrs(font, color);
+        if attrs.is_null() {
+            return;
+        }
+        let line = make_ct_line(text, attrs);
+        if line.is_null() {
+            CFRelease(attrs);
+            return;
+        }
+        draw_ct_line(cg, line, attrs, x, y, max_w, box_h, truncate);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ct_text_highlighted(
+    cg: &CGContext,
+    text: &str,
+    x: f64,
+    y: f64,
+    max_w: f64,
+    box_h: f64,
+    font: *const c_void,
+    color: &CfColor,
+    ranges: &[std::ops::Range<usize>],
+    bold_font: *const c_void,
+    highlight_color: Option<&CfColor>,
+    underline: *const c_void,
+) {
+    if ranges.is_empty() {
+        draw_ct_text(cg, text, x, y, max_w, box_h, font, color, true);
+        return;
+    }
+    if text.is_empty() || max_w <= 0.0 {
+        return;
+    }
+    unsafe {
+        let attrs = make_ct_attrs(font, color);
+        if attrs.is_null() {
+            return;
+        }
+        let line = make_ct_line_highlighted(text, attrs, ranges, bold_font, highlight_color, underline);
+        if line.is_null() {
+            CFRelease(attrs);
+            return;
+        }
+        draw_ct_line(cg, line, attrs, x, y, max_w, box_h, true);
+    }
+}
+
 fn describe_row<'a>(clip: Row<'a>) -> (&'a str, String) {
     match clip.kind {
         Kind::Text => (clip.preview, String::new()),
@@ -2906,7 +3109,42 @@ fn describe_row<'a>(clip: Row<'a>) -> (&'a str, String) {
     }
 }
 
-fn draw_list_chrome(cg: &CGContext, w: f64, h: f64, f: &Fonts, c: &Theme, query: Option<&Query>) {
+/// Shared geometry for the top-bar type filter chip: `(x, y, width, height, clear_split_x)`.
+/// When `kind == KindFilter::All`, `clear_split_x` is `None` and clicking anywhere cycles.
+/// When active, clicking left of `clear_split_x` cycles and clicking at/right of it clears.
+fn filter_chip_layout(w: f64, kind: KindFilter) -> (f64, f64, f64, f64, Option<f64>) {
+    let chip_h = 24.0;
+    let chip_y = (FIELD_HEIGHT - chip_h) / 2.0;
+    let right = w - 74.0;
+    match kind {
+        KindFilter::All => {
+            let chip_w = 32.0;
+            (right - chip_w, chip_y, chip_w, chip_h, None)
+        }
+        KindFilter::Text => {
+            let chip_w = 58.0;
+            (right - chip_w, chip_y, chip_w, chip_h, Some(right - 20.0))
+        }
+        KindFilter::Image => {
+            let chip_w = 76.0;
+            (right - chip_w, chip_y, chip_w, chip_h, Some(right - 20.0))
+        }
+        KindFilter::Files => {
+            let chip_w = 60.0;
+            (right - chip_w, chip_y, chip_w, chip_h, Some(right - 20.0))
+        }
+    }
+}
+
+fn draw_list_chrome(
+    cg: &CGContext,
+    w: f64,
+    h: f64,
+    f: &Fonts,
+    c: &Theme,
+    query: Option<&Query>,
+    kind_filter: KindFilter,
+) {
     fill_rect(cg, 0.0, 0.0, w, h, c.ground);
     // Crisp 1px outer frame since the borderless panel has no WindowServer shadow.
     stroke_rounded_rect(cg, 0.5, 0.5, (w - 1.0).max(0.0), (h - 1.0).max(0.0), 0.0, c.edge);
@@ -2915,9 +3153,10 @@ fn draw_list_chrome(cg: &CGContext, w: f64, h: f64, f: &Fonts, c: &Theme, query:
         CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 },
     );
 
+    let (chip_x, chip_y, chip_w, chip_h, clear_split) = filter_chip_layout(w, kind_filter);
     let field_x = 16.0;
     let field_y = 14.0;
-    let field_w = (w - 84.0).max(80.0);
+    let field_w = (chip_x - field_x - 10.0).max(80.0);
     let q = query.filter(|q| !q.text.is_empty());
     if let Some(q) = q {
         if q.has_selection() {
@@ -2951,6 +3190,26 @@ fn draw_list_chrome(cg: &CGContext, w: f64, h: f64, f: &Fonts, c: &Theme, query:
         fill_rect(cg, field_x, field_y + 2.0, 2.0, 20.0, c.accent);
     }
 
+    // Type filter chip (minimal quiet "All" by default, active pill with clear "×" when filtered)
+    if let Some(split_x) = clear_split {
+        fill_rounded_rect(cg, chip_x, chip_y, chip_w, chip_h, 6.0, c.chip_bg);
+        stroke_rounded_rect(cg, chip_x + 0.5, chip_y + 0.5, chip_w - 1.0, chip_h - 1.0, 6.0, c.edge);
+        draw_ct_text(
+            cg,
+            kind_filter.label(),
+            chip_x + 8.0,
+            chip_y,
+            (split_x - chip_x - 8.0).max(16.0),
+            chip_h,
+            f.small,
+            &c.chip_ink_cg,
+            false,
+        );
+        draw_ct_text(cg, "×", split_x + 4.0, chip_y, 14.0, chip_h, f.small, &c.chip_ink_cg, false);
+    } else {
+        draw_ct_text(cg, kind_filter.label(), chip_x + 8.0, chip_y, chip_w - 8.0, chip_h, f.small, &c.quiet_cg, false);
+    }
+
     // Header buttons (? and Settings)
     draw_ct_text(cg, "?", w - 58.0, 15.0, 20.0, 22.0, f.row, &c.subtle_cg, false);
     draw_gear_icon(cg, w - 25.0, 26.0, c.subtle);
@@ -2972,6 +3231,7 @@ fn draw_list_row(
     stripes: bool,
     mark_pos: Option<usize>,
     clip: Row<'_>,
+    query: &str,
     now: u64,
     preview_img: Option<(&CGImage, (u32, u32))>,
 ) {
@@ -3072,7 +3332,26 @@ fn draw_list_row(
             );
             avail = (avail - sub_w - 8.0).max(0.0);
         }
-        draw_ct_text(cg, title, left_x, draw_y, avail, row_h, f.row, fg, true);
+        let ranges = if query.is_empty() { Vec::new() } else { match_ranges_utf16(title, query) };
+        let (hl_color, underline) = if is_picked {
+            (None, f.underline_single)
+        } else {
+            (Some(&c.accent_cg), null())
+        };
+        draw_ct_text_highlighted(
+            cg,
+            title,
+            left_x,
+            draw_y,
+            avail,
+            row_h,
+            f.row,
+            fg,
+            &ranges,
+            f.row_bold,
+            hl_color,
+            underline,
+        );
     }
 }
 
@@ -3115,7 +3394,7 @@ fn render_initial_frame(
     if let Some(cg) = unsafe { cg_ptr.as_ref() } {
         CGContext::translate_ctm(Some(cg), 0.0, ph as f64);
         CGContext::scale_ctm(Some(cg), scale_f, -scale_f);
-        draw_list_chrome(cg, w, h, fonts, &theme, None);
+        draw_list_chrome(cg, w, h, fonts, &theme, None, KindFilter::All);
 
         let list_top = FIELD_HEIGHT + 1.0;
         let list_h = (h - list_top).max(0.0);
@@ -3156,6 +3435,7 @@ fn render_initial_frame(
                         settings.stripes,
                         None,
                         index.row(at),
+                        "",
                         now,
                         None,
                     );
@@ -3193,7 +3473,8 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
     let f = &ui.fonts;
     let mut state = ui.state.borrow_mut();
 
-    draw_list_chrome(cg, w, h, f, c, Some(&state.query));
+    let kind_filter = state.effective_kind();
+    draw_list_chrome(cg, w, h, f, c, Some(&state.query), kind_filter);
 
     // Rows viewport
     let list_top = FIELD_HEIGHT + 1.0;
@@ -3205,7 +3486,7 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
     CGContext::clip_to_rect(Some(cg), CGRect::new(CGPoint::new(0.0, list_top), CGSize::new(w, list_h)));
 
     if count == 0 {
-        let empty = if state.query.text.is_empty() {
+        let empty = if state.is_default_view() {
             "Nothing copied yet"
         } else {
             "No matches"
@@ -3248,6 +3529,7 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
                 stripes,
                 mark_pos,
                 clip,
+                &state.query.text,
                 now,
                 preview.as_ref().map(|(img, size)| (&**img, *size)),
             );
@@ -3280,18 +3562,19 @@ fn draw_list_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, scale: f32, dark: boo
             }
             Over::Shortcuts => {
                 let card_w = (w - 64.0).clamp(260.0, 360.0);
-                let (cx, cy) = draw_card(card_w, 210.0);
+                let (cx, cy) = draw_card(card_w, 212.0);
                 let lines = [
                     ("Paste", "↩"),
                     ("Paste plain text", "⇧↩"),
                     ("Preview", "Space / F3"),
                     ("Mark multiple", "⇥"),
+                    ("Filter by type", "⌃⇥"),
                     ("Pin or unpin", "⌘P"),
                     ("Delete", "⇧⌫"),
                     ("Settings", "⌘,"),
                 ];
                 for (idx, (label, key)) in lines.iter().enumerate() {
-                    let y = cy + 14.0 + idx as f64 * 26.0;
+                    let y = cy + 12.0 + idx as f64 * 24.0;
                     let key_w = measure_ct_text(key, f.small, &c.subtle_cg);
                     let label_w = (card_w - 36.0 - key_w - 12.0).max(40.0);
                     draw_ct_text(cg, label, cx + 18.0, y, label_w, 20.0, f.row, &c.text_cg, true);
