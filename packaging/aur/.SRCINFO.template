@@ -1,0 +1,23 @@
+pkgbase = clept-bin
+	pkgdesc = Small, fast clipboard history that stays encrypted on your computer
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://clept.micr.dev
+	arch = x86_64
+	arch = aarch64
+	license = AGPL-3.0-only
+	depends = glibc
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	optdepends = org.freedesktop.secrets: store the encryption key in the system keyring (GNOME Keyring, KWallet, KeePassXC)
+	optdepends = gnome-shell: enable the bundled Clept GNOME Shell extension
+	provides = clept
+	conflicts = clept
+	options = !strip
+	options = !debug
+	source_x86_64 = https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-linux-x86_64.tar.xz
+	sha256sums_x86_64 = @SHA256_LINUX_X64@
+	source_aarch64 = https://github.com/Microck/clept/releases/download/v@VERSION@/clept-@VERSION@-linux-aarch64.tar.xz
+	sha256sums_aarch64 = @SHA256_LINUX_ARM64@
+
+pkgname = clept-bin

@@ -1,10 +1,11 @@
 # A tag v<version> builds, tests and publishes every platform:
 #
-#   windows   clept-<v>-windows-x64-Setup.exe (unsigned per-user installer),
-#             clept-<v>-windows-x64-portable.zip
+#   windows   clept-<v>-windows-{x64,arm64}-Setup.exe (unsigned per-user installers),
+#             clept-<v>-windows-{x64,arm64}-portable.zip
 #   macos     clept-<v>-macos-arm64.dmg (signed and notarised when secrets exist)
 #   linux     clept-<v>-linux-{x86_64,aarch64}.tar.xz
-#   all       clept-<v>-source.tar.gz, SHA256SUMS.txt, Scoop (clept.json) and Homebrew (clept.rb) manifests
+#   all       clept-<v>-source.tar.gz, SHA256SUMS.txt, Scoop (clept.json), Homebrew (clept.rb),
+#             WinGet (Microck.Clept*.yaml), and AUR (PKGBUILD, SRCINFO) manifests
 #
 # macOS signing and notarisation run when these repository secrets exist:
 # MACOS_CERTIFICATE (base64 Developer ID .p12), MACOS_CERTIFICATE_PASSWORD,
@@ -65,18 +66,7 @@ jobs:
         run: |
           git archive --format=tar.gz --prefix="clept-$VERSION/" --output="dist/clept-$VERSION-source.tar.gz" HEAD
           (cd dist && sha256sum -- * > SHA256SUMS.txt)
-          sum() {
-            local s
-            s=$(awk -v f="$1" '$2 == f { print $1 }' dist/SHA256SUMS.txt)
-            [ -n "$s" ] || { echo "::error::Missing $1 in SHA256SUMS.txt" >&2; exit 1; }
-            printf '%s' "$s"
-          }
-          sed -e "s/@VERSION@/$VERSION/g" \
-            -e "s/@SHA256_WINDOWS_X64@/$(sum "clept-$VERSION-windows-x64-portable.zip")/" \
-            packaging/scoop/clept.json.template > dist/clept.json
-          sed -e "s/@VERSION@/$VERSION/g" \
-            -e "s/@SHA256_MACOS_ARM64@/$(sum "clept-$VERSION-macos-arm64.dmg")/" \
-            packaging/homebrew/clept.rb.template > dist/clept.rb
+          python3 scripts/render-manifests.py "$VERSION" dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

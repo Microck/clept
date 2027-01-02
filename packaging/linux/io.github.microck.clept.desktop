@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Clept
+Comment=Clipboard history
+Icon=io.github.microck.clept
+Exec=clept
+Categories=Utility;
+Keywords=clipboard;copy;paste;history;
+StartupWMClass=io.github.microck.clept
+Actions=Settings;Quit;
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input,org_kde_plasma_window_management
+
+[Desktop Action Settings]
+Name=Settings
+Exec=clept settings
+
+[Desktop Action Quit]
+Name=Quit
+Exec=clept quit

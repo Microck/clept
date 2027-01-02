@@ -6,6 +6,15 @@ Unicode true
 !include "x64.nsh"
 !include "WinVer.nsh"
 
+!ifndef ARCH
+  !define ARCH "x64"
+!endif
+!if "${ARCH}" != "x64"
+  !if "${ARCH}" != "arm64"
+    !error "Unsupported ARCH '${ARCH}': expected x64 or arm64"
+  !endif
+!endif
+
 Name "Clept"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Clept"
@@ -36,10 +45,18 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (c) 2026 Microck"
 
 Function .onInit
   SectionSetSize 0 ${INSTALLED_KB}
-  ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "Clept requires 64-bit Windows."
-    Abort
-  ${EndIf}
+  !if "${ARCH}" == "arm64"
+    ; IsNativeARM64 (x64.nsh) queries kernel32::IsWow64Process2 for IMAGE_FILE_MACHINE_ARM64 (0xAA64).
+    ${IfNot} ${IsNativeARM64}
+      MessageBox MB_OK|MB_ICONSTOP "This installer requires Windows on ARM64."
+      Abort
+    ${EndIf}
+  !else
+    ${IfNot} ${RunningX64}
+      MessageBox MB_OK|MB_ICONSTOP "Clept requires 64-bit Windows."
+      Abort
+    ${EndIf}
+  !endif
   ${IfNot} ${AtLeastWin10}
     MessageBox MB_OK|MB_ICONSTOP "Clept requires Windows 10 or newer."
     Abort
