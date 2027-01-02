@@ -357,6 +357,14 @@ impl History {
         self.rows_changed();
     }
 
+    fn tracked_highlight(&self) -> Option<u64> {
+        match &self.over {
+            Some(Over::Preview(overlay)) => Some(overlay.hash),
+            _ => (self.open && self.picked > 0 && self.picked < self.index.matches().len())
+                .then(|| self.hash(self.picked)),
+        }
+    }
+
     pub(crate) fn apply_pins_on_top(&mut self) {
         let pins_on_top = self.panel.settings.pins_on_top;
         if self.index.pins_on_top() == pins_on_top {
@@ -368,8 +376,7 @@ impl History {
             #[cfg(windows)]
             windows::disarm_fast_reveal();
         }
-        let clip = (self.open && self.picked > 0 && self.picked < self.index.matches().len())
-            .then(|| self.hash(self.picked));
+        let clip = self.tracked_highlight();
         if !self.index.set_pins_on_top(pins_on_top) {
             return;
         }
@@ -405,11 +412,7 @@ impl History {
                 // Clips can arrive above the highlighted one while the user looks at it. Keep it
                 // highlighted, except on the first row (unless the preview overlay is inspecting
                 // it), where the newest clip is the choice.
-                let previewed = match &self.over {
-                    Some(Over::Preview(overlay)) => Some(overlay.hash),
-                    _ => None,
-                };
-                let clip = previewed.or_else(|| (self.open && self.picked > 0).then(|| self.hash(self.picked)));
+                let clip = self.tracked_highlight();
                 let (old, picked) = (std::mem::take(&mut self.index), self.picked);
                 self.replace_list(Index::from_bytes(index));
                 let row = clip.and_then(|clip| (0..self.index.matches().len()).find(|&at| self.hash(at) == clip));

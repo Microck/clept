@@ -921,14 +921,15 @@ impl PickerState {
         }
     }
 
-    fn replace_list(&mut self, mut index: Index) {
-        let previewed = match &self.over {
+    fn tracked_highlight(&self) -> Option<u64> {
+        match &self.over {
             Some(Over::Preview(preview)) => Some(preview.overlay.hash),
-            _ => None,
-        };
-        let highlighted = previewed.or_else(|| {
-            (self.open && self.picked > 0 && self.picked < self.row_count()).then(|| self.hash(self.picked))
-        });
+            _ => (self.open && self.picked > 0 && self.picked < self.row_count()).then(|| self.hash(self.picked)),
+        }
+    }
+
+    fn replace_list(&mut self, mut index: Index) {
+        let highlighted = self.tracked_highlight();
         if !self.removing.is_empty() {
             let mut removing = self.removing.clone();
             removing.sort_unstable();
@@ -952,8 +953,7 @@ impl PickerState {
             return;
         }
         self.clean_surface = None;
-        let highlighted = (self.open && self.picked > 0 && self.picked < self.row_count())
-            .then(|| self.hash(self.picked));
+        let highlighted = self.tracked_highlight();
         if !self.index.set_pins_on_top(pins_on_top) {
             return;
         }
