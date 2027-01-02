@@ -20,13 +20,14 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::inspect::{self, InspectRequest};
+use clept::nav::{ListMove, target_row};
 use clept::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use clept::settings::{Hotkey, Program, SIZE_MIN, Settings};
 use clept::preview::Preview;
 use clept::store::{Change, Index, Kind, Row};
 use rune::tok::TextStyle;
 use rune::{
-    App, AppHandle, AppSpec, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent, KeyboardDispatch, Mods,
+    App, AppHandle, AppSpec, Chord, ChordKey, ChordMod, Color, CpuFirst, Cursor, Cx, Display, Drag, El, GrowthSpec, HelpLook, Icon, Key, KeyEvent, KeyboardDispatch, Mods,
     Phase, Pixels, PointerDispatch, PointerEvent, ResizeEdge, RunOptions, ScrollAnchor, ScrollSpec, Shadow, Spring, TextEdit, Tx, WindowHandle, WindowOptions, WindowSpec, col, el, icon, row, text,
     text_input,
 };
@@ -89,6 +90,31 @@ const KEY: Keys = if cfg!(target_os = "macos") {
         settings: "Ctrl+,",
     }
 };
+
+const HOME: Chord = Chord::new(ChordKey::Home);
+const END: Chord = Chord::new(ChordKey::End);
+const CTRL_HOME: Chord = HOME.with(ChordMod::Ctrl);
+const CTRL_END: Chord = END.with(ChordMod::Ctrl);
+// Ctrl+P pins on Windows and Linux, so row stepping uses Alt+N/Alt+P there and Ctrl+N/Ctrl+P on macOS.
+const ROW_STEP_MOD: ChordMod = if cfg!(target_os = "macos") { ChordMod::Ctrl } else { ChordMod::Alt };
+const NEXT_ROW: Chord = Chord::new(ChordKey::Char('n')).with(ROW_STEP_MOD);
+const PREV_ROW: Chord = Chord::new(ChordKey::Char('p')).with(ROW_STEP_MOD);
+
+/// Maps list-navigation keys and chords to a highlight movement, leaving plain Home/End to the
+/// search field whenever it contains text so cursor navigation keeps working while filtering.
+fn list_move(press: &KeyEvent, tx: &Tx, query_empty: bool) -> Option<ListMove> {
+    if press.key == Key::Down || NEXT_ROW.matches_tx(press, tx) {
+        Some(ListMove::Next)
+    } else if press.key == Key::Up || PREV_ROW.matches_tx(press, tx) {
+        Some(ListMove::Prev)
+    } else if CTRL_HOME.matches_tx(press, tx) || (query_empty && HOME.matches_tx(press, tx)) {
+        Some(ListMove::First)
+    } else if CTRL_END.matches_tx(press, tx) || (query_empty && END.matches_tx(press, tx)) {
+        Some(ListMove::Last)
+    } else {
+        None
+    }
+}
 
 static DELETE_ICON: Icon = Icon::svg("delete", include_str!("../../assets/icons/delete.svg"));
 static KEYBOARD_ICON: Icon = Icon::svg("keyboard", include_str!("../../assets/icons/keyboard.svg"));
@@ -943,9 +969,13 @@ impl History {
             return true;
         }
         self.pointing = false;
+        if let Some(mv) = list_move(press, tx, self.query.text.is_empty()) {
+            if let Some(at) = target_row(self.picked, self.index.matches().len(), mv) {
+                self.move_to(at, tx);
+            }
+            return true;
+        }
         match press.key {
-            Key::Down => self.move_to(self.picked + 1, tx),
-            Key::Up => self.move_to(self.picked.saturating_sub(1), tx),
             Key::PageDown if !self.index.matches().is_empty() => self.move_to(self.page_from(self.picked + 1..self.index.matches().len()), tx),
             Key::PageUp if !self.index.matches().is_empty() => self.move_to(self.page_from((0..self.picked).rev()), tx),
             Key::Escape => self.hide(),
@@ -2231,7 +2261,7 @@ mod tests {
 
     use clept::picker::{Page, Spot, ToWindow};
     use clept::store::{Change, Clip, Index, Kind, Limits, Store};
-    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PointerKind, ResizeEdge, Runtime, WheelEvent};
+    use rune::{Cursor, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, PointerKind, ResizeEdge, Runtime, WheelEvent};
 
     use super::{History, view};
 
@@ -4016,5 +4046,213 @@ mod tests {
         list.update(|s, tx| s.delete(vec![alpha_hash], tx));
         assert_eq!(names(&list), ["gamma", "beta"]);
         assert_eq!(highlighted(&list), (1, "beta"));
+    }
+
+    fn press_with(list: &mut Runtime<History>, key: Key, mods: Mods) {
+        list.key(KeyEvent { key, mods });
+        list.frame(0.016);
+    }
+
+    #[test]
+    fn home_and_end_jump_on_empty_query_and_move_caret_while_searching() {
+        let names: Vec<String> = (0..40).map(|i| format!("item {i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut list, _) = open_list(420.0, &refs);
+        let ctrl = if cfg!(target_os = "macos") { Mods::CTRL } else { Mods::CTRL | Mods::CMD };
+
+        assert_eq!(list.state.picked, 0);
+        press(&mut list, Key::Home);
+        assert_eq!(list.state.picked, 0);
+
+        press(&mut list, Key::End);
+        assert_eq!(list.state.picked, 39);
+        assert!(list.scroll_offset_f64("list").unwrap().1 > 0.0);
+        press(&mut list, Key::End);
+        assert_eq!(list.state.picked, 39);
+
+        press(&mut list, Key::Home);
+        assert_eq!(list.state.picked, 0);
+        assert_eq!(list.scroll_offset_f64("list").unwrap().1, 0.0);
+
+        // With search text, plain Home/End and Shift+Home/End stay in the search field.
+        list.paste("item");
+        list.frame(0.016);
+        assert_eq!(list.state.query.text, "item");
+        assert_eq!(list.state.query.range(), (4, 4));
+        press(&mut list, Key::Down);
+        press(&mut list, Key::Down);
+        assert_eq!(list.state.picked, 2);
+
+        press(&mut list, Key::Home);
+        assert_eq!(list.state.picked, 2);
+        assert_eq!(list.state.query.range(), (0, 0));
+
+        press(&mut list, Key::End);
+        assert_eq!(list.state.picked, 2);
+        assert_eq!(list.state.query.range(), (4, 4));
+
+        press_with(&mut list, Key::Home, Mods::SHIFT);
+        assert_eq!(list.state.picked, 2);
+        assert_eq!(list.state.query.selected(), "item");
+
+        // Ctrl+Home / Ctrl+End still jump the list while searching.
+        press_with(&mut list, Key::End, ctrl);
+        assert_eq!(list.state.picked, 39);
+        assert_eq!(list.state.query.text, "item");
+        assert!(list.scroll_offset_f64("list").unwrap().1 > 0.0);
+
+        press_with(&mut list, Key::Home, ctrl);
+        assert_eq!(list.state.picked, 0);
+        assert_eq!(list.scroll_offset_f64("list").unwrap().1, 0.0);
+
+        // Empty-list safety (both no matches and empty history).
+        list.paste("zzz");
+        list.frame(0.016);
+        assert!(list.state.index.matches().is_empty());
+        for (key, mods) in [
+            (Key::Home, Mods::NONE),
+            (Key::End, Mods::NONE),
+            (Key::Home, ctrl),
+            (Key::End, ctrl),
+        ] {
+            press_with(&mut list, key, mods);
+            assert_eq!(list.state.picked, 0);
+        }
+
+        let (mut empty, _) = open_list(420.0, &[]);
+        for (key, mods) in [
+            (Key::Home, Mods::NONE),
+            (Key::End, Mods::NONE),
+            (Key::Home, ctrl),
+            (Key::End, ctrl),
+            (Key::Down, Mods::NONE),
+            (Key::Up, Mods::NONE),
+        ] {
+            press_with(&mut empty, key, mods);
+            assert_eq!(empty.state.picked, 0);
+        }
+    }
+
+    #[test]
+    fn row_step_chords_navigate_without_breaking_pin() {
+        let (mut list, _) = open_list(420.0, &["one", "two", "three"]);
+        let step_mods = if cfg!(target_os = "macos") { Mods::CTRL } else { Mods::ALT };
+        let pin_mods = if cfg!(target_os = "macos") { Mods::CMD | Mods::LOGO } else { Mods::CMD | Mods::CTRL };
+
+        // Step down with Alt+N (Windows/Linux) or Ctrl+N (macOS) and clamp at len - 1.
+        press_with(&mut list, Key::Text("n".into()), step_mods);
+        assert_eq!(highlighted(&list), (1, "two"));
+        press_with(&mut list, Key::Text("N".into()), step_mods);
+        assert_eq!(highlighted(&list), (2, "one"));
+        press_with(&mut list, Key::Text("n".into()), step_mods);
+        assert_eq!(highlighted(&list), (2, "one"));
+        assert!(list.state.query.text.is_empty());
+
+        // Step up with Alt+P (Windows/Linux) or Ctrl+P (macOS) and clamp at 0.
+        press_with(&mut list, Key::Text("p".into()), step_mods);
+        assert_eq!(highlighted(&list), (1, "two"));
+        press_with(&mut list, Key::Text("P".into()), step_mods);
+        assert_eq!(highlighted(&list), (0, "three"));
+        press_with(&mut list, Key::Text("p".into()), step_mods);
+        assert_eq!(highlighted(&list), (0, "three"));
+        assert!(list.state.query.text.is_empty());
+
+        // Ctrl+P (Windows/Linux) / Cmd+P (macOS) must still invoke Pin, never row stepping.
+        press(&mut list, Key::Down);
+        assert_eq!(list.state.picked, 1);
+        let pin_press = KeyEvent { key: Key::Command('p'), mods: pin_mods };
+        list.update(|s, tx| {
+            assert_eq!(super::list_move(&pin_press, tx, s.query.text.is_empty()), None);
+            assert!(s.key(&pin_press, tx));
+        });
+        assert_eq!(list.state.picked, 1);
+
+        // Off macOS, Ctrl+N must not move (avoid asymmetric Ctrl+N/Ctrl+P), and AltGr (Ctrl+Alt+N) must not move.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ctrl_n = KeyEvent { key: Key::Command('n'), mods: Mods::CMD | Mods::CTRL };
+            list.update(|s, tx| {
+                assert_eq!(super::list_move(&ctrl_n, tx, s.query.text.is_empty()), None);
+                assert!(!s.key(&ctrl_n, tx));
+            });
+            assert_eq!(list.state.picked, 1);
+
+            // Alt+Shift+N is not Alt+N, so it must neither step nor type.
+            press_with(&mut list, Key::Text("n".into()), Mods::ALT | Mods::SHIFT);
+            assert_eq!(list.state.picked, 1);
+            assert!(list.state.query.text.is_empty());
+
+            // Ctrl+Alt (AltGr on Windows/Linux) must pass through to text input instead of stepping.
+            let altgr_n = KeyEvent { key: Key::Text("n".into()), mods: Mods::CTRL | Mods::ALT | Mods::CMD };
+            list.update(|s, tx| {
+                assert_eq!(super::list_move(&altgr_n, tx, s.query.text.is_empty()), None);
+                assert!(!s.key(&altgr_n, tx));
+            });
+            assert_eq!(list.state.picked, 1);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let opt_n = KeyEvent { key: Key::Text("n".into()), mods: Mods::ALT };
+            list.update(|s, tx| {
+                assert_eq!(super::list_move(&opt_n, tx, s.query.text.is_empty()), None);
+                assert!(!s.key(&opt_n, tx));
+            });
+            assert_eq!(list.state.picked, 1);
+        }
+
+        // Works while filtering without typing into the query, and stays safe on empty lists.
+        list.paste("t");
+        list.frame(0.016);
+        assert_eq!(list.state.index.matches().len(), 2);
+        press_with(&mut list, Key::Text("n".into()), step_mods);
+        assert_eq!(list.state.picked, 1);
+        assert_eq!(list.state.query.text, "t");
+        press_with(&mut list, Key::Text("p".into()), step_mods);
+        assert_eq!(list.state.picked, 0);
+        assert_eq!(list.state.query.text, "t");
+
+        let (mut empty, _) = open_list(420.0, &[]);
+        press_with(&mut empty, Key::Text("n".into()), step_mods);
+        press_with(&mut empty, Key::Text("p".into()), step_mods);
+        assert_eq!(empty.state.picked, 0);
+    }
+
+    #[test]
+    fn physical_key_events_drive_navigation_across_layouts() {
+        let (mut list, _) = open_list(420.0, &["alpha", "beta", "gamma"]);
+        let step_mods = if cfg!(target_os = "macos") { Mods::CTRL } else { Mods::ALT };
+        let ctrl = if cfg!(target_os = "macos") { Mods::CTRL } else { Mods::CTRL | Mods::CMD };
+
+        let send_physical = |list: &mut Runtime<History>, code: PhysicalKeyCode, mods: Mods, event: KeyEvent, base: Option<char>| {
+            let press = PhysicalInput::Key {
+                key: code,
+                mods,
+                pressed: true,
+                repeat: false,
+                text: None,
+                consumed_mods: Mods::default(),
+            };
+            list.physical_key_input_with_modifier(press, Some(event), base, None);
+            list.frame(0.016);
+        };
+
+        // Matches Wayland's physical_key_input_with_modifier path, including non-ASCII layouts (Russian KeyN = 'т', KeyP = 'з').
+        send_physical(&mut list, PhysicalKeyCode::KeyN, step_mods, KeyEvent { key: Key::Text("т".into()), mods: step_mods }, Some('т'));
+        assert_eq!(list.state.picked, 1);
+        send_physical(&mut list, PhysicalKeyCode::KeyP, step_mods, KeyEvent { key: Key::Text("з".into()), mods: step_mods }, Some('з'));
+        assert_eq!(list.state.picked, 0);
+
+        send_physical(&mut list, PhysicalKeyCode::End, Mods::NONE, KeyEvent { key: Key::End, mods: Mods::NONE }, None);
+        assert_eq!(list.state.picked, 2);
+        send_physical(&mut list, PhysicalKeyCode::Home, Mods::NONE, KeyEvent { key: Key::Home, mods: Mods::NONE }, None);
+        assert_eq!(list.state.picked, 0);
+
+        list.paste("a");
+        list.frame(0.016);
+        send_physical(&mut list, PhysicalKeyCode::End, ctrl, KeyEvent { key: Key::End, mods: ctrl }, None);
+        assert_eq!(list.state.picked, 2);
+        send_physical(&mut list, PhysicalKeyCode::Home, ctrl, KeyEvent { key: Key::Home, mods: ctrl }, None);
+        assert_eq!(list.state.picked, 0);
     }
 }

@@ -36,6 +36,7 @@ use objc2_foundation::{NSArray, NSNotification, NSPoint, NSRect, NSSize, NSStrin
 
 use crate::color::{composite_over_srgb, parse_hex_color};
 use crate::inspect::{self, InspectRequest, PreviewBody, PreviewOverlay};
+use crate::nav::{ListMove, target_row};
 use crate::picker::{Page, Panel, PreviewRequest, Spot, ToTray, ToWindow};
 use crate::preview::Preview;
 use crate::settings::{Hotkey, Program, SIZE_MIN, Settings};
@@ -60,6 +61,7 @@ const KEY_W: u16 = 13;
 const KEY_P: u16 = 35;
 const KEY_RETURN: u16 = 36;
 const KEY_COMMA: u16 = 43;
+const KEY_N: u16 = 45;
 const KEY_TAB: u16 = 48;
 const KEY_SPACE: u16 = 49;
 const KEY_BACKSPACE: u16 = 51;
@@ -877,6 +879,21 @@ impl PickerState {
             self.scroll_y = (bottom - view_h).max(0.0);
         }
         self.clamp_scroll();
+    }
+
+    fn step(&mut self, mv: ListMove) -> bool {
+        let Some(next) = target_row(self.picked, self.row_count(), mv) else {
+            return false;
+        };
+        let prev_picked = self.picked;
+        let prev_scroll = self.scroll_y;
+        self.picked = next;
+        if next == 0 {
+            self.scroll_y = 0.0;
+        } else {
+            self.ensure_picked_visible();
+        }
+        self.picked != prev_picked || self.scroll_y != prev_scroll
     }
 
     fn first_visible_row(&self) -> usize {
@@ -1902,6 +1919,13 @@ impl Ui {
         tell(ToTray::Change { hashes: vec![change.0], change: change.1 });
     }
 
+    fn move_list(&self, mv: ListMove) {
+        let moved = self.state.borrow_mut().step(mv);
+        if moved {
+            self.redraw_list();
+        }
+    }
+
     fn handle_list_key(&self, event: &NSEvent) {
         if !self.state.borrow().open {
             return;
@@ -2120,6 +2144,13 @@ impl Ui {
             return;
         }
         if ctrl {
+            if !shift && !alt {
+                match code {
+                    KEY_N => self.move_list(ListMove::Next),
+                    KEY_P => self.move_list(ListMove::Prev),
+                    _ => {}
+                }
+            }
             return;
         }
 
@@ -2143,37 +2174,8 @@ impl Ui {
                     self.pick_chosen(shift);
                 }
             }
-            KEY_DOWN => {
-                let moved = {
-                    let mut s = self.state.borrow_mut();
-                    let count = s.row_count();
-                    if count > 0 && s.picked + 1 < count {
-                        s.picked += 1;
-                        s.ensure_picked_visible();
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if moved {
-                    self.redraw_list();
-                }
-            }
-            KEY_UP => {
-                let moved = {
-                    let mut s = self.state.borrow_mut();
-                    if s.picked > 0 {
-                        s.picked -= 1;
-                        s.ensure_picked_visible();
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if moved {
-                    self.redraw_list();
-                }
-            }
+            KEY_DOWN => self.move_list(ListMove::Next),
+            KEY_UP => self.move_list(ListMove::Prev),
             KEY_PAGE_DOWN => {
                 let moved = {
                     let mut s = self.state.borrow_mut();
@@ -2200,37 +2202,8 @@ impl Ui {
                 }
                 self.redraw_list();
             }
-            KEY_HOME => {
-                let moved = {
-                    let mut s = self.state.borrow_mut();
-                    if s.picked != 0 || s.scroll_y != 0.0 {
-                        s.picked = 0;
-                        s.scroll_y = 0.0;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if moved {
-                    self.redraw_list();
-                }
-            }
-            KEY_END => {
-                let moved = {
-                    let mut s = self.state.borrow_mut();
-                    let count = s.row_count();
-                    if count > 0 {
-                        s.picked = count - 1;
-                        s.ensure_picked_visible();
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if moved {
-                    self.redraw_list();
-                }
-            }
+            KEY_HOME => self.move_list(ListMove::First),
+            KEY_END => self.move_list(ListMove::Last),
             KEY_TAB => {
                 let changed = {
                     let mut s = self.state.borrow_mut();
