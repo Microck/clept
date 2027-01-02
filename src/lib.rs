@@ -11,6 +11,7 @@ mod tray;
 
 pub mod color;
 pub mod files;
+pub mod ignore;
 #[cfg(windows)]
 pub mod key;
 #[cfg(target_os = "macos")]

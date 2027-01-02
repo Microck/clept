@@ -935,7 +935,12 @@ mod tests {
     #[test]
     fn messages_survive_the_pipe() {
         let panel = Panel {
-            settings: Settings { ignored: vec![Program::parse("KeePass")], ..Settings::default() },
+            settings: Settings {
+                skip_secrets: true,
+                ignored: vec![Program::parse("KeePass")],
+                ignore_regex: vec![r"^OTP:\s*\d{6}$".into(), r"secret_[0-9]+".into()],
+                ..Settings::default()
+            },
             programs: ["Code: Visual Studio Code", "Mi banco"].map(Program::parse).into(),
             left_on_disk: 12,
             hotkey_taken: true,
@@ -976,7 +981,11 @@ mod tests {
             ToTray::Preview(request),
             ToTray::CancelPreviews(vec![request.hash, 7]),
             ToTray::OpenSettings,
-            ToTray::Settings(Settings::default()),
+            ToTray::Settings(Settings {
+                skip_secrets: true,
+                ignore_regex: vec![r"(?i)bearer\s+\S+".into()],
+                ..Settings::default()
+            }),
             ToTray::Recording(true),
             ToTray::Recording(false),
             ToTray::DeleteFromDisk,

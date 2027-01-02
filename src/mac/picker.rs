@@ -525,6 +525,7 @@ enum Setting {
     MemoryOnly,
     DeleteFromDisk,
     SkipPrivate,
+    SkipSecrets,
     IgnorePrograms,
     Program(usize),
     OpenFile,
@@ -546,6 +547,7 @@ impl Setting {
             Setting::AskDelete => Some(&mut settings.ask_delete),
             Setting::MemoryOnly => Some(&mut settings.memory_only),
             Setting::SkipPrivate => Some(&mut settings.skip_private),
+            Setting::SkipSecrets => Some(&mut settings.skip_secrets),
             Setting::IgnorePrograms => Some(&mut settings.ignore_programs),
             _ => None,
         }
@@ -1020,7 +1022,7 @@ impl PickerState {
         if self.panel.left_on_disk > 0 {
             all.push(DeleteFromDisk);
         }
-        all.extend([SkipPrivate, IgnorePrograms]);
+        all.extend([SkipPrivate, SkipSecrets, IgnorePrograms]);
         if self.panel.settings.ignore_programs {
             for i in 0..self.programs.len() {
                 all.push(Program(i));
@@ -2952,9 +2954,9 @@ fn settings_layout(state: &PickerState) -> Vec<(Setting, NSRect)> {
                     NSRect::new(NSPoint::new(left_x, SETTINGS_HEIGHT - 48.0), NSSize::new(col_w, 28.0)),
                 ));
             }
-            MemoryOnly | DeleteFromDisk | SkipPrivate | IgnorePrograms => {
+            MemoryOnly | DeleteFromDisk | SkipPrivate | SkipSecrets | IgnorePrograms => {
                 rows.push((setting, NSRect::new(NSPoint::new(right_x, ry), NSSize::new(col_w, 30.0))));
-                ry += 34.0;
+                ry += if setting == SkipSecrets { 68.0 } else { 34.0 };
             }
             Program(_) => {
                 let y = ry - state.settings_scroll;
@@ -3013,6 +3015,7 @@ fn draw_settings_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, dark: bool) {
                 format!("Delete {}", state.panel.left_on_disk),
             ),
             Setting::SkipPrivate => ("Skip private copies".into(), if s.skip_private { "On" } else { "Off" }.into()),
+            Setting::SkipSecrets => ("Skip secrets".into(), if s.skip_secrets { "On" } else { "Off" }.into()),
             Setting::IgnorePrograms => ("Ignore some programs".into(), if s.ignore_programs { "On" } else { "Off" }.into()),
             Setting::Program(i) => {
                 let p = &state.programs[i];
@@ -3054,6 +3057,30 @@ fn draw_settings_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, dark: bool) {
             val_color,
             false,
         );
+        if setting == Setting::SkipSecrets {
+            draw_ct_text(
+                cg,
+                "Skips API keys, tokens, and private keys.",
+                rect.origin.x + 8.0,
+                rect.origin.y + 30.0,
+                rect.size.width - 16.0,
+                16.0,
+                f.small,
+                &c.quiet_cg,
+                true,
+            );
+            draw_ct_text(
+                cg,
+                "Add ignore-regex lines in settings.txt.",
+                rect.origin.x + 8.0,
+                rect.origin.y + 46.0,
+                rect.size.width - 16.0,
+                16.0,
+                f.small,
+                &c.quiet_cg,
+                true,
+            );
+        }
     }
 }
 

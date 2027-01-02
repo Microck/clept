@@ -287,6 +287,68 @@ fn clearing_goes_on_past_a_file_that_will_not_go() {
 }
 
 #[test]
+fn clear_since_removes_only_recent_unpinned_clips_on_disk_and_in_memory() {
+    let dir = folder("clear-since");
+    let disk = Store::open(&dir, &SECRET).unwrap();
+    let memory = Store::memory();
+    for store in [&disk, &memory] {
+        // No-op on empty store.
+        store.clear_since(10_000).unwrap();
+        for (label, time) in [
+            ("old 1", 1_000),
+            ("old pinned", 2_000),
+            ("just before", 2_999),
+            ("at boundary", 3_000),
+            ("recent pinned", 4_000),
+            ("recent 1", 5_000),
+            ("recent 2", 6_000),
+        ] {
+            store.save(text(label), time, LIMITS).unwrap();
+        }
+        let index = Index::from_bytes(store.list().unwrap());
+        let hash = |label| index.hash(index.search(label)[0]);
+        store.change(&[hash("old pinned"), hash("recent pinned")], Change::Pin).unwrap();
+
+        let mut cursor = ListCursor::default();
+        assert!(cursor.refresh(store).unwrap().is_some());
+
+        // Cutoff after every clip is a no-op.
+        store.clear_since(9_000).unwrap();
+        assert_eq!(
+            previews(store, ""),
+            ["recent 2", "recent 1", "recent pinned", "at boundary", "just before", "old pinned", "old 1"]
+        );
+
+        // Removes boundary and newer unpinned clips while preserving pins and older clips.
+        store.clear_since(3_000).unwrap();
+        assert!(cursor.refresh(store).unwrap().is_some());
+        assert_eq!(previews(store, ""), ["recent pinned", "just before", "old pinned", "old 1"]);
+        assert_eq!(store.read(hash("at boundary")), Err(Error::Missing));
+        assert_eq!(store.read(hash("recent 1")), Err(Error::Missing));
+        assert_eq!(store.read(hash("recent 2")), Err(Error::Missing));
+        assert_eq!(store.read(hash("recent pinned")).unwrap(), text("recent pinned"));
+        assert_eq!(store.read(hash("just before")).unwrap(), text("just before"));
+    }
+    assert_eq!(std::fs::read_dir(dir.join("clips")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(dir.join("pins")).unwrap().count(), 2);
+    let reopened = Store::open(&dir, &SECRET).unwrap();
+    assert_eq!(previews(&reopened, ""), ["recent pinned", "just before", "old pinned", "old 1"]);
+
+    // Continues past a stuck file while still removing other recent clips.
+    reopened.save(text("stuck recent"), 7_000, LIMITS).unwrap();
+    reopened.save(text("removable recent"), 8_000, LIMITS).unwrap();
+    let stuck = dir.join("clips").join(format!("{:012x}.clip", 7_000));
+    std::fs::remove_file(&stuck).unwrap();
+    std::fs::create_dir_all(stuck.join("busy")).unwrap();
+    assert_eq!(reopened.clear_since(7_000), Err(Error::Io));
+    assert_eq!(previews(&reopened, ""), ["stuck recent", "recent pinned", "just before", "old pinned", "old 1"]);
+    std::fs::remove_dir_all(&stuck).unwrap();
+    reopened.clear_since(7_000).unwrap();
+    assert_eq!(previews(&reopened, ""), ["recent pinned", "just before", "old pinned", "old 1"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn files_on_disk_give_nothing_away() {
     let dir = folder("sealed");
     let store = Store::open(&dir, &SECRET).unwrap();

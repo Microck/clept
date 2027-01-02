@@ -29,6 +29,8 @@ pub struct Settings {
     pub size: (u16, u16),
     /// Leave out copies that their program marked as private.
     pub skip_private: bool,
+    /// Leave out text copies matching built-in high-confidence credential patterns.
+    pub skip_secrets: bool,
     /// Save nothing to disk.
     pub memory_only: bool,
     pub items: u64,
@@ -38,6 +40,8 @@ pub struct Settings {
     pub ignore_programs: bool,
     /// Programs whose copies are not kept.
     pub ignored: Vec<Program>,
+    /// User regular expressions whose matching text copies are not kept.
+    pub ignore_regex: Vec<String>,
 }
 
 /// Written as "ms-teams: Microsoft Teams", or as "slack" when it has no other name. No file on Windows
@@ -114,12 +118,14 @@ impl Default for Settings {
             ask_delete: true,
             size: (560, 420),
             skip_private: true,
+            skip_secrets: false,
             memory_only: false,
             items: 500,
             megabytes: 200,
             days: 30,
             ignore_programs: false,
             ignored: Vec::new(),
+            ignore_regex: Vec::new(),
         }
     }
 }
@@ -166,7 +172,7 @@ impl Settings {
             (size.0 >= SIZE_MIN.0 && size.1 >= SIZE_MIN.1).then_some(size)
         };
         let hotkey = value("hotkey")?;
-        Ok(Settings {
+        let mut settings = Settings {
             hotkey: Hotkey::parse(hotkey).ok_or(hotkey)?,
             paste: on(value("paste")?)?,
             at_cursor: on(value("at-cursor")?)?,
@@ -174,15 +180,35 @@ impl Settings {
             ask_delete: on(value("ask-delete")?)?,
             size: value("size").and_then(|value| size(value).ok_or(value))?,
             skip_private: on(value("skip-private")?)?,
+            skip_secrets: false,
             memory_only: on(value("memory-only")?)?,
             items: number(value("items")?)?,
             megabytes: number(value("megabytes")?)?,
             days: number(value("days")?)?,
             ignore_programs: on(value("ignore-programs")?)?,
-            ignored: lines
-                .map(|line| line.strip_prefix("ignore ").map(Program::parse).ok_or(line.to_owned()))
-                .collect::<Result<_, _>>()?,
-        })
+            ignored: Vec::new(),
+            ignore_regex: Vec::new(),
+        };
+        let mut saw_skip_secrets = false;
+        for line in lines {
+            if let Some(rest) = line.strip_prefix("ignore ") {
+                settings.ignored.push(Program::parse(rest));
+            } else if let Some(rest) = line.strip_prefix("skip-secrets ") {
+                if saw_skip_secrets {
+                    return Err(line.to_owned());
+                }
+                settings.skip_secrets = on(rest)?;
+                saw_skip_secrets = true;
+            } else if let Some(rest) = line.strip_prefix("ignore-regex ") {
+                if rest.is_empty() || crate::ignore::validate_regex(rest).is_err() {
+                    return Err(line.to_owned());
+                }
+                settings.ignore_regex.push(rest.to_owned());
+            } else {
+                return Err(line.to_owned());
+            }
+        }
+        Ok(settings)
     }
 
     /// Whether the user chose a program to be ignored, also while none is.
@@ -213,7 +239,9 @@ impl Display for Settings {
         writeln!(f, "memory-only {}", on(self.memory_only))?;
         writeln!(f, "items {}\nmegabytes {}\ndays {}", self.items, self.megabytes, self.days)?;
         writeln!(f, "ignore-programs {}", on(self.ignore_programs))?;
-        self.ignored.iter().try_for_each(|program| writeln!(f, "ignore {program}"))
+        writeln!(f, "skip-secrets {}", on(self.skip_secrets))?;
+        self.ignored.iter().try_for_each(|program| writeln!(f, "ignore {program}"))?;
+        self.ignore_regex.iter().try_for_each(|pattern| writeln!(f, "ignore-regex {pattern}"))
     }
 }
 
@@ -338,8 +366,10 @@ mod tests {
             ask_delete: false,
             size: (1280, 240),
             memory_only: true,
+            skip_secrets: true,
             ignore_programs: true,
             ignored: ["KeePass", "ms-teams: Microsoft Teams", "banco 2: Mi banco: 2"].map(Program::parse).into(),
+            ignore_regex: vec![r"^OTP:\s*\d{6}$".into(), r"(?i)secret%20token".into()],
             ..Settings::default()
         };
         settings.save(&file).unwrap();
@@ -364,10 +394,46 @@ mod tests {
             good.replace("560x420", "560x239"),
             good.replace("560x420", "560x-420"),
             good.replace("560x420", "560x70000"),
+            good.replace("skip-secrets off", "skip-secrets maybe"),
+            good.clone() + "skip-secrets on\n",
+            good.clone() + "skip-secrets\n",
+            good.clone() + "ignore-regex \n",
+            good.clone() + "ignore-regex\n",
+            good.clone() + "ignore-regex [unclosed\n",
             good + "something else\n",
         ] {
             assert!(Settings::parse(&bad).is_err(), "{bad}");
         }
+        // Existing 12-line settings.txt files (such as bench/windows/tools.json) remain valid.
+        let legacy_12 = format!(
+            concat!(
+                "hotkey {}\n",
+                "paste on\n",
+                "at-cursor on\n",
+                "stripes off\n",
+                "ask-delete on\n",
+                "size 560x420\n",
+                "skip-private on\n",
+                "memory-only off\n",
+                "items 500\n",
+                "megabytes 200\n",
+                "days 30\n",
+                "ignore-programs off\n",
+            ),
+            Hotkey::DEFAULT,
+        );
+        assert_eq!(Settings::parse(&legacy_12), Ok(Settings::default()));
+        // Optional trailing lines may appear in any order after the 12 required base lines.
+        let reordered = format!("{legacy_12}ignore KeePass\nignore-regex ^OTP:\\d+$\nskip-secrets on\n");
+        assert_eq!(
+            Settings::parse(&reordered),
+            Ok(Settings {
+                skip_secrets: true,
+                ignored: vec![Program::parse("KeePass")],
+                ignore_regex: vec![r"^OTP:\d+$".into()],
+                ..Settings::default()
+            }),
+        );
     }
 
     /// Cmd has on macOS the part that Ctrl has elsewhere.

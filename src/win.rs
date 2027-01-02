@@ -384,10 +384,11 @@ fn menu(hwnd: HWND) {
     const OPEN: i32 = 1;
     const PAUSE: i32 = 2;
     const SKIP: i32 = 3;
-    const CLEAR: i32 = 4;
-    const STARTUP: i32 = 5;
-    const QUIT: i32 = 6;
-    const SETTINGS: i32 = 7;
+    const CLEAR_RECENT: i32 = 4;
+    const CLEAR: i32 = 5;
+    const STARTUP: i32 = 6;
+    const QUIT: i32 = 7;
+    const SETTINGS: i32 = 8;
     let open = text16(&format!("&Open\t{}", settings().hotkey));
     let chosen = unsafe {
         let popup = CreatePopupMenu();
@@ -399,6 +400,7 @@ fn menu(hwnd: HWND) {
         AppendMenuW(popup, MF_SEPARATOR, 0, null());
         item(PAUSE, PAUSED.load(Relaxed), w!("&Pause"));
         item(SKIP, SKIP_NEXT.load(Relaxed), w!("&Ignore next copy"));
+        item(CLEAR_RECENT, false, w!("Clear &last 15 minutes..."));
         item(CLEAR, false, w!("&Clear history..."));
         AppendMenuW(popup, MF_SEPARATOR, 0, null());
         item(STARTUP, starts_with_windows(), w!("&Start with Windows"));
@@ -421,6 +423,7 @@ fn menu(hwnd: HWND) {
         SETTINGS => tray::show_settings(),
         PAUSE => drop(PAUSED.fetch_not(Relaxed)),
         SKIP => drop(SKIP_NEXT.fetch_not(Relaxed)),
+        CLEAR_RECENT => tray::clear_recent(),
         CLEAR => tray::clear(),
         STARTUP => toggle_startup(),
         QUIT => unsafe { PostQuitMessage(0) },

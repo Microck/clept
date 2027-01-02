@@ -67,7 +67,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-## bitflags 2.13.2
+## bitflags 2.13.2, regex-lite 0.1.9
 
 ```text
 Copyright (c) 2014 The Rust Project Developers

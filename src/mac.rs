@@ -398,6 +398,7 @@ define_class!(
             let title = if pause == Pause::Ending { "Resuming…" } else { "Pause" };
             self.add(menu, title, sel!(pause:), pause != Pause::Off);
             self.add(menu, "Ignore Next Copy", sel!(skip:), SKIP_NEXT.load(Relaxed));
+            self.add(menu, "Clear Last 15 Minutes…", sel!(clearRecent:), false);
             self.add(menu, "Clear History…", sel!(clear:), false);
             menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
             self.add(menu, "Open at Login", sel!(login:), opens_at_login());
@@ -420,6 +421,11 @@ define_class!(
         #[unsafe(method(skip:))]
         fn skip(&self, _sender: &NSObject) {
             SKIP_NEXT.fetch_not(Relaxed);
+        }
+
+        #[unsafe(method(clearRecent:))]
+        fn clear_recent(&self, _sender: &NSObject) {
+            tray::clear_recent();
         }
 
         #[unsafe(method(clear:))]

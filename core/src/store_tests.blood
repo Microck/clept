@@ -308,3 +308,38 @@ test "high timestamps round trip and u64 max does not trap" {
         assert after.is_none()
     }
 }
+
+test "clear_since removes only recent unpinned clips and keeps pins and older items" {
+    provide { std.sys.MemFs, Files.InMemFs } {
+        open()?
+        // No-op on an empty store.
+        clear_since(5000)?
+        assert shown(list()?) == ""
+
+        copy_text("old 1", 1000, ROOMY)?
+        copy_text("old pinned", 2000, ROOMY)?
+        copy_text("old 2", 2999, ROOMY)?
+        copy_text("boundary", 3000, ROOMY)?
+        copy_text("recent pinned", 4000, ROOMY)?
+        copy_text("recent 1", 5000, ROOMY)?
+        copy_text("recent pinned 2", 6000, ROOMY)?
+        copy_text("recent 2", 7000, ROOMY)?
+        change([hash_of("old pinned"), hash_of("recent pinned"), hash_of("recent pinned 2")], .Pin)?
+
+        // Cutoff past everything leaves the store unchanged.
+        let before = list()?
+        clear_since(9000)?
+        assert std.slice.eq(list()?, before)
+
+        // Cutoff at 3000 removes boundary, recent 1, and recent 2 while preserving pins and older rows.
+        clear_since(3000)?
+        assert shown(list()?) == "*recent pinned 2|*recent pinned|old 2|*old pinned|old 1"
+        assert names("clips").len() == 2
+        assert names("pins").len() == 3
+
+        // Running again with the same cutoff is a no-op because only pinned recent clips remain.
+        let after = list()?
+        clear_since(3000)?
+        assert std.slice.eq(list()?, after)
+    }
+}

@@ -38,6 +38,7 @@ pub enum Wish {
     Open,
     Pause,
     SkipNext,
+    ClearRecent,
     Clear,
     SignIn,
     Settings,
@@ -45,17 +46,18 @@ pub enum Wish {
 }
 
 /// The menu in its order, with the number of each item. The letter after _ picks it from the keyboard.
-const ITEMS: [(i32, Wish, &str); 7] = [
+const ITEMS: [(i32, Wish, &str); 8] = [
     (1, Wish::Open, "_Open"),
     (3, Wish::Pause, "_Pause"),
     (4, Wish::SkipNext, "_Ignore next copy"),
-    (5, Wish::Clear, "_Clear history..."),
-    (7, Wish::SignIn, "_Start at sign-in"),
-    (8, Wish::Settings, "S_ettings..."),
-    (9, Wish::Quit, "_Quit"),
+    (5, Wish::ClearRecent, "Clear _last 15 minutes..."),
+    (6, Wish::Clear, "_Clear history..."),
+    (8, Wish::SignIn, "_Start at sign-in"),
+    (9, Wish::Settings, "S_ettings..."),
+    (10, Wish::Quit, "_Quit"),
 ];
-const SEPARATORS: [i32; 2] = [2, 6];
-const ITEMS_MAX: i32 = 9;
+const SEPARATORS: [i32; 2] = [2, 7];
+const ITEMS_MAX: i32 = 10;
 
 /// What the tray's own part answers.
 #[derive(Clone, Copy)]

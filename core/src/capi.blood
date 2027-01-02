@@ -144,6 +144,11 @@ pub fn c_clear(files: u64) -> i64 {
     provide { Host, Files.Rust(files) } { edit([], .Clear) }
 }
 
+@export("clept_clear_since")
+pub fn c_clear_since(files: u64, since_ms: u64) -> i64 {
+    provide { Host, Files.Rust(files) } { edit([], .ClearSince(since_ms)) }
+}
+
 fn edit(hashes: [u64], what: Change) -> i64 needs { Files } {
     try {
         change(hashes, what)?
