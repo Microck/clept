@@ -385,6 +385,7 @@ struct PreRenderedFrame {
     scale_bits: u32,
     dark: bool,
     stripes: bool,
+    pins_on_top: bool,
     count: usize,
     first_hash: u64,
 }
@@ -590,6 +591,7 @@ enum Setting {
     AtCursor,
     Paste,
     Stripes,
+    PinsOnTop,
     AskDelete,
     ResetSize,
     Items,
@@ -617,6 +619,7 @@ impl Setting {
             Setting::AtCursor => Some(&mut settings.at_cursor),
             Setting::Paste => Some(&mut settings.paste),
             Setting::Stripes => Some(&mut settings.stripes),
+            Setting::PinsOnTop => Some(&mut settings.pins_on_top),
             Setting::AskDelete => Some(&mut settings.ask_delete),
             Setting::MemoryOnly => Some(&mut settings.memory_only),
             Setting::SkipPrivate => Some(&mut settings.skip_private),
@@ -749,6 +752,7 @@ struct CleanSurface {
     dark: bool,
     found_version: u64,
     stripes: bool,
+    pins_on_top: bool,
     ages: Vec<u64>,
 }
 
@@ -898,26 +902,7 @@ impl PickerState {
         self.clean_surface = None;
     }
 
-    fn replace_list(&mut self, mut index: Index) {
-        let previewed = match &self.over {
-            Some(Over::Preview(preview)) => Some(preview.overlay.hash),
-            _ => None,
-        };
-        let highlighted = previewed.or_else(|| {
-            (self.open && self.picked > 0 && self.picked < self.row_count()).then(|| self.hash(self.picked))
-        });
-        if !self.removing.is_empty() {
-            let mut removing = self.removing.clone();
-            removing.sort_unstable();
-            index.retain(|hash| removing.binary_search(&hash).is_err());
-        }
-        index.filter(&self.query.text);
-        self.index = index;
-        self.found_version += 1;
-        if !self.marked.is_empty() {
-            let all = self.index.search("");
-            self.marked.retain(|hash| all.iter().any(|&at| self.index.hash(at) == *hash));
-        }
+    fn restore_highlight(&mut self, highlighted: Option<u64>) {
         self.rebuild_row_tops();
         let count = self.row_count();
         if !self.open {
@@ -926,16 +911,54 @@ impl PickerState {
         } else if let Some(hash) = highlighted {
             if let Some(pos) = (0..count).find(|&i| self.hash(i) == hash) {
                 self.picked = pos;
-                self.ensure_picked_visible();
             } else {
                 self.picked = self.picked.min(count.saturating_sub(1));
-                self.ensure_picked_visible();
             }
+            self.ensure_picked_visible();
         } else {
             self.picked = 0;
             self.scroll_y = 0.0;
         }
+    }
+
+    fn tracked_highlight(&self) -> Option<u64> {
+        match &self.over {
+            Some(Over::Preview(preview)) => Some(preview.overlay.hash),
+            _ => (self.open && self.picked > 0 && self.picked < self.row_count()).then(|| self.hash(self.picked)),
+        }
+    }
+
+    fn replace_list(&mut self, mut index: Index) {
+        let highlighted = self.tracked_highlight();
+        if !self.removing.is_empty() {
+            let mut removing = self.removing.clone();
+            removing.sort_unstable();
+            index.retain(|hash| removing.binary_search(&hash).is_err());
+        }
+        index.set_pins_on_top(self.panel.settings.pins_on_top);
+        index.filter(&self.query.text);
+        self.index = index;
+        self.found_version += 1;
+        if !self.marked.is_empty() {
+            let all = self.index.search("");
+            self.marked.retain(|hash| all.iter().any(|&at| self.index.hash(at) == *hash));
+        }
+        self.restore_highlight(highlighted);
         self.clean_surface = None;
+    }
+
+    fn apply_pins_on_top(&mut self) {
+        let pins_on_top = self.panel.settings.pins_on_top;
+        if self.index.pins_on_top() == pins_on_top {
+            return;
+        }
+        self.clean_surface = None;
+        let highlighted = self.tracked_highlight();
+        if !self.index.set_pins_on_top(pins_on_top) {
+            return;
+        }
+        self.found_version += 1;
+        self.restore_highlight(highlighted);
     }
 
     fn preview_request(&self, hash: u64, time: u64, pinned: bool, scale: f32) -> PreviewRequest {
@@ -1044,6 +1067,7 @@ impl PickerState {
             dark,
             found_version: self.found_version,
             stripes: self.panel.settings.stripes,
+            pins_on_top: self.panel.settings.pins_on_top,
             ages: self.first_page_ages(now_ms()),
         });
     }
@@ -1060,6 +1084,7 @@ impl PickerState {
             || self.over.is_some()
             || clean.found_version != self.found_version
             || clean.stripes != self.panel.settings.stripes
+            || clean.pins_on_top != self.panel.settings.pins_on_top
             || clean.dark != dark
             || clean.scale_bits != scale.to_bits()
             || (clean.frame.size.width - target.size.width).abs() > 0.5
@@ -1089,7 +1114,7 @@ impl PickerState {
                 all.push(ResetHotkey);
             }
         }
-        all.extend([AtCursor, Paste, Stripes, AskDelete]);
+        all.extend([AtCursor, Paste, Stripes, PinsOnTop, AskDelete]);
         if self.panel.settings.size != Settings::default().size {
             all.push(ResetSize);
         }
@@ -1128,6 +1153,7 @@ impl PickerState {
             match setting {
                 Setting::AskDelete => self.pause = DeletePause::default(),
                 Setting::IgnorePrograms => self.order_programs(),
+                Setting::PinsOnTop => self.apply_pins_on_top(),
                 _ => {}
             }
         } else if let Some((value, choices)) = setting.limit(settings) {
@@ -1568,6 +1594,7 @@ impl Ui {
                 && frame.scale_bits == scale.to_bits()
                 && frame.dark == dark
                 && frame.stripes == s.panel.settings.stripes
+                && frame.pins_on_top == s.panel.settings.pins_on_top
                 && frame.count == count
                 && frame.first_hash == first_hash
                 && s.query.text.is_empty()
@@ -1733,6 +1760,7 @@ impl Ui {
                     let mut s = self.state.borrow_mut();
                     s.size = (f64::from(panel.settings.size.0), f64::from(panel.settings.size.1));
                     s.panel = panel;
+                    s.apply_pins_on_top();
                     s.order_programs();
                     s.clean_surface = None;
                 }
@@ -2476,7 +2504,10 @@ impl Ui {
         };
         match action {
             SettingsAction::None => {}
-            SettingsAction::Redraw => self.redraw_settings(),
+            SettingsAction::Redraw => {
+                self.redraw_list();
+                self.redraw_settings();
+            }
             SettingsAction::Close => self.hide_settings(),
         }
     }
@@ -2505,6 +2536,7 @@ impl Ui {
             }
         };
         if hit {
+            self.redraw_list();
             self.redraw_settings();
         }
     }
@@ -3074,7 +3106,8 @@ fn render_initial_frame(
         return None;
     }
 
-    let index = Index::from_bytes(list_bytes);
+    let mut index = Index::from_bytes(list_bytes);
+    index.set_pins_on_top(settings.pins_on_top);
     let count = index.matches().len();
     let first_hash = if count > 0 { index.hash(index.matches()[0]) } else { 0 };
     let theme = Theme::new(dark);
@@ -3149,6 +3182,7 @@ fn render_initial_frame(
         scale_bits: scale.to_bits(),
         dark,
         stripes: settings.stripes,
+        pins_on_top: settings.pins_on_top,
         count,
         first_hash,
     })
@@ -3408,7 +3442,7 @@ fn settings_layout(state: &PickerState) -> Vec<(Setting, NSRect)> {
     let mut ry = 44.0;
     for setting in state.all_settings() {
         match setting {
-            Hotkey | ResetHotkey | AtCursor | Paste | Stripes | AskDelete | ResetSize | Items
+            Hotkey | ResetHotkey | AtCursor | Paste | Stripes | PinsOnTop | AskDelete | ResetSize | Items
             | Megabytes | Days => {
                 rows.push((setting, NSRect::new(NSPoint::new(left_x, ly), NSSize::new(col_w, 30.0))));
                 ly += 34.0;
@@ -3469,6 +3503,7 @@ fn draw_settings_into(ui: &Ui, cg: &CGContext, w: f64, h: f64, dark: bool) {
             Setting::AtCursor => ("Open where you type".into(), if s.at_cursor { "On" } else { "Off" }.into()),
             Setting::Paste => ("Paste on Return".into(), if s.paste { "On" } else { "Off" }.into()),
             Setting::Stripes => ("Striped rows".into(), if s.stripes { "On" } else { "Off" }.into()),
+            Setting::PinsOnTop => ("Pins on top".into(), if s.pins_on_top { "On" } else { "Off" }.into()),
             Setting::AskDelete => ("Ask before deleting".into(), if s.ask_delete { "On" } else { "Off" }.into()),
             Setting::ResetSize => ("Reset window size".into(), format!("{} × {}", s.size.0, s.size.1)),
             Setting::Items => ("Items".into(), format!("{}", s.items)),

@@ -429,8 +429,8 @@ fn load_window(picker: &mut Picker) -> Result<u32, std::io::Error> {
     Ok(process)
 }
 
-fn preload_first_page_previews(connection: u64, index_bytes: &[u8], size: (u16, u16)) {
-    let images = Index::first_page_images(index_bytes, f32::from(size.1));
+fn preload_first_page_previews(connection: u64, index_bytes: &[u8], size: (u16, u16), pins_on_top: bool) {
+    let images = Index::first_page_images(index_bytes, f32::from(size.1), pins_on_top);
     if images.is_empty() {
         return;
     }
@@ -466,11 +466,12 @@ pub fn show(page: impl FnOnce(u32) -> Page) {
         let page = page(process);
         if is_new {
             let full = picker.take_list_update(&store()).unwrap_or_default();
+            let current = settings();
             if matches!(page, Page::List { .. }) && let Some(connection) = picker.connection() {
-                preload_first_page_previews(connection, &full, settings().size);
+                preload_first_page_previews(connection, &full, current.size, current.pins_on_top);
             }
             if matches!(page, Page::List { .. })
-                && let Some(prefix) = Index::prefix_bytes(&full, PREFIX_ROWS)
+                && let Some(prefix) = Index::prefix_bytes(&full, PREFIX_ROWS, current.pins_on_top)
                 && let Some(connection) = picker.connection()
             {
                 picker.send(ToWindow::ListPrefix(prefix)).inspect_err(|_| picker.reset_list())?;

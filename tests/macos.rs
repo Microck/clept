@@ -708,7 +708,8 @@ fn search_after_a_pause_picks_the_filtered_row() {
 ///
 /// A copy alone sends nothing to an open list on macOS, but a pin does. So no answer depends on how long anything takes.
 fn pick_from_an_open_list(down: bool, copy: bool) -> [String; 4] {
-    let run = Running::start(Some(Settings { paste: false, at_cursor: false, ..Settings::default() }));
+    // Disable pins-on-top so highlighted()'s Cmd+P probe does not move the probed row to index 0.
+    let run = Running::start(Some(Settings { paste: false, at_cursor: false, pins_on_top: false, ..Settings::default() }));
     run.copy_text("old");
     run.newest(1);
     run.copy_text("recent");
