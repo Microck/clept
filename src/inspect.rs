@@ -385,68 +385,6 @@ pub fn truncation_note(content: &InspectedContent) -> Option<String> {
     }
 }
 
-/// Wraps newline-separated text into display lines of at most `max_cols` visual columns,
-/// preferring whitespace boundaries and falling back to character boundaries for long tokens.
-/// Used by the macOS CoreText overlay to paint only visible viewport lines.
-pub fn wrap_lines(text: &str, max_cols: usize) -> Vec<&str> {
-    let max_cols = max_cols.max(8);
-    let mut lines = Vec::new();
-    for raw_line in text.split('\n') {
-        if raw_line.is_empty() {
-            lines.push("");
-            continue;
-        }
-        let mut rest = raw_line;
-        while !rest.is_empty() {
-            let mut cols = 0usize;
-            let mut split_at = rest.len();
-            let mut last_space = None;
-            for (idx, ch) in rest.char_indices() {
-                let w = char_cols(ch);
-                if cols + w > max_cols && idx > 0 {
-                    split_at = idx;
-                    break;
-                }
-                cols += w;
-                if ch.is_whitespace() {
-                    last_space = Some((idx, idx + ch.len_utf8()));
-                }
-            }
-            if split_at == rest.len() {
-                lines.push(rest);
-                break;
-            }
-            if let Some((space_start, space_end)) = last_space
-                && space_start > 0
-            {
-                lines.push(&rest[..space_start]);
-                rest = &rest[space_end..];
-            } else {
-                lines.push(&rest[..split_at]);
-                rest = &rest[split_at..];
-            }
-        }
-    }
-    lines
-}
-
-fn char_cols(ch: char) -> usize {
-    match ch {
-        '\t' => 4,
-        // Wide CJK, Hangul, fullwidth forms, and common emoji blocks occupy ~2 Latin columns.
-        '\u{1100}'..='\u{115F}'
-        | '\u{2E80}'..='\u{A4CF}'
-        | '\u{AC00}'..='\u{D7A3}'
-        | '\u{F900}'..='\u{FAFF}'
-        | '\u{FE10}'..='\u{FE6F}'
-        | '\u{FF01}'..='\u{FF60}'
-        | '\u{FFE0}'..='\u{FFE6}'
-        | '\u{1F300}'..='\u{1FAFF}'
-        | '\u{20000}'..='\u{3FFFF}' => 2,
-        _ => 1,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn geometry_and_line_wrapping_handle_edge_cases() {
+    fn geometry_and_formatting_handle_edge_cases() {
         assert_eq!(overlay_size((560.0, 420.0)), (520.0, 380.0));
         assert_eq!(overlay_size((360.0, 240.0)), (320.0, 200.0));
         assert_eq!(overlay_size((1200.0, 900.0)), (760.0, 620.0));
@@ -681,9 +619,6 @@ mod tests {
         assert_eq!(fit_within((32, 32), 1.0, (488.0, 284.0)), (32.0, 32.0));
         assert_eq!(fit_within((1000, 500), 1.0, (400.0, 300.0)), (400.0, 200.0));
 
-        assert_eq!(wrap_lines("short line\n\nhello world again", 12), vec!["short line", "", "hello world", "again"]);
-        assert_eq!(wrap_lines("supercalifragilistic", 10), vec!["supercalif", "ragilistic"]);
-        assert_eq!(wrap_lines("日本語テスト文字列", 10), vec!["日本語テス", "ト文字列"]);
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(64 * 1024), "64 KB");

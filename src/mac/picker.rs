@@ -109,6 +109,17 @@ unsafe extern "C" {
         descent: *mut f64,
         leading: *mut f64,
     ) -> f64;
+    fn CTTypesetterCreateWithAttributedString(string: *const c_void) -> *const c_void;
+    fn CTTypesetterSuggestLineBreak(
+        typesetter: *const c_void,
+        start_index: isize,
+        width: f64,
+    ) -> isize;
+    fn CTTypesetterSuggestClusterBreak(
+        typesetter: *const c_void,
+        start_index: isize,
+        width: f64,
+    ) -> isize;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -452,11 +463,42 @@ const PREVIEW_LINE_HEIGHT: f64 = 18.0;
 struct MacPreview {
     overlay: PreviewOverlay<(CFRetained<CGImage>, (u32, u32))>,
     scroll_y: f64,
+    lines: Vec<std::ops::Range<usize>>,
+    layout_width: f64,
 }
 
 impl MacPreview {
     fn loading(hash: u64, kind: Kind) -> Self {
-        Self { overlay: PreviewOverlay::loading(hash, kind), scroll_y: 0.0 }
+        Self {
+            overlay: PreviewOverlay::loading(hash, kind),
+            scroll_y: 0.0,
+            lines: Vec::new(),
+            layout_width: 0.0,
+        }
+    }
+
+    fn ensure_lines(&mut self, font: *const c_void, max_w: f64) {
+        let PreviewBody::Text { content, .. } = &self.overlay.body else {
+            self.lines.clear();
+            self.layout_width = 0.0;
+            return;
+        };
+        if self.layout_width > 0.0 && (self.layout_width - max_w).abs() <= 0.5 {
+            return;
+        }
+        self.lines = wrap_ct_lines(content, font, max_w);
+        self.layout_width = max_w;
+    }
+
+    fn max_scroll(&self, card_h: f64) -> f64 {
+        let PreviewBody::Text { truncation_note, .. } = &self.overlay.body else {
+            return 0.0;
+        };
+        let mut total_lines = self.lines.len();
+        if truncation_note.is_some() {
+            total_lines += 2;
+        }
+        (total_lines as f64 * PREVIEW_LINE_HEIGHT - preview_body_height(card_h)).max(0.0)
     }
 }
 
@@ -476,25 +518,13 @@ fn preview_card_rect(w: f64, h: f64) -> (f64, f64, f64, f64) {
     (((w - card_w) / 2.0).floor(), ((h - card_h) / 2.0).floor(), card_w, card_h)
 }
 
-fn preview_max_cols(card_w: f64) -> usize {
-    ((card_w - 40.0).max(80.0) / 7.2).floor().max(8.0) as usize
+fn preview_text_width(card_w: f64) -> f64 {
+    (card_w - 40.0).max(40.0)
 }
 
 fn preview_body_height(card_h: f64) -> f64 {
     // Header (40) + dividers (2) + footer (30) + top/bottom body padding (16).
     (card_h - 88.0).max(40.0)
-}
-
-fn preview_max_scroll(preview: &MacPreview, w: f64, h: f64) -> f64 {
-    let (_, _, card_w, card_h) = preview_card_rect(w, h);
-    let PreviewBody::Text { content, truncation_note, .. } = &preview.overlay.body else {
-        return 0.0;
-    };
-    let mut total_lines = inspect::wrap_lines(content, preview_max_cols(card_w)).len();
-    if truncation_note.is_some() {
-        total_lines += 2;
-    }
-    (total_lines as f64 * PREVIEW_LINE_HEIGHT - preview_body_height(card_h)).max(0.0)
 }
 
 #[derive(Default)]
@@ -869,11 +899,13 @@ impl PickerState {
     }
 
     fn replace_list(&mut self, mut index: Index) {
-        let highlighted = if self.open && self.picked > 0 && self.picked < self.row_count() {
-            Some(self.hash(self.picked))
-        } else {
-            None
+        let previewed = match &self.over {
+            Some(Over::Preview(preview)) => Some(preview.overlay.hash),
+            _ => None,
         };
+        let highlighted = previewed.or_else(|| {
+            (self.open && self.picked > 0 && self.picked < self.row_count()).then(|| self.hash(self.picked))
+        });
         if !self.removing.is_empty() {
             let mut removing = self.removing.clone();
             removing.sort_unstable();
@@ -1570,6 +1602,13 @@ impl Ui {
     }
 
     fn paint_list_layer(&self, w: f64, h: f64, scale: f32, dark: bool) {
+        {
+            let mut s = self.state.borrow_mut();
+            if let Some(Over::Preview(preview)) = &mut s.over {
+                let (_, _, card_w, _) = preview_card_rect(w, h);
+                preview.ensure_lines(self.fonts.small, preview_text_width(card_w));
+            }
+        }
         let Some(space) = &self.color_space else { return };
         let scale_f = f64::from(scale.max(1.0));
         render_into_layer(&self.list_view, space, w, h, scale_f, |cg| {
@@ -1678,6 +1717,8 @@ impl Ui {
                     {
                         preview.overlay.apply(inspected.content, make_cg_image);
                         preview.scroll_y = 0.0;
+                        preview.lines.clear();
+                        preview.layout_width = 0.0;
                         true
                     } else {
                         false
@@ -1925,9 +1966,10 @@ impl Ui {
                         }
                         KEY_PAGE_DOWN | KEY_PAGE_UP => {
                             let (w, h) = s.size;
-                            let (_, _, _, card_h) = preview_card_rect(w, h);
+                            let (_, _, card_w, card_h) = preview_card_rect(w, h);
+                            preview.ensure_lines(self.fonts.small, preview_text_width(card_w));
                             let step = (preview_body_height(card_h) * 0.85).max(PREVIEW_LINE_HEIGHT);
-                            let max_s = preview_max_scroll(&preview, w, h);
+                            let max_s = preview.max_scroll(card_h);
                             let delta = if code == KEY_PAGE_DOWN { step } else { -step };
                             preview.scroll_y = (preview.scroll_y + delta).clamp(0.0, max_s);
                             s.over = Some(Over::Preview(preview));
@@ -2328,7 +2370,9 @@ impl Ui {
             if !s.open {
                 false
             } else if let Some(Over::Preview(preview)) = &mut s.over {
-                let max_s = preview_max_scroll(preview, w, h);
+                let (_, _, card_w, card_h) = preview_card_rect(w, h);
+                preview.ensure_lines(self.fonts.small, preview_text_width(card_w));
+                let max_s = preview.max_scroll(card_h);
                 let next = (preview.scroll_y - delta_y).clamp(0.0, max_s);
                 let moved = (next - preview.scroll_y).abs() > 0.01;
                 preview.scroll_y = next;
@@ -2595,6 +2639,131 @@ fn make_ct_attrs(font: *const c_void, color: &CfColor) -> *const c_void {
             &raw const kCFTypeDictionaryValueCallBacks,
         )
     }
+}
+
+fn make_ct_font_attrs(font: *const c_void) -> *const c_void {
+    unsafe {
+        let keys = [kCTFontAttributeName];
+        let vals = [font];
+        CFDictionaryCreate(
+            null(),
+            keys.as_ptr(),
+            vals.as_ptr(),
+            1,
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
+        )
+    }
+}
+
+/// Width-aware CoreText line breaking using the actual preview font metrics.
+/// Prefers word breaks that fit `max_w`, falling back to grapheme-cluster breaks for long
+/// unbreakable tokens so wide characters are never truncated off the right edge.
+fn wrap_ct_lines(text: &str, font: *const c_void, max_w: f64) -> Vec<std::ops::Range<usize>> {
+    let max_w = max_w.max(24.0);
+    let mut lines = Vec::new();
+    let attrs = make_ct_font_attrs(font);
+    if attrs.is_null() {
+        let mut start = 0usize;
+        for para in text.split('\n') {
+            lines.push(start..start + para.len());
+            start = (start + para.len() + 1).min(text.len());
+        }
+        return lines;
+    }
+
+    let mut para_start = 0usize;
+    for para in text.split('\n') {
+        let para_end = para_start + para.len();
+        if para.is_empty() {
+            lines.push(para_start..para_start);
+            para_start = (para_end + 1).min(text.len());
+            continue;
+        }
+
+        let mut u16_to_byte = Vec::with_capacity(para.len() + 1);
+        for (byte_idx, ch) in para.char_indices() {
+            for _ in 0..ch.len_utf16() {
+                u16_to_byte.push(byte_idx);
+            }
+        }
+        u16_to_byte.push(para.len());
+        let total_u16 = (u16_to_byte.len() - 1) as isize;
+
+        unsafe {
+            let cf_str = CFStringCreateWithBytes(
+                null(),
+                para.as_ptr(),
+                para.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            );
+            if cf_str.is_null() {
+                lines.push(para_start..para_end);
+                para_start = (para_end + 1).min(text.len());
+                continue;
+            }
+            let attr = CFAttributedStringCreate(null(), cf_str, attrs);
+            CFRelease(cf_str);
+            if attr.is_null() {
+                lines.push(para_start..para_end);
+                para_start = (para_end + 1).min(text.len());
+                continue;
+            }
+            let typesetter = CTTypesetterCreateWithAttributedString(attr);
+            CFRelease(attr);
+            if typesetter.is_null() {
+                lines.push(para_start..para_end);
+                para_start = (para_end + 1).min(text.len());
+                continue;
+            }
+
+            let mut u16_pos: isize = 0;
+            while u16_pos < total_u16 {
+                let line_count = CTTypesetterSuggestLineBreak(typesetter, u16_pos, max_w);
+                let cluster_count = CTTypesetterSuggestClusterBreak(typesetter, u16_pos, max_w);
+                let use_line = line_count > 0
+                    && (cluster_count <= 0
+                        || line_count <= cluster_count
+                        || {
+                            let c_end = u16_to_byte[u16_pos.saturating_add(cluster_count).min(total_u16) as usize];
+                            let l_end = u16_to_byte[u16_pos.saturating_add(line_count).min(total_u16) as usize];
+                            para[c_end..l_end].chars().all(char::is_whitespace)
+                        });
+                let count = if use_line {
+                    line_count
+                } else if cluster_count > 0 {
+                    cluster_count
+                } else {
+                    1
+                };
+
+                let start_byte = u16_to_byte[u16_pos as usize];
+                let mut next_u16 = u16_pos.saturating_add(count).min(total_u16);
+                while (next_u16 as usize) < u16_to_byte.len() - 1
+                    && u16_to_byte[next_u16 as usize] == u16_to_byte[(next_u16 - 1) as usize]
+                {
+                    next_u16 += 1;
+                }
+                let mut end_byte = u16_to_byte[next_u16 as usize];
+                if end_byte <= start_byte {
+                    let step = para[start_byte..].chars().next().map_or(1, char::len_utf8);
+                    end_byte = (start_byte + step).min(para.len());
+                    while (next_u16 as usize) < u16_to_byte.len() - 1
+                        && u16_to_byte[next_u16 as usize] < end_byte
+                    {
+                        next_u16 += 1;
+                    }
+                }
+                lines.push((para_start + start_byte)..(para_start + end_byte));
+                u16_pos = next_u16;
+            }
+            CFRelease(typesetter);
+        }
+        para_start = (para_end + 1).min(text.len());
+    }
+    unsafe { CFRelease(attrs) };
+    lines
 }
 
 fn make_ct_line(text: &str, attrs: *const c_void) -> *const c_void {
@@ -3167,7 +3336,7 @@ fn draw_preview_overlay(
         PreviewBody::Missing => draw_status("This item is no longer in the history."),
         PreviewBody::Image { image: None, .. } => draw_status("Preview unavailable"),
         PreviewBody::Text { content, truncation_note, .. } => {
-            let lines = inspect::wrap_lines(content, preview_max_cols(card_w));
+            let lines = &preview.lines;
             let inner_top = body_top + 8.0;
             let inner_h = preview_body_height(card_h);
             let total_lines = lines.len() + if truncation_note.is_some() { 2 } else { 0 };
@@ -3175,12 +3344,14 @@ fn draw_preview_overlay(
             let scroll = preview.scroll_y.clamp(0.0, (total_h - inner_h).max(0.0));
             let first = (scroll / PREVIEW_LINE_HEIGHT).floor().max(0.0) as usize;
             let visible = (inner_h / PREVIEW_LINE_HEIGHT).ceil().max(1.0) as usize + 2;
-            let text_w = (card_w - 40.0).max(40.0);
+            let text_w = preview_text_width(card_w);
 
-            for (idx, line) in lines.iter().enumerate().take((first + visible).min(lines.len())).skip(first) {
-                if !line.is_empty() {
+            for (idx, range) in lines.iter().enumerate().take((first + visible).min(lines.len())).skip(first) {
+                if let Some(line) = content.get(range.clone())
+                    && !line.is_empty()
+                {
                     let ly = inner_top + idx as f64 * PREVIEW_LINE_HEIGHT - scroll;
-                    draw_ct_text(cg, line, cx + 16.0, ly, text_w, PREVIEW_LINE_HEIGHT, f.small, &c.text_cg, true);
+                    draw_ct_text(cg, line, cx + 16.0, ly, text_w, PREVIEW_LINE_HEIGHT, f.small, &c.text_cg, false);
                 }
             }
             if let Some(note) = truncation_note {

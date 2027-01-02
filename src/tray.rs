@@ -590,12 +590,14 @@ fn make_previews() {
                 let inspected = inspect::inspect_store(&store(), request, || {
                     lock(&PREVIEWS).inspect != Some(request)
                 });
-                if let Some(inspected) = inspected
-                    && let Some(connection) = lock(&PREVIEWS).finish_inspect(request)
-                {
-                    let mut picker = lock(&PICKER);
-                    if picker.connection() == Some(connection) {
-                        picker.send(ToWindow::Inspected(inspected)).ok();
+                if let Some(inspected) = inspected {
+                    // Drop the PREVIEWS guard before locking PICKER to match show()'s PICKER -> PREVIEWS order.
+                    let connection = lock(&PREVIEWS).finish_inspect(request);
+                    if let Some(connection) = connection {
+                        let mut picker = lock(&PICKER);
+                        if picker.connection() == Some(connection) {
+                            picker.send(ToWindow::Inspected(inspected)).ok();
+                        }
                     }
                 }
             }
@@ -611,13 +613,17 @@ fn make_previews() {
                     .ok()
                     .flatten();
                 // An identical request may have arrived after we stopped decoding the old one.
-                if !cancelled && let Some(preloaded) = lock(&PREVIEWS).finish(request) {
-                    let message = if preloaded {
-                        ToWindow::PreloadPreview { request, preview }
-                    } else {
-                        ToWindow::Preview { request, preview }
-                    };
-                    lock(&PICKER).send(message).ok();
+                if !cancelled {
+                    // Drop the PREVIEWS guard before locking PICKER to match show()'s PICKER -> PREVIEWS order.
+                    let preloaded = lock(&PREVIEWS).finish(request);
+                    if let Some(preloaded) = preloaded {
+                        let message = if preloaded {
+                            ToWindow::PreloadPreview { request, preview }
+                        } else {
+                            ToWindow::Preview { request, preview }
+                        };
+                        lock(&PICKER).send(message).ok();
+                    }
                 }
             }
         }

@@ -375,8 +375,13 @@ impl History {
                 // The tray is done with these. One that is still in the list could not be deleted.
                 self.removing.drain(..removed);
                 // Clips can arrive above the highlighted one while the user looks at it. Keep it
-                // highlighted, except on the first row, where the newest clip is the choice.
-                let clip = (self.open && self.picked > 0).then(|| self.hash(self.picked));
+                // highlighted, except on the first row (unless the preview overlay is inspecting
+                // it), where the newest clip is the choice.
+                let previewed = match &self.over {
+                    Some(Over::Preview(overlay)) => Some(overlay.hash),
+                    _ => None,
+                };
+                let clip = previewed.or_else(|| (self.open && self.picked > 0).then(|| self.hash(self.picked)));
                 let (old, picked) = (std::mem::take(&mut self.index), self.picked);
                 self.replace_list(Index::from_bytes(index));
                 let row = clip.and_then(|clip| (0..self.index.matches().len()).find(|&at| self.hash(at) == clip));
@@ -3832,5 +3837,39 @@ mod tests {
         // Reply arriving after close is dropped cleanly.
         let late = ToWindow::Inspected(InspectedClip { hash: third, content: InspectedContent::Missing });
         assert!(!list.update_if(|s, tx| s.receive(late, tx)));
+    }
+
+    #[test]
+    fn preview_keeps_navigation_synced_when_new_clip_prepends_above_row_zero() {
+        let (mut list, store) = open_list(420.0, &["first", "second", "third"]);
+        let third = list.state.hash(0);
+        let second = list.state.hash(1);
+
+        // Open preview on row 0 ("third").
+        press(&mut list, Key::Text(" ".into()));
+        assert_eq!(list.state.picked, 0);
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == third));
+
+        // A new clip ("fourth") arrives at row 0 while the preview of "third" is open.
+        save(&store, "fourth");
+        assert!(list.update_if(|s, tx| s.receive(ToWindow::List(store.list().unwrap(), 0), tx)));
+        list.frame(0.016);
+        let fourth = list.state.hash(0);
+        assert_eq!(list.state.picked, 1);
+        assert_eq!(list.state.hash(1), third);
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == third));
+
+        // Down advances past "third" to "second" rather than reloading "third".
+        press(&mut list, Key::Down);
+        assert_eq!(list.state.picked, 2);
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == second));
+
+        // Up twice reaches the newly arrived "fourth" at row 0.
+        press(&mut list, Key::Up);
+        assert_eq!(list.state.picked, 1);
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == third));
+        press(&mut list, Key::Up);
+        assert_eq!(list.state.picked, 0);
+        assert!(matches!(&list.state.over, Some(super::Over::Preview(p)) if p.hash == fourth));
     }
 }
