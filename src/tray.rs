@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clept::ignore::CompiledIgnore;
+use clept::inspect::{self, InspectRequest};
 use clept::picker::{Page, Panel, Picker, PreviewRequest, ToTray, ToWindow};
 use clept::settings::{Program, Settings};
 use clept::store::{Change, Clip, Error, Index, Limits, Store};
@@ -59,7 +60,7 @@ impl DeferredList {
 }
 
 static DEFERRED_LIST: Mutex<Option<DeferredList>> = Mutex::new(None);
-static PREVIEWS: Mutex<Previews> = Mutex::new(Previews(Vec::new(), 0));
+static PREVIEWS: Mutex<Previews> = Mutex::new(Previews::new());
 static PREVIEW_READY: Condvar = Condvar::new();
 /// Rows sent ahead of `Show` on a cold start so Frame 1 renders without waiting on thousands of
 /// off-screen rows. Enough to fill a viewport with a small scrollbar delta.
@@ -316,6 +317,12 @@ fn from_window(connection: u64, message: ToTray) {
                 previews.cancel(&hashes);
             }
         }
+        ToTray::Inspect(request) => {
+            if let Some(mut previews) = previews_for(connection) {
+                previews.ask_inspect(request);
+                PREVIEW_READY.notify_one();
+            }
+        }
         ToTray::OpenSettings => show_settings(),
         ToTray::OpenSettingsFile => system::open_file(&settings_file()),
         for_tray => system::pass_on(connection, for_tray),
@@ -508,59 +515,117 @@ pub fn show(page: impl FnOnce(u32) -> Page) {
     }
 }
 
-/// At most one request per cached picture, including the one being decoded, and the connection to the window that
-/// asked. The boolean marks proactive cold-start preloads.
-struct Previews(Vec<(PreviewRequest, bool)>, u64);
+/// At most one request per cached picture, plus at most one active on-demand inspect request,
+/// scoped to the latest window connection. The boolean marks proactive cold-start preloads.
+struct Previews {
+    thumbnails: Vec<(PreviewRequest, bool)>,
+    inspect: Option<InspectRequest>,
+    connection: u64,
+}
+
+enum PreviewJob {
+    Thumbnail(PreviewRequest),
+    Inspect(InspectRequest),
+}
 
 /// The requests, for a message from this window. None when a newer one has asked: what the old one said last can
 /// come later, and both show the same pictures. Nobody waits for the requests of the old one any more. It answers
 /// the lock itself, or the next window could ask between this look and the change.
 fn previews_for(connection: u64) -> Option<MutexGuard<'static, Previews>> {
     let mut previews = lock(&PREVIEWS);
-    if connection > previews.1 {
-        *previews = Previews(Vec::new(), connection);
+    if connection > previews.connection {
+        *previews = Previews { thumbnails: Vec::new(), inspect: None, connection };
     }
-    (connection == previews.1).then_some(previews)
+    (connection == previews.connection).then_some(previews)
 }
 
 impl Previews {
+    const fn new() -> Self {
+        Self { thumbnails: Vec::new(), inspect: None, connection: 0 }
+    }
+
     fn ask(&mut self, request: PreviewRequest, preloaded: bool) {
         self.cancel(&[request.hash]);
-        self.0.push((request, preloaded));
+        self.thumbnails.push((request, preloaded));
     }
 
     fn cancel(&mut self, hashes: &[u64]) {
-        self.0.retain(|(other, _)| !hashes.contains(&other.hash));
+        self.thumbnails.retain(|(other, _)| !hashes.contains(&other.hash));
     }
 
     fn finish(&mut self, request: PreviewRequest) -> Option<bool> {
-        let at = self.0.iter().position(|&(pending, _)| pending == request)?;
-        Some(self.0.remove(at).1)
+        let at = self.thumbnails.iter().position(|&(pending, _)| pending == request)?;
+        Some(self.thumbnails.remove(at).1)
+    }
+
+    fn ask_inspect(&mut self, request: InspectRequest) {
+        self.inspect = Some(request);
+    }
+
+    fn finish_inspect(&mut self, request: InspectRequest) -> Option<u64> {
+        if self.inspect == Some(request) {
+            self.inspect = None;
+            Some(self.connection)
+        } else {
+            None
+        }
     }
 }
 
 fn make_previews() {
     loop {
-        // Take the newest request first. The reader can cancel it while the PNG decodes.
-        let (request, _) = {
-            let waiting = PREVIEW_READY.wait_while(lock(&PREVIEWS), |jobs| jobs.0.is_empty()).unwrap_or_else(PoisonError::into_inner);
-            *waiting.0.last().unwrap()
-        };
-        let mut cancelled = false;
-        let preview = store().with_image(request.hash, request.time, request.pinned, |png| {
-            preview::preview(png, request.fit, || {
-                cancelled = !lock(&PREVIEWS).0.iter().any(|&(pending, _)| pending == request);
-                cancelled
-            })
-        }).ok().flatten();
-        // An identical request may have arrived after we stopped decoding the old one.
-        if !cancelled && let Some(preloaded) = lock(&PREVIEWS).finish(request) {
-            let message = if preloaded {
-                ToWindow::PreloadPreview { request, preview }
+        // On-demand inspect takes priority over background thumbnails; newest thumbnail comes next.
+        let job = {
+            let waiting = PREVIEW_READY
+                .wait_while(lock(&PREVIEWS), |jobs| jobs.inspect.is_none() && jobs.thumbnails.is_empty())
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(request) = waiting.inspect {
+                PreviewJob::Inspect(request)
             } else {
-                ToWindow::Preview { request, preview }
-            };
-            lock(&PICKER).send(message).ok();
+                PreviewJob::Thumbnail(waiting.thumbnails.last().unwrap().0)
+            }
+        };
+        match job {
+            PreviewJob::Inspect(request) => {
+                let inspected = inspect::inspect_store(&store(), request, || {
+                    lock(&PREVIEWS).inspect != Some(request)
+                });
+                if let Some(inspected) = inspected {
+                    // Drop the PREVIEWS guard before locking PICKER to match show()'s PICKER -> PREVIEWS order.
+                    let connection = lock(&PREVIEWS).finish_inspect(request);
+                    if let Some(connection) = connection {
+                        let mut picker = lock(&PICKER);
+                        if picker.connection() == Some(connection) {
+                            picker.send(ToWindow::Inspected(inspected)).ok();
+                        }
+                    }
+                }
+            }
+            PreviewJob::Thumbnail(request) => {
+                let mut cancelled = false;
+                let preview = store()
+                    .with_image(request.hash, request.time, request.pinned, |png| {
+                        preview::preview(png, request.fit, || {
+                            cancelled = !lock(&PREVIEWS).thumbnails.iter().any(|&(pending, _)| pending == request);
+                            cancelled
+                        })
+                    })
+                    .ok()
+                    .flatten();
+                // An identical request may have arrived after we stopped decoding the old one.
+                if !cancelled {
+                    // Drop the PREVIEWS guard before locking PICKER to match show()'s PICKER -> PREVIEWS order.
+                    let preloaded = lock(&PREVIEWS).finish(request);
+                    if let Some(preloaded) = preloaded {
+                        let message = if preloaded {
+                            ToWindow::PreloadPreview { request, preview }
+                        } else {
+                            ToWindow::Preview { request, preview }
+                        };
+                        lock(&PICKER).send(message).ok();
+                    }
+                }
+            }
         }
     }
 }
@@ -767,26 +832,37 @@ pub fn within(limit: Duration, mut ready: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn only_the_latest_size_of_a_cached_picture_is_sent() {
-    let mut jobs = Previews(Vec::new(), 0);
+    let mut jobs = Previews::new();
     let first = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
     let second = PreviewRequest { hash: 8, ..first };
     let resized = PreviewRequest { fit: (240, 56), ..first };
     jobs.ask(first, false);
     jobs.ask(second, false);
     jobs.ask(resized, true);
-    assert_eq!(jobs.0, [(second, false), (resized, true)]);
+    assert_eq!(jobs.thumbnails, [(second, false), (resized, true)]);
     assert_eq!(jobs.finish(first), None);
     assert_eq!(jobs.finish(resized), Some(true));
     jobs.ask(first, false);
     jobs.cancel(&[7, 8]);
-    assert!(jobs.0.is_empty());
+    assert!(jobs.thumbnails.is_empty());
     assert_eq!(jobs.finish(second), None);
+
+    // Inspect requests keep only the newest request and are unaffected by thumbnail cancellation.
+    let inspect_a = InspectRequest { hash: 7, fit: (480, 300) };
+    let inspect_b = InspectRequest { hash: 9, fit: (480, 300) };
+    jobs.ask_inspect(inspect_a);
+    jobs.cancel(&[7]);
+    assert_eq!(jobs.inspect, Some(inspect_a));
+    jobs.ask_inspect(inspect_b);
+    assert_eq!(jobs.finish_inspect(inspect_a), None);
+    assert_eq!(jobs.finish_inspect(inspect_b), Some(0));
+    assert_eq!(jobs.inspect, None);
 }
 
 /// Only this test uses PREVIEWS, and nothing decodes here.
 #[test]
 fn an_older_window_leaves_the_previews_of_the_next_one_alone() {
-    let waiting = || lock(&PREVIEWS).0.iter().map(|&(request, _)| request).collect::<Vec<_>>();
+    let waiting = || lock(&PREVIEWS).thumbnails.iter().map(|&(request, _)| request).collect::<Vec<_>>();
     let old = PreviewRequest { hash: 7, time: 12, pinned: false, fit: (120, 56) };
     let new = PreviewRequest { fit: (240, 56), ..old };
     let other = PreviewRequest { hash: 8, ..new };
@@ -800,7 +876,14 @@ fn an_older_window_leaves_the_previews_of_the_next_one_alone() {
     from_window(2, ToTray::Preview(other));
     from_window(2, ToTray::CancelPreviews(vec![7]));
     assert_eq!(waiting(), [other]);
+    // Inspect requests obey the same window-connection isolation.
+    let old_inspect = InspectRequest { hash: 1, fit: (400, 300) };
+    let new_inspect = InspectRequest { hash: 2, fit: (400, 300) };
+    from_window(2, ToTray::Inspect(new_inspect));
+    from_window(1, ToTray::Inspect(old_inspect));
+    assert_eq!(lock(&PREVIEWS).inspect, Some(new_inspect));
     // Nobody waits for that one any more.
     from_window(3, ToTray::Preview(new));
     assert_eq!(waiting(), [new]);
+    assert_eq!(lock(&PREVIEWS).inspect, None);
 }

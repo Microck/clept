@@ -161,6 +161,7 @@ impl List {
             | ToWindow::Prepare
             | ToWindow::Preview { .. }
             | ToWindow::PreloadPreview { .. }
+            | ToWindow::Inspected(_)
             | ToWindow::Show(Page::List { .. }) => None,
             ToWindow::WinV | ToWindow::Show(Page::Settings) => return Some(message),
         };
